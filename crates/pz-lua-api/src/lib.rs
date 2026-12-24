@@ -76,6 +76,7 @@ pub mod bind_nutrition;
 pub mod bind_performance;
 pub mod bind_object_picker;
 pub mod bind_type_util;
+pub mod bind_object_render_effects;
 pub mod bind_safehouse;
 pub mod bind_global_moddata;
 pub mod bind_stash;
@@ -336,6 +337,7 @@ pub fn register_all(mgr: &mut LuaManager) {
     bind_object_picker::register(&mut mgr.thread);
     bind_firemanager_stash::register(&mut mgr.thread);
     bind_type_util::register(&mut mgr.thread);
+    bind_object_render_effects::register(&mut mgr.thread);
     bind_safehouse::register(&mut mgr.thread);
     bind_spawn_points::register(&mut mgr.thread);
     bind_global_moddata::register(&mut mgr.thread);

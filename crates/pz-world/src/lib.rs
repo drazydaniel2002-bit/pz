@@ -34,6 +34,7 @@ pub mod meta_zones;
 pub mod nav_streets;
 pub mod object_containers;
 pub mod spawn_points;
+pub mod object_render_effects;
 pub mod object_mod_data;
 pub mod object_ids;
 pub mod object_slot;
