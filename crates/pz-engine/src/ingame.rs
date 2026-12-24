@@ -217,9 +217,9 @@ impl IngameState {
                     w.update_pathfinding();
                 }
             }
-            // TODO(port): `LootRespawn.update`, the vehicle sound
-            // `Manager`, `AnimEventEmulator`, `BodyDamageSync`,
-            // `VirtualVehicleManager.update`,
+            pz_lua_api::loot_respawn::update_from_sandbox(&mut cx.lua.thread);
+            // TODO(port): the vehicle sound `Manager`, `AnimEventEmulator`,
+            // `BodyDamageSync`, `VirtualVehicleManager.update`,
             // `LoopedRangedWeaponSounds`, `FliesSound`, `CorpseFlies`.
             pz_lua_api::item_sound::update();
             // `WorldMapVisited.update()`: its getInstance NPE (no meta grid)
@@ -551,12 +551,13 @@ impl GameState for IngameState {
             w.reset_render_effects();
         }
         pz_lua_api::bind_stash::reset();
+        pz_lua_api::loot_respawn::reset();
         // `VehicleCache.Reset()`, `VehicleIDMap.instance.Reset()`.
         pz_lua_api::bind_vehicle_manager::reset_vehicle_cache();
         pz_lua_api::bind_vehicle_manager::reset_vehicle_id_map();
         // TODO(port): `GameEntityManager.Reset`, `SpriteConfigManager.Reset`,
         // `Fluid`/`Energy`/`CraftRecipeManager`/`ErosionGlobals.Reset`,
-        // `IsoGenerator`, `LootRespawn`, `VehicleCache`,
+        // `IsoGenerator`, `StashSystem`, `VehicleCache`,
         // `VehicleIDMap`, `IsoChunk`, `ChunkChecksum`,
         // the atlases and `FBORenderChunkManager.Reset`.
         // `IsoWorld.instance.KillCell()`: the cell and the world's state go.
