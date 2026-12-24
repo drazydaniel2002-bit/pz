@@ -185,6 +185,7 @@ fn split_screen_player_view_emits_shared_offscreen_and_quarter_viewport() {
             tile_width: 64.0,
             ..Default::default()
         },
+        right_click_pan: (0.0, 0.0),
         tick: 0,
         multiplier: 1.0,
     };

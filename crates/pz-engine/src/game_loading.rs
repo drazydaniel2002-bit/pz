@@ -782,6 +782,7 @@ mod loading_lifecycle_tests {
                 shutdown: false,
                 error: &mut error,
                 retired_models: &mut retired_models,
+                gpu: None,
             };
             state.exit(&mut cx);
         }
