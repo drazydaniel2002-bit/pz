@@ -242,6 +242,14 @@ pub struct IsoWorld {
     pub fire_flags: Option<pz_world::fire::manager::FireFlags>,
     /// Per-world `IsoFireplace` and `IsoBarbecue` visual, light, heat, and sound state.
     pub hearths: crate::world_hearths::WorldHearths,
+    /// `FliesSound.instance`: corpse-flies emitters and per-player chunk refs.
+    pub flies_sound: pz_world::dead_body::flies_sound::FliesSound,
+    /// Live `BaseSoundEmitter`s owned by [`Self::flies_sound`].
+    pub(crate) flies_emitters: std::collections::HashMap<
+        pz_world::dead_body::flies_sound::EmitterId,
+        pz_sound::world_emitters::EmitterRef,
+    >,
+    pub(crate) next_flies_emitter: pz_world::dead_body::flies_sound::EmitterId,
     /// Each local player's `IsoPlayer.sqlId` (its `localPlayers` row; -1
     /// before its first save).
     pub player_sql_ids: [i32; 4],
@@ -399,6 +407,9 @@ impl IsoWorld {
             heat_sources: crate::world_fire::HeatSourceRegistry::new(),
             fire_flags: None,
             hearths: crate::world_hearths::WorldHearths::new(),
+            flies_sound: pz_world::dead_body::flies_sound::FliesSound::new(),
+            flies_emitters: std::collections::HashMap::new(),
+            next_flies_emitter: 0,
             door_tables: None,
             animal_defs: None,
             player_sql_ids: [-1; 4],

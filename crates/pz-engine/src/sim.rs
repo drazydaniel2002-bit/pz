@@ -170,6 +170,9 @@ impl SimContext for PlayerSim<'_> {
     fn num_players(&self) -> i32 {
         pz_lua_api::bind_players::num_players()
     }
+    fn all_players_asleep(&self) -> bool {
+        pz_lua_api::bind_players::all_players_asleep()
+    }
     fn climate(&self) -> Option<Ref<'_, ClimateManager>> {
         self.0.climate()
     }
@@ -392,6 +395,9 @@ impl SimContext for FrameSim {
     }
     fn active_ragdoll_simulations(&self) -> i32 {
         crate::world_ragdolls::active_ragdoll_simulations()
+    }
+    fn all_players_asleep(&self) -> bool {
+        pz_lua_api::bind_players::all_players_asleep()
     }
     fn event(&self, e: SimEvent) {
         self.events.borrow_mut().push(e);
