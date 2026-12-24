@@ -85,6 +85,7 @@ pub mod bind_stash;
 pub mod bind_seating;
 pub mod bind_improved_fog;
 pub mod bind_fixing;
+pub mod bind_halo_text;
 mod world_menu_logic;
 pub mod bind_players;
 pub mod bind_popman;
@@ -347,6 +348,7 @@ pub fn register_all(mgr: &mut LuaManager) {
     bind_improved_fog::register(&mut mgr.thread);
     bind_fluid_barricade_regions::register(&mut mgr.thread);
     bind_nonpvp_faction_rand::register(&mut mgr.thread);
+    bind_halo_text::register(&mut mgr.thread);
     world_menu_logic::register(&mut mgr.thread);
     bind_key_namer::register(&mut mgr.thread);
     bind_template_text::register(
