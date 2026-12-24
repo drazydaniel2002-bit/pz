@@ -4,6 +4,7 @@
 
 use super::frame_gen::{FrameGen, WorldView};
 use super::*;
+use pz_render::Rgba;
 
 const W: u32 = 640;
 const H: u32 = 384;
@@ -49,14 +50,14 @@ struct Scene {
 impl Scene {
     fn image(&self, t: f32) -> Vec<u8> {
         let mut out = Vec::with_capacity((W * H * 4) as usize);
-        let cam: [f32; 2] = std::array::from_fn(|i| (self.camera[i] + (self.camera_by[i] * t).round_ties_even()));
+        let cam: [f32; 2] = std::array::from_fn(|i| self.camera[i] + (self.camera_by[i] * t).round_ties_even());
         for y in 0..H {
             for x in 0..W {
                 let (sx, sy) = (x as f32, y as f32);
                 let n = noise(sx + cam[0], sy + cam[1], 1);
                 let mut c = [0.18 + 0.35 * n, 0.25 + 0.40 * n, 0.12 + 0.25 * n];
                 for (i, m) in self.movers.iter().enumerate() {
-                    let p: [f32; 2] = std::array::from_fn(|k| (m.at[k].round() + (m.by[k] * t).round_ties_even()));
+                    let p: [f32; 2] = std::array::from_fn(|k| m.at[k].round() + (m.by[k] * t).round_ties_even());
                     let (dx, dy) = (sx - p[0], sy - p[1]);
                     // A standing capsule.
                     let over = (dy.abs() - (m.half[1] - m.half[0])).max(0.0);
@@ -247,4 +248,88 @@ fn a_teleport_has_nothing_in_between() {
     let Some(g) = gpu() else { return };
     let scene = Scene { camera: [0.0, 0.0], camera_by: [400.0, 0.0], movers: Vec::new() };
     assert!(generate(&g, &scene.image(0.0), &scene.image(1.0), [scene.view(0.0), scene.view(1.0)], 2).is_none());
+}
+
+/// A frame as the engine records it: the world of coloured tiles through
+/// the offscreen buffer and the screen pass, then a UI window.
+fn recorded_frame(camera: [f32; 2], ui: Rgba) -> DrawList {
+    let mut dl = DrawList::default();
+    dl.cmds.push(DrawCmd::OffscreenBegin { width: W, height: H });
+    for ty in 0..=(H as i32 / 16 + 1) {
+        for tx in 0..=(W as i32 / 16 + 1) {
+            let (wx, wy) = ((camera[0] / 16.0).floor() as i32 + tx, (camera[1] / 16.0).floor() as i32 + ty);
+            let c = Rgba(0.2 + 0.6 * hash(wx, wy, 1), 0.2 + 0.6 * hash(wx, wy, 2), 0.2 + 0.6 * hash(wx, wy, 3), 1.0);
+            dl.render_rect(wx * 16 - camera[0] as i32, wy * 16 - camera[1] as i32, 16, 16, c);
+        }
+    }
+    dl.cmds.push(DrawCmd::OffscreenEnd);
+    dl.cmds.push(DrawCmd::WorldCamera { offset: camera, zoom: 1.0 });
+    dl.cmds.push(DrawCmd::ScreenPass { x: 0.0, y: 0.0, w: W as f32, h: H as f32, tex: [0.0, 0.0, W as f32, H as f32], params: pz_render::ScreenParams::default() });
+    dl.render_rect(200, 100, 120, 80, ui);
+    dl
+}
+
+/// Draws the frame with one generated image before it; the drawn and the
+/// generated image, if there was one.
+fn draw_with_one_between(g: &mut Gpu, dl: &DrawList) -> (Vec<u8>, Option<Vec<u8>>) {
+    let mut tm = TextureManager::new();
+    let target = || headless_texture(&g.device, g.format, W, H);
+    let (drawn, between) = (target(), target());
+    let view = |t: &wgpu::Texture| t.create_view(&Default::default());
+    let params = FrameParams { clear: Some([0.0, 0.0, 0.0, 1.0]), ..FrameParams::ui(W, H) };
+    let made = g.draw(&[(params, dl)], &mut tm, &view(&drawn), &[view(&between)]);
+    (g.read_texture_pixels(&drawn).unwrap(), made.then(|| g.read_texture_pixels(&between).unwrap()))
+}
+
+/// Through the engine's own frame: the generated image shows the world
+/// half-way and the UI of the new frame untouched, and the drawn frame is
+/// the one drawn without frame generation.
+#[test]
+fn the_ui_stays_out_of_the_generated_world() {
+    let Some(mut g) = gpu() else { return };
+    let red = Rgba(1.0, 0.0, 0.0, 1.0);
+    let plain = |camera: [f32; 2], ui: Rgba| {
+        let mut g = gpu().unwrap();
+        let params = FrameParams { clear: Some([0.0, 0.0, 0.0, 1.0]), ..FrameParams::ui(W, H) };
+        g.render_frame(&[(params, &recorded_frame(camera, ui))], &mut TextureManager::new());
+        g.read_pixels()
+    };
+    g.set_frame_generation(2);
+    let (first, none) = draw_with_one_between(&mut g, &recorded_frame([64.0, 32.0], Rgba(0.0, 0.0, 1.0, 1.0)));
+    assert!(none.is_none(), "nothing comes before the first frame");
+    assert!(first == plain([64.0, 32.0], Rgba(0.0, 0.0, 1.0, 1.0)));
+    let (second, made) = draw_with_one_between(&mut g, &recorded_frame([72.0, 36.0], red));
+    assert!(second == plain([72.0, 36.0], red), "the drawn frame changed");
+    let made = made.expect("a generated image");
+    let half = plain([68.0, 34.0], red);
+    // The screen pass rounds a row of the drawn frames differently now and
+    // then, so the world is held to the three frames drawn for real: the
+    // two around it, moved half-way, and the one in the middle.
+    let world = |img: &[u8], x: u32, y: u32, c: usize| img[((y * W + x) * 4) as usize + c];
+    let ui = |x: u32, y: u32| (196..324).contains(&x) && (96..184).contains(&y);
+    let mut differ = 0;
+    for (x, y) in (4..H - 4).flat_map(|y| (8..W - 8).map(move |x| (x, y))) {
+        let wrong = (0..3).any(|c| {
+            let (got, middle) = (world(&made, x, y, c), world(&half, x, y, c));
+            if (200..320).contains(&x) && (100..180).contains(&y) {
+                return got != middle;
+            }
+            let mut seen = vec![middle];
+            if !ui(x + 4, y + 2) {
+                seen.push(world(&first, x + 4, y + 2, c));
+            }
+            if !ui(x - 4, y - 2) {
+                seen.push(world(&second, x - 4, y - 2, c));
+            }
+            let (low, high) = (*seen.iter().min().unwrap(), *seen.iter().max().unwrap());
+            got.saturating_add(8) < low || got > high.saturating_add(8)
+        });
+        differ += wrong as u32;
+    }
+    assert_eq!(differ, 0, "pixels that no drawn frame shows");
+    // A menu has no world: nothing to generate, and nothing to follow.
+    let mut menu = DrawList::default();
+    menu.render_rect(10, 10, 50, 50, red);
+    assert!(draw_with_one_between(&mut g, &menu).1.is_none());
+    assert!(draw_with_one_between(&mut g, &recorded_frame([72.0, 36.0], red)).1.is_none());
 }

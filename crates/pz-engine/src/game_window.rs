@@ -2,7 +2,9 @@
 //! logic/render sequence, rendering through `pz-gpu`.
 
 mod frame_pacer;
+mod frame_stats;
 use frame_pacer::FramePacer;
+use frame_stats::FrameStats;
 
 use crate::game_loading::LoadingQueueState;
 use crate::game_state::{state, GameStateMachine, StateCx};
@@ -26,6 +28,28 @@ pub struct Launch {
     /// Cache directory (the original's `~/Zomboid`).
     pub cache_dir: PathBuf,
     pub start: Start,
+}
+
+/// The most images shown for each frame drawn.
+pub const MAX_IMAGES_PER_FRAME: u32 = pz_gpu::MAX_MULTIPLIER;
+
+/// How the window shows the game: what the launcher sets on top of the
+/// game's own options.
+#[derive(Clone, Copy, Debug)]
+pub struct Display {
+    /// Images on the screen for each frame of the world the engine draws;
+    /// above 1 the ones between are generated ([`pz_gpu::Gpu::set_frame_generation`]).
+    pub images_per_frame: u32,
+    /// Frames per second in the window title.
+    pub show_fps: bool,
+    /// Borderless over the whole monitor.
+    pub fullscreen: bool,
+}
+
+impl Default for Display {
+    fn default() -> Self {
+        Self { images_per_frame: 1, show_fps: false, fullscreen: false }
+    }
 }
 
 /// Where the state machine starts.
@@ -79,8 +103,11 @@ pub fn create_world(cache_dir: &std::path::Path, world_name: &str) -> Result<(),
     })
 }
 
+const WINDOW_TITLE: &str = "Project Zomboid";
+
 struct App {
     launch: Launch,
+    display: Display,
     window: Option<Arc<Window>>,
     gpu: Option<pz_gpu::Gpu>,
     lua: Option<LuaManager>,
@@ -93,6 +120,7 @@ struct App {
     retired_models: Vec<crate::world_models::WorldModels>,
     last_frame: Instant,
     frame_pacer: FramePacer,
+    stats: FrameStats,
     /// `Controllers` backend (gilrs); `None` when unavailable.
     gamepads: Option<pz_input::gamepads::Gamepads>,
     /// The audio device stream (windowed runs only).
@@ -117,13 +145,14 @@ fn launch_core(launch: &Launch) -> crate::failure::EngineResult<Rc<RefCell<Core>
 }
 
 /// Boot (`GameWindow.init`) and run the main menu until the window closes.
-pub fn run(launch: Launch) -> crate::failure::EngineResult<()> {
+pub fn run(launch: Launch, display: Display) -> crate::failure::EngineResult<()> {
     let _retirement_boundary = HostRetirementBoundary;
     let event_loop = EventLoop::new().map_err(|e| e.to_string())?;
     event_loop.set_control_flow(ControlFlow::Poll);
     let core = launch_core(&launch)?;
     let mut app = App {
         launch,
+        display,
         window: None,
         gpu: None,
         lua: None,
@@ -134,11 +163,15 @@ pub fn run(launch: Launch) -> crate::failure::EngineResult<()> {
         retired_models: Vec::new(),
         last_frame: Instant::now(),
         frame_pacer: FramePacer::new(Instant::now()),
+        stats: FrameStats::new(Instant::now()),
         gamepads: None,
         audio: None,
         ui_models: None,
     };
     event_loop.run_app(&mut app).map_err(|e| e.to_string())?;
+    if let Some(summary) = app.stats.summary() {
+        println!("frame rate: {summary}");
+    }
     app.error.take().map_or(Ok(()), Err)
 }
 
@@ -355,8 +388,16 @@ impl App {
         let Some(lua) = self.lua.as_mut() else { return };
         let collection_deferral = pz_kahlua::gc::defer_collection();
         let now = Instant::now();
-        let dt = now.duration_since(self.last_frame).as_secs_f32();
+        let elapsed = now.duration_since(self.last_frame);
+        let dt = elapsed.as_secs_f32();
         self.last_frame = now;
+        if let (Some(window), Some(gpu)) = (&self.window, &self.gpu) {
+            if let Some(rates) = self.stats.frame(now, elapsed, gpu.images_shown()) {
+                if self.display.show_fps {
+                    window.set_title(&format!("{WINDOW_TITLE} - {rates}"));
+                }
+            }
+        }
         // GameTime multiplier at 30 FPS reference, clamped like the original.
         let multiplier = (dt * 30.0).clamp(0.0, 5.0);
         // FPSTracking.frameStep: GameTime.fpsMultiplier = 60 / fps, at most 5.
@@ -621,7 +662,8 @@ impl ApplicationHandler for App {
         }
         let (w, h) = self.screen_size();
         let attrs = Window::default_attributes()
-            .with_title("Project Zomboid")
+            .with_title(WINDOW_TITLE)
+            .with_fullscreen(self.display.fullscreen.then_some(winit::window::Fullscreen::Borderless(None)))
             .with_inner_size(winit::dpi::PhysicalSize::new(w as u32, h as u32));
         let window = match el.create_window(attrs) {
             Ok(w) => Arc::new(w),
@@ -637,7 +679,9 @@ impl ApplicationHandler for App {
             .set_screen_size(size.width as i32, size.height as i32);
         match pz_gpu::Gpu::new(window.clone(), size.width, size.height) {
             Ok(mut g) => {
+                println!("graphics: {}", g.adapter());
                 g.set_vsync(self.core.borrow().get_option_v_sync());
+                g.set_frame_generation(self.display.images_per_frame);
                 self.gpu = Some(g);
             }
             Err(e) => eprintln!("graphics: {e}"),
@@ -647,7 +691,10 @@ impl ApplicationHandler for App {
             crate::failure::record_first(&mut self.error, e);
             el.exit();
         } else {
-            self.frame_pacer = FramePacer::new(Instant::now());
+            // Loading is not part of the frame rate.
+            self.last_frame = Instant::now();
+            self.frame_pacer = FramePacer::new(self.last_frame);
+            self.stats = FrameStats::new(self.last_frame);
         }
     }
 
@@ -775,6 +822,7 @@ fn headless_app(launch: Launch) -> crate::failure::EngineResult<App> {
     let core = launch_core(&launch)?;
     Ok(App {
         launch,
+        display: Display::default(),
         window: None,
         gpu: None,
         lua: None,
@@ -785,6 +833,7 @@ fn headless_app(launch: Launch) -> crate::failure::EngineResult<App> {
         retired_models: Vec::new(),
         last_frame: Instant::now(),
         frame_pacer: FramePacer::new(Instant::now()),
+        stats: FrameStats::new(Instant::now()),
         gamepads: None,
         audio: None,
         ui_models: None,

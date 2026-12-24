@@ -85,6 +85,7 @@ impl Fixture {
         }));
         let world = IsoWorld::new(&dir, &dir, dir.clone());
         let app = App {
+            display: Default::default(),
             launch: Launch {
                 game_dir: dir.clone(),
                 cache_dir: dir.clone(),
@@ -100,6 +101,7 @@ impl Fixture {
             retired_models: Vec::new(),
             last_frame: Instant::now(),
             frame_pacer: FramePacer::new(Instant::now()),
+            stats: FrameStats::new(Instant::now()),
             gamepads: None,
             audio: None,
             ui_models: None,

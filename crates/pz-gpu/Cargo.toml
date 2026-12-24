@@ -18,3 +18,4 @@ pz-fs = { path = "../pz-fs" }
 pz-kahlua = { path = "../pz-kahlua" }
 pz-lua-api = { path = "../pz-lua-api" }
 pz-ui = { path = "../pz-ui" }
+winit = "0.30"

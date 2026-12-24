@@ -373,6 +373,7 @@ pub fn world_frame_for_player_extras(r: &ChunkRenderer<'_>, size: FrameSize, vie
     // same texels (`rendershader2(sx, sy, sw, sh, sx, sy, sw, sh)`) with
     // that player's WeatherShader values.
     let [sx, sy, sw, sh] = view.map_or([0, 0, w, h], |v| v.screen_rect()).map(|v| v as f32);
+    out.push(DrawCmd::WorldCamera { offset: [r.cam.off_x as f32, r.cam.off_y as f32], zoom: z });
     out.push(DrawCmd::ScreenPass { x: sx, y: sy, w: sw, h: sh, tex: [sx, sy, sw, sh], params: screen });
     out.push(DrawCmd::GlEnable(gl::BLEND));
     out

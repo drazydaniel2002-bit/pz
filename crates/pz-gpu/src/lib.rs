@@ -28,6 +28,7 @@ mod frame_gen;
 mod gl;
 mod model;
 mod outline;
+mod presenter;
 mod vehicle;
 mod vispoly;
 mod world3d;
@@ -194,7 +195,7 @@ const GLOBALS_STRIDE: u64 = 256;
 const IDENTITY: [[f32; 4]; 4] = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
 
 enum Target {
-    Surface { surface: wgpu::Surface<'static>, config: wgpu::SurfaceConfiguration },
+    Surface(presenter::WindowSurface),
     Headless { texture: wgpu::Texture },
 }
 
@@ -378,6 +379,41 @@ pub struct Gpu {
     /// `TextureCombiner`.
     combiner: combiner::CombinerState,
     faults: Faults,
+    /// Images shown for each one drawn; above 1 `frame_gen` makes them and,
+    /// on a window, `presenter` shows them.
+    images_per_frame: u32,
+    frame_gen: Option<frame_gen::FrameGen>,
+    presenter: Option<presenter::Presenter>,
+    /// Copies the world image into the drawn frame.
+    image_blitter: wgpu::util::TextureBlitter,
+    /// Images shown before the present `presenter` started.
+    shown_before: u64,
+    /// The buffers the last frame was drawn from, written again by the next.
+    frame_buffers: [Option<wgpu::Buffer>; FrameBuffer::Globals as usize + 1],
+    /// The last frame's vertex, index and batch storage.
+    scratch: Scratch,
+}
+
+/// What a frame uploads.
+#[derive(Clone, Copy)]
+enum FrameBuffer {
+    Visibility,
+    VisibilityVertices,
+    Outlines,
+    Vehicles,
+    Models,
+    World3d,
+    World3dVertices,
+    Vertices,
+    Indices,
+    Globals,
+}
+
+#[derive(Default)]
+struct Scratch {
+    vertices: Vec<Vertex>,
+    indices: Vec<u32>,
+    batches: Vec<Batch>,
 }
 
 impl Gpu {
@@ -397,6 +433,8 @@ impl Gpu {
         let surface = instance.create_surface(window).map_err(|e| GpuError::Surface(e.to_string()))?;
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             compatible_surface: Some(&surface),
+            // Laptops list the processor's own graphics first.
+            power_preference: wgpu::PowerPreference::HighPerformance,
             ..Default::default()
         }))
         .map_err(|e| GpuError::NoAdapter(e.to_string()))?;
@@ -429,7 +467,8 @@ impl Gpu {
         };
         let (device, queue) = request_device(&adapter)?;
         surface.configure(&device, &config);
-        Ok(Self::build(device, queue, Target::Surface { surface, config }, format, width.max(1), height.max(1)))
+        let window = presenter::WindowSurface { surface: Arc::new(surface), config: Arc::new(Mutex::new(config)) };
+        Ok(Self::build(device, queue, Target::Surface(window), format, width.max(1), height.max(1)))
     }
 
     /// Renders into an offscreen RGBA8 texture, read with
@@ -582,6 +621,7 @@ impl Gpu {
             ..Default::default()
         });
         let combiner = combiner::CombinerState::new(&device, &texture_layout);
+        let image_blitter = wgpu::util::TextureBlitter::new(&device, format);
         let mut gpu = Gpu {
             device,
             queue,
@@ -622,6 +662,13 @@ impl Gpu {
             state_stack: Vec::new(),
             combiner,
             faults,
+            images_per_frame: 1,
+            frame_gen: None,
+            presenter: None,
+            image_blitter,
+            shown_before: 0,
+            frame_buffers: Default::default(),
+            scratch: Scratch::default(),
         };
         gpu.white = Some(gpu.create_texture_bind_group(1, 1, &[vec![0xFF; 4]], (true, true, false, false)));
         gpu
@@ -640,11 +687,10 @@ impl Gpu {
         self.width = width;
         self.height = height;
         match &mut self.target {
-            Target::Surface { surface, config } => {
+            Target::Surface(window) => window.configure(&self.device, |config| {
                 config.width = width;
                 config.height = height;
-                surface.configure(&self.device, config);
-            }
+            }),
             Target::Headless { texture } => *texture = headless_texture(&self.device, self.format, width, height),
         }
         self.depth_stencil = depth_stencil_view(&self.device, width, height);
@@ -652,10 +698,50 @@ impl Gpu {
 
     /// `Core.OptionVSync`.
     pub fn set_vsync(&mut self, on: bool) {
-        if let Target::Surface { surface, config } = &mut self.target {
-            config.present_mode = if on { wgpu::PresentMode::Fifo } else { wgpu::PresentMode::AutoNoVsync };
-            surface.configure(&self.device, config);
+        if let Target::Surface(window) = &self.target {
+            window.configure(&self.device, |config| {
+                config.present_mode = if on { wgpu::PresentMode::Fifo } else { wgpu::PresentMode::AutoNoVsync };
+            });
         }
+    }
+
+    /// Shows `images` images on the screen for each one drawn of the world
+    /// (1 to [`MAX_MULTIPLIER`]; 1 turns frame generation off). See
+    /// [`frame_gen`].
+    pub fn set_frame_generation(&mut self, images: u32) {
+        let images = images.clamp(1, MAX_MULTIPLIER);
+        if images == self.images_per_frame {
+            return;
+        }
+        self.images_per_frame = images;
+        self.shown_before = self.images_shown();
+        self.presenter = None;
+        self.frame_gen = None;
+        if images == 1 {
+            return;
+        }
+        if let Target::Surface(window) = &self.target {
+            match presenter::Presenter::start(self.device.clone(), self.queue.clone(), window.clone(), self.faults.clone(), images as usize) {
+                Ok(p) => self.presenter = Some(p),
+                Err(e) => {
+                    eprintln!("frame generation off: {e}");
+                    self.images_per_frame = 1;
+                    return;
+                }
+            }
+        }
+        self.frame_gen = Some(frame_gen::FrameGen::new(&self.device, self.format));
+    }
+
+    /// The graphics card and the interface it is driven through.
+    pub fn adapter(&self) -> String {
+        let info = self.device.adapter_info();
+        format!("{} ({}, driver {} {})", info.name, info.backend, info.driver, info.driver_info)
+    }
+
+    /// Images shown on the window so far, the generated ones included.
+    pub fn images_shown(&self) -> u64 {
+        self.shown_before + self.presenter.as_ref().map_or(0, |p| p.shown())
     }
 
     /// The first device loss or out-of-memory error, or a texture target
@@ -699,6 +785,10 @@ impl Gpu {
         if self.lost() {
             return;
         }
+        if self.presenter.is_some() {
+            self.render_generating(segments, textures);
+            return;
+        }
         let frame = match self.acquire_window_frame() {
             Ok(frame) => frame,
             Err(error) => {
@@ -711,21 +801,42 @@ impl Gpu {
             (Target::Headless { texture }, _) => texture.create_view(&Default::default()),
             // Chunk updates, corpse jobs and sky targets outlive the current
             // frame. Their CPU owners have already marked these draws complete.
-            (Target::Surface { .. }, None) => self.window_buffer().create_view(&Default::default()),
+            (Target::Surface(_), None) => self.window_buffer().create_view(&Default::default()),
         };
-        self.draw(segments, textures, &view);
+        self.draw(segments, textures, &view, &[]);
         if let Some(st) = frame {
             self.queue.present(st);
+            self.shown_before += 1;
         }
     }
 
+    /// [`Gpu::render_frame`] with frame generation on a window: the images
+    /// go to the presenter. Returns the drawn one.
+    fn render_generating(&mut self, segments: &[(FrameParams, &DrawList)], textures: &mut TextureManager) -> Option<wgpu::Texture> {
+        let mut presenter = self.presenter.take()?;
+        let (w, h, format) = (self.width, self.height, self.format);
+        let device = self.device.clone();
+        let mut images = presenter.take(self.images_per_frame as usize, |t| (t.width(), t.height()) == (w, h), || headless_texture(&device, format, w, h));
+        let drawn = images.pop()?;
+        let between: Vec<_> = images.iter().map(|t| t.create_view(&Default::default())).collect();
+        if !self.draw(segments, textures, &drawn.create_view(&Default::default()), &between) {
+            presenter.give_back(images.len());
+            images.clear();
+        }
+        images.push(drawn.clone());
+        presenter.show(images);
+        self.presenter = Some(presenter);
+        Some(drawn)
+    }
+
     fn acquire_window_frame(&self) -> Result<Option<wgpu::SurfaceTexture>, GpuError> {
-        let Target::Surface { surface, config } = &self.target else { return Ok(None) };
-        match surface.get_current_texture() {
+        let Target::Surface(window) = &self.target else { return Ok(None) };
+        let config = window.config.lock().unwrap_or_else(|p| p.into_inner());
+        match window.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => Ok(Some(frame)),
             wgpu::CurrentSurfaceTexture::Occluded | wgpu::CurrentSurfaceTexture::Timeout => Ok(None),
             wgpu::CurrentSurfaceTexture::Outdated => {
-                surface.configure(&self.device, config);
+                window.surface.configure(&self.device, &config);
                 Ok(None)
             }
             wgpu::CurrentSurfaceTexture::Lost => Err(GpuError::Surface("window surface lost".into())),
@@ -745,12 +856,19 @@ impl Gpu {
             self.render_frame(segments, textures);
             return self.try_read_pixels();
         }
-        let frame = self.acquire_window_frame()?;
         // Surface textures only guarantee RENDER_ATTACHMENT. Present the same
         // readable image that is returned to the screenshot caller.
-        let drawn = self.window_buffer().clone();
+        let generating = if self.presenter.is_some() { self.render_generating(segments, textures) } else { None };
+        let (frame, drawn) = match generating {
+            Some(drawn) => (None, drawn),
+            None => {
+                let frame = self.acquire_window_frame()?;
+                let drawn = self.window_buffer().clone();
+                self.draw(segments, textures, &drawn.create_view(&Default::default()), &[]);
+                (frame, drawn)
+            }
+        };
         let source = drawn.create_view(&Default::default());
-        self.draw(segments, textures, &source);
         let mut encoder = self.device.create_command_encoder(&Default::default());
         if let Some(surface) = &frame {
             let target = surface.texture.create_view(&Default::default());
@@ -768,7 +886,10 @@ impl Gpu {
             }
         };
         self.queue.submit([encoder.finish()]);
-        if let Some(surface) = frame { self.queue.present(surface); }
+        if let Some(surface) = frame {
+            self.queue.present(surface);
+            self.shown_before += 1;
+        }
         let mut pixels = self.read_texture_pixels(conversion.as_ref().unwrap_or(&drawn))?;
         if matches!(self.format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb) {
             for pixel in pixels.chunks_exact_mut(4) { pixel.swap(0, 2); }
@@ -835,8 +956,12 @@ impl Gpu {
 
     // ---- frame building ---------------------------------------------------
 
-    fn draw(&mut self, segments: &[(FrameParams, &DrawList)], textures: &mut TextureManager, view: &wgpu::TextureView) {
-        let mut f = FrameBuilder { viewport: (self.width, self.height), ..Default::default() };
+    /// Draws a frame into `view` and, with frame generation on and a world
+    /// in the frame that continues the last one, the images that go before
+    /// it into `between`. Returns whether it filled `between`.
+    fn draw(&mut self, segments: &[(FrameParams, &DrawList)], textures: &mut TextureManager, view: &wgpu::TextureView, between: &[wgpu::TextureView]) -> bool {
+        let Scratch { vertices, indices, batches } = std::mem::take(&mut self.scratch);
+        let mut f = FrameBuilder { viewport: (self.width, self.height), vertices, indices, batches, ..Default::default() };
         let mut clear_first: Option<[f64; 4]> = None;
         for (i, (params, list)) in segments.iter().enumerate() {
             f.viewport = (params.width.min(self.width), params.height.min(self.height));
@@ -912,13 +1037,14 @@ impl Gpu {
                 None => self.ensure_pipeline(f.batches[i].key),
             }
         }
-        let FrameBuilder { mut vertices, mut indices, mut globals, batches, passes, freed, model_uniforms, vehicle_uniforms, outline_uniforms, sky, mut vis_vertices, vis_uniforms, mut w3d_vertices, w3d_uniforms, .. } = f;
+        let world = f.world_end.zip(f.world_view);
+        let FrameBuilder { mut vertices, mut indices, mut globals, mut batches, passes, freed, model_uniforms, vehicle_uniforms, outline_uniforms, sky, mut vis_vertices, vis_uniforms, mut w3d_vertices, w3d_uniforms, .. } = f;
         let mut visbytes = vec![0u8; vis_uniforms.len().max(1) * vispoly::STRIDE as usize];
         for (i, u) in vis_uniforms.iter().enumerate() {
             let at = i * vispoly::STRIDE as usize;
             visbytes[at..at + std::mem::size_of::<vispoly::Uniforms>()].copy_from_slice(bytemuck::bytes_of(u));
         }
-        let visbuf = self.buffer(&visbytes, wgpu::BufferUsages::UNIFORM);
+        let visbuf = self.frame_buffer(FrameBuffer::Visibility, &visbytes, wgpu::BufferUsages::UNIFORM);
         let visbind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("visibility"),
             layout: &self.vision.uniform_layout,
@@ -930,13 +1056,13 @@ impl Gpu {
         if vis_vertices.is_empty() {
             vis_vertices.push([0.0; 5]);
         }
-        let visvbuf = self.buffer(bytemuck::cast_slice(&vis_vertices), wgpu::BufferUsages::VERTEX);
+        let visvbuf = self.frame_buffer(FrameBuffer::VisibilityVertices, bytemuck::cast_slice(&vis_vertices), wgpu::BufferUsages::VERTEX);
         let mut obytes = vec![0u8; outline_uniforms.len().max(1) * outline::PASS_STRIDE as usize];
         for (i, u) in outline_uniforms.iter().enumerate() {
             let at = i * outline::PASS_STRIDE as usize;
             obytes[at..at + std::mem::size_of::<outline::PassUniforms>()].copy_from_slice(bytemuck::bytes_of(u));
         }
-        let obuf = self.buffer(&obytes, wgpu::BufferUsages::UNIFORM);
+        let obuf = self.frame_buffer(FrameBuffer::Outlines, &obytes, wgpu::BufferUsages::UNIFORM);
         let obind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("outline passes"),
             layout: &self.outlines.pass_uniform_layout,
@@ -950,7 +1076,7 @@ impl Gpu {
             let at = i * vehicle::VEHICLE_STRIDE as usize;
             vbytes[at..at + std::mem::size_of::<vehicle::VehicleUniforms>()].copy_from_slice(bytemuck::bytes_of(u));
         }
-        let vehbuf = self.buffer(&vbytes, wgpu::BufferUsages::UNIFORM);
+        let vehbuf = self.frame_buffer(FrameBuffer::Vehicles, &vbytes, wgpu::BufferUsages::UNIFORM);
         let vehbind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("vehicles"),
             layout: &self.vehicles.uniform_layout,
@@ -964,7 +1090,7 @@ impl Gpu {
             let at = i * model::MODEL_STRIDE as usize;
             mbytes[at..at + std::mem::size_of::<model::ModelUniforms>()].copy_from_slice(bytemuck::bytes_of(u));
         }
-        let mbuf = self.buffer(&mbytes, wgpu::BufferUsages::UNIFORM);
+        let mbuf = self.frame_buffer(FrameBuffer::Models, &mbytes, wgpu::BufferUsages::UNIFORM);
         let mbind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("models"),
             layout: &self.models.uniform_layout,
@@ -978,7 +1104,7 @@ impl Gpu {
             let at = i * world3d::STRIDE as usize;
             w3bytes[at..at + 64].copy_from_slice(bytemuck::bytes_of(u));
         }
-        let w3buf = self.buffer(&w3bytes, wgpu::BufferUsages::UNIFORM);
+        let w3buf = self.frame_buffer(FrameBuffer::World3d, &w3bytes, wgpu::BufferUsages::UNIFORM);
         let w3bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("world3d"),
             layout: &self.world3d.uniform_layout,
@@ -987,7 +1113,7 @@ impl Gpu {
         if w3d_vertices.is_empty() {
             w3d_vertices.push(world3d::World3dVertex::zeroed());
         }
-        let w3vbuf = self.buffer(bytemuck::cast_slice(&w3d_vertices), wgpu::BufferUsages::VERTEX);
+        let w3vbuf = self.frame_buffer(FrameBuffer::World3dVertices, bytemuck::cast_slice(&w3d_vertices), wgpu::BufferUsages::VERTEX);
         if vertices.is_empty() {
             vertices.push(Vertex::zeroed());
         }
@@ -997,14 +1123,14 @@ impl Gpu {
         if globals.is_empty() {
             globals.push(Globals::zeroed());
         }
-        let vbuf = self.buffer(bytemuck::cast_slice(&vertices), wgpu::BufferUsages::VERTEX);
-        let ibuf = self.buffer(bytemuck::cast_slice(&indices), wgpu::BufferUsages::INDEX);
+        let vbuf = self.frame_buffer(FrameBuffer::Vertices, bytemuck::cast_slice(&vertices), wgpu::BufferUsages::VERTEX);
+        let ibuf = self.frame_buffer(FrameBuffer::Indices, bytemuck::cast_slice(&indices), wgpu::BufferUsages::INDEX);
         let mut gbytes = vec![0u8; globals.len() * GLOBALS_STRIDE as usize];
         for (i, g) in globals.iter().enumerate() {
             let at = i * GLOBALS_STRIDE as usize;
             gbytes[at..at + std::mem::size_of::<Globals>()].copy_from_slice(bytemuck::bytes_of(g));
         }
-        let gbuf = self.buffer(&gbytes, wgpu::BufferUsages::UNIFORM);
+        let gbuf = self.frame_buffer(FrameBuffer::Globals, &gbytes, wgpu::BufferUsages::UNIFORM);
         let gbind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("globals"),
             layout: &self.globals_layout,
@@ -1025,10 +1151,17 @@ impl Gpu {
         if !passes.iter().any(|p| p.target == PassTarget::Main) {
             passes.push(PassDesc { target: PassTarget::Main, clear: false, mipmaps: false, scene: None, batches: 0..0 });
         }
+        let mut frame_gen = self.frame_gen.take();
+        // Encodes `passes`, the main target being `view`; without `all`
+        // only the draws into the main target.
+        let encode = |enc: &mut wgpu::CommandEncoder, passes: &[PassDesc], view: &wgpu::TextureView, clear_first: Option<[f64; 4]>, all: bool| {
         let mut main_cleared = false;
-        for pass_desc in &passes {
+        for pass_desc in passes {
+            if !all && pass_desc.target != PassTarget::Main {
+                continue;
+            }
             if let PassTarget::Sky(id, u) = pass_desc.target {
-                self.sky_pass(&mut enc, id, &sky[u]);
+                self.sky_pass(enc, id, &sky[u]);
                 continue;
             }
             if let PassTarget::Outline(i) = pass_desc.target {
@@ -1174,7 +1307,11 @@ impl Gpu {
             pass.set_vertex_buffer(0, vbuf.slice(..));
             pass.set_index_buffer(ibuf.slice(..), wgpu::IndexFormat::Uint32);
             let white = self.white.as_ref().expect("white texture");
+            // The quads drawn last, if nothing else changed the pass since:
+            // what the next ones share with them stays set.
+            let mut last: Option<(&Batch, &wgpu::BindGroup, [u32; 4])> = None;
             for b in &batches[pass_desc.batches.clone()] {
+                let prev = last.take();
                 let [sx, sy, sw, sh] = match b.scissor {
                     Some(s) if !matches!(pass_desc.target, PassTarget::Chunk(_)) => clip_scissor(s, tw, th),
                     _ => [0, 0, tw, th],
@@ -1307,23 +1444,72 @@ impl Gpu {
                     let Some(t3) = self.textures.get(&id) else { continue };
                     pass.set_bind_group(3, t3, &[]);
                 }
-                set_viewport(&mut pass, b, tw, th, pass_desc.target != PassTarget::Main);
-                pass.set_pipeline(&self.pipelines[&b.key]);
-                pass.set_bind_group(0, &gbind, &[b.globals * GLOBALS_STRIDE as u32]);
-                pass.set_bind_group(1, tex, &[]);
-                pass.set_stencil_reference(b.stencil_ref);
-                pass.set_scissor_rect(sx, sy, sw, sh);
+                let scissor = [sx, sy, sw, sh];
+                let same = |f: &dyn Fn(&Batch, &wgpu::BindGroup, [u32; 4]) -> bool| prev.is_some_and(|(p, t, s)| f(p, t, s));
+                if !same(&|p, _, _| (p.viewport, p.origin) == (b.viewport, b.origin)) {
+                    set_viewport(&mut pass, b, tw, th, pass_desc.target != PassTarget::Main);
+                }
+                if !same(&|p, _, _| p.key == b.key) {
+                    pass.set_pipeline(&self.pipelines[&b.key]);
+                }
+                if !same(&|p, _, _| p.globals == b.globals) {
+                    pass.set_bind_group(0, &gbind, &[b.globals * GLOBALS_STRIDE as u32]);
+                }
+                if !same(&|_, t, _| std::ptr::eq(t, tex)) {
+                    pass.set_bind_group(1, tex, &[]);
+                }
+                if !same(&|p, _, _| p.stencil_ref == b.stencil_ref) {
+                    pass.set_stencil_reference(b.stencil_ref);
+                }
+                if !same(&|_, _, s| s == scissor) {
+                    pass.set_scissor_rect(sx, sy, sw, sh);
+                }
                 pass.draw_indexed(b.indices.clone(), 0, 0..1);
+                last = Some((b, tex, scissor));
             }
             drop(pass);
             if let (true, PassTarget::Chunk(id)) = (pass_desc.mipmaps, pass_desc.target) {
-                self.generate_mips(&mut enc, id);
+                self.generate_mips(enc, id);
             }
         }
+        };
+        let mut generated = false;
+        match (frame_gen.as_mut(), world) {
+            (Some(fg), Some((world_end, camera))) => {
+                let (world_passes, ui_passes) = split_passes(passes, world_end);
+                let image = fg.next_image(&self.device, self.width, self.height).create_view(&Default::default());
+                encode(&mut enc, &world_passes, &image, clear_first, true);
+                generated = fg.analyse(&self.device, &self.queue, &mut enc, camera) && !between.is_empty();
+                // The UI goes over every image; what it draws elsewhere
+                // (avatars) once.
+                let mut first = true;
+                if generated {
+                    for (i, target) in between.iter().enumerate() {
+                        fg.between(&self.device, &self.queue, &mut enc, target, i as u32 + 1, between.len() as u32 + 1);
+                        encode(&mut enc, &ui_passes, target, None, first);
+                        first = false;
+                    }
+                }
+                self.image_blitter.copy(&self.device, &mut enc, &image, view);
+                encode(&mut enc, &ui_passes, view, None, first);
+            }
+            (fg, _) => {
+                if let Some(fg) = fg {
+                    fg.forget();
+                }
+                encode(&mut enc, &passes, view, clear_first, true);
+            }
+        }
+        self.frame_gen = frame_gen;
         self.queue.submit([enc.finish()]);
         for id in freed {
             self.chunks.remove(&id);
         }
+        vertices.clear();
+        indices.clear();
+        batches.clear();
+        self.scratch = Scratch { vertices, indices, batches };
+        generated
     }
 
     fn record(&mut self, f: &mut FrameBuilder, cmd: &DrawCmd) {
@@ -1779,6 +1965,11 @@ impl Gpu {
                 let key = self.key(f, Program::ProjectedDepth);
                 f.push(key, Some(id), Tex2::None, &self.state, g, v);
             }
+            DrawCmd::WorldCamera { offset, zoom } => {
+                // Two cameras (split screen) have no one motion to follow.
+                let view = WorldView { offset: *offset, zoom: *zoom };
+                f.world_view = if f.world_end.is_none() { Some(view) } else { None };
+            }
             DrawCmd::ScreenPass { x, y, w, h, tex, params } => {
                 let Some(o) = self.offscreen.as_ref() else { return };
                 let (tw, th) = (o.width as f32, o.height as f32);
@@ -1807,6 +1998,9 @@ impl Gpu {
                 let v = [corner(*x, *y, u0, v_top), corner(x + w, *y, u1, v_top), corner(x + w, y + h, u1, v_bottom), corner(*x, y + h, u0, v_bottom)];
                 let key = PipeKey { blend: None, ..self.key(f, Program::Screen) };
                 f.push(key, None, Tex2::Offscreen, &self.state, gi, v);
+                if f.target == PassTarget::Main {
+                    f.world_end = Some(f.batches.len());
+                }
             }
             DrawCmd::ProjectedQuadF32 { texture, pos, uv, color, nearest } => {
                 let Some(id) = texture.id else { return };
@@ -2138,6 +2332,26 @@ impl Gpu {
         buf
     }
 
+    /// Uploads one of the frame's buffers, into the last frame's when it is
+    /// large enough: a frame draws thousands of quads, and new buffers for
+    /// each cost more than writing them.
+    fn frame_buffer(&mut self, slot: FrameBuffer, data: &[u8], usage: wgpu::BufferUsages) -> wgpu::Buffer {
+        let slot = &mut self.frame_buffers[slot as usize];
+        let size = data.len() as u64;
+        debug_assert!(size.is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT));
+        let buf = match slot.take().filter(|b| b.size() >= size) {
+            Some(b) => b,
+            None => self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("frame"),
+                size: size.next_power_of_two(),
+                usage: usage | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+        };
+        self.queue.write_buffer(&buf, 0, data);
+        slot.insert(buf).clone()
+    }
+
     fn ensure_pipeline(&mut self, key: PipeKey) {
         if !self.pipelines.contains_key(&key) {
             let p = state::create_pipeline(&self.device, &self.programs, self.format, key);
@@ -2357,6 +2571,8 @@ struct FrameBuilder {
     vertices: Vec<Vertex>,
     indices: Vec<u32>,
     globals: Vec<Globals>,
+    /// The index [`FrameBuilder::push_globals`] gave last.
+    last_globals: u32,
     batches: Vec<Batch>,
     passes: Vec<PassDesc>,
     /// Chunk textures released once the frame is drawn.
@@ -2366,6 +2582,10 @@ struct FrameBuilder {
     chunk_return: PassTarget,
     /// The target bound before `WeatherFxBegin`.
     fx_return: PassTarget,
+    /// The batches up to the last screen pass: the world. The UI follows.
+    world_end: Option<usize>,
+    /// The camera the frame's one world was drawn from.
+    world_view: Option<WorldView>,
     /// The seam mask of the quad being pushed.
     tex3: Option<u32>,
     model_uniforms: Vec<model::ModelUniforms>,
@@ -2400,12 +2620,15 @@ impl Default for FrameBuilder {
             vertices: Vec::new(),
             indices: Vec::new(),
             globals: Vec::new(),
+            last_globals: 0,
             batches: Vec::new(),
             passes: Vec::new(),
             freed: Vec::new(),
             target: PassTarget::Main,
             chunk_return: PassTarget::Main,
             fx_return: PassTarget::Main,
+            world_end: None,
+            world_view: None,
             tex3: None,
             model_uniforms: Vec::new(),
             sky: Vec::new(),
@@ -2446,11 +2669,18 @@ impl FrameBuilder {
     }
 
     fn push_globals(&mut self, g: Globals) -> u32 {
-        if let Some(i) = self.globals.iter().position(|x| bytemuck::bytes_of(x) == bytemuck::bytes_of(&g)) {
-            return i as u32;
+        // The last ones used first: consecutive draws mostly share them.
+        let same = |x: &Globals| bytemuck::bytes_of(x) == bytemuck::bytes_of(&g);
+        if !self.globals.get(self.last_globals as usize).is_some_and(same) {
+            self.last_globals = match self.globals.iter().rposition(same) {
+                Some(i) => i as u32,
+                None => {
+                    self.globals.push(g);
+                    self.globals.len() as u32 - 1
+                }
+            };
         }
-        self.globals.push(g);
-        (self.globals.len() - 1) as u32
+        self.last_globals
     }
 
     /// A vehicle draw as its own batch.
@@ -2679,6 +2909,21 @@ impl FrameBuilder {
         st2.stencil_ref = stencil;
         self.push(key, None, Tex2::None, &st2, g, verts);
     }
+}
+
+/// Splits a frame's passes at batch `at`: those before it, and the rest.
+fn split_passes(mut passes: Vec<PassDesc>, at: usize) -> (Vec<PassDesc>, Vec<PassDesc>) {
+    let Some(i) = passes.iter().position(|p| p.batches.contains(&(at.max(1) - 1))) else {
+        return (passes, Vec::new());
+    };
+    let mut rest = passes.split_off(i + 1);
+    let end = passes[i].batches.end;
+    if end > at {
+        passes[i].batches.end = at;
+        rest.insert(0, PassDesc { target: passes[i].target, mipmaps: passes[i].mipmaps, clear: false, scene: None, batches: at..end });
+        passes[i].mipmaps = false;
+    }
+    (passes, rest)
 }
 
 fn request_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), GpuError> {

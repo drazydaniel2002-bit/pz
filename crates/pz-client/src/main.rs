@@ -14,6 +14,10 @@
 //! a point of the map's `spawnpoints.lua`) and `--seed` shape a new game.
 //! With `--headless-frames N` (and optionally `--png`) the frames run
 //! without a window.
+//!
+//! `--frame-gen N` shows N images for each frame of the world drawn (the
+//! ones between are generated), `--show-fps` puts the frame rate in the
+//! window title and `--fullscreen` covers the monitor without a border.
 
 mod install;
 mod main_screen;
@@ -61,6 +65,7 @@ fn main() {
     let mut map = "Muldraugh, KY".to_string();
     let mut spawn = None;
     let mut seed = String::new();
+    let mut display = pz_engine::game_window::Display::default();
     while let Some(a) = args.next() {
         match a.as_str() {
             "--new-game" => new_game = Some(option_value(&mut args, &a)),
@@ -80,9 +85,17 @@ fn main() {
                 headless_frames = Some(value.parse::<u32>()
                     .unwrap_or_else(|_| usage_error("--headless-frames takes a nonnegative integer")));
             }
+            "--frame-gen" => {
+                let value = option_value(&mut args, &a);
+                display.images_per_frame = value.parse().ok().filter(|n| (1..=pz_engine::game_window::MAX_IMAGES_PER_FRAME).contains(n))
+                    .unwrap_or_else(|| usage_error(&format!("--frame-gen takes a number from 1 (off) to {}", pz_engine::game_window::MAX_IMAGES_PER_FRAME)));
+            }
+            "--show-fps" => display.show_fps = true,
+            "--fullscreen" => display.fullscreen = true,
             "--help" | "-h" => {
                 println!(
                     "pz-client [--game-dir DIR] [--cache-dir DIR] [--headless-frames N] [--png OUT] \
+                     [--frame-gen N] [--show-fps] [--fullscreen] \
                      [--new-game NAME [--game-mode MODE] [--map MAP] [--spawn X,Y,Z] [--seed S] | --load-game MODE/NAME]"
                 );
                 return;
@@ -167,7 +180,7 @@ fn main() {
         }
         return;
     }
-    if let Err(e) = pz_engine::game_window::run(Launch { game_dir: dir, cache_dir, start }) {
+    if let Err(e) = pz_engine::game_window::run(Launch { game_dir: dir, cache_dir, start }, display) {
         eprintln!("{e}");
         std::process::exit(1);
     }

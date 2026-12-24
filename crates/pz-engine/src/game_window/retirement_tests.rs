@@ -32,6 +32,7 @@ fn queue_owner(enclosing_owner: &Rc<RefCell<()>>) -> Rc<Cell<bool>> {
 
 fn unbooted_app() -> App {
     App {
+        display: Default::default(),
         launch: Launch {
             game_dir: PathBuf::new(),
             cache_dir: PathBuf::new(),
@@ -47,6 +48,7 @@ fn unbooted_app() -> App {
         retired_models: Vec::new(),
         last_frame: Instant::now(),
         frame_pacer: FramePacer::new(Instant::now()),
+        stats: FrameStats::new(Instant::now()),
         gamepads: None,
         audio: None,
         ui_models: None,

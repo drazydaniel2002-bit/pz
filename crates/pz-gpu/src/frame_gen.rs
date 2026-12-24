@@ -252,11 +252,6 @@ impl FrameGen {
         &self.targets.as_ref().expect("targets").images[self.cur].color
     }
 
-    /// The current world image.
-    pub fn current(&self) -> Option<&wgpu::TextureView> {
-        self.targets.as_ref().map(|t| &t.images[self.cur].color_view)
-    }
-
     /// Takes in the image just drawn, seen from `view`. True when images
     /// between the last one and it can be made.
     pub fn analyse(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, view: WorldView) -> bool {
