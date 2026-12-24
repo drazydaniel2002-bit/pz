@@ -938,6 +938,7 @@ impl IsoWorld {
         for error in pz_lua_api::bind_process_items::process_items(&mut lua.thread, sim.multiplier) {
             self.log_update_error(error);
         }
+        self.update_player_alarm_clocks(lua, sim);
         self.process_remove_items();
         self.process_iso_objects(lua, sim);
         self.update_characters(lua, sim)?;
@@ -2004,11 +2005,6 @@ impl IsoWorld {
                                 .borrow_mut()
                                 .with(|m, _| m.set_music_state("PlayerDied"));
                         }
-                    }
-                    if pz_lua_api::bind_players::all_players_dead() {
-                        pz_lua_api::bind_audio::sound_system()
-                            .borrow_mut()
-                            .with(|m, _| m.set_music_state("PlayerDied"));
                     }
                 }
                 // `IsoGameCharacter.createFallingItem(item)`: drop a worn item
