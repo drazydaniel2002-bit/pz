@@ -44,11 +44,33 @@ pub struct Display {
     pub show_fps: bool,
     /// Borderless over the whole monitor.
     pub fullscreen: bool,
+    /// The window's size in pixels instead of the one in the game's options.
+    pub size: Option<(u32, u32)>,
+    /// Wait for the monitor, instead of what the game's options say.
+    pub vsync: Option<bool>,
+    /// Frames of the world per second at most (0: no limit), instead of the
+    /// game's options.
+    pub max_fps: Option<u32>,
 }
 
 impl Default for Display {
     fn default() -> Self {
-        Self { images_per_frame: 1, show_fps: false, fullscreen: false }
+        Self { images_per_frame: 1, show_fps: false, fullscreen: false, size: None, vsync: None, max_fps: None }
+    }
+}
+
+impl Display {
+    /// Put the launcher's choices over the options just loaded.
+    fn apply(&self, core: &mut Core) {
+        if let Some((width, height)) = self.size {
+            core.set_screen_size(width as i32, height as i32);
+        }
+        if let Some(on) = self.vsync {
+            core.set_option_vsync(on);
+        }
+        if let Some(fps) = self.max_fps {
+            core.limit_frame_rate(fps);
+        }
     }
 }
 
@@ -150,6 +172,7 @@ pub fn run(launch: Launch, display: Display) -> crate::failure::EngineResult<()>
     let event_loop = EventLoop::new().map_err(|e| e.to_string())?;
     event_loop.set_control_flow(ControlFlow::Poll);
     let core = launch_core(&launch)?;
+    display.apply(&mut core.borrow_mut());
     let mut app = App {
         launch,
         display,
@@ -945,6 +968,9 @@ mod error_boundary_tests;
 
 #[cfg(test)]
 mod close_save_tests;
+
+#[cfg(test)]
+mod display_tests;
 
 #[cfg(test)]
 mod gpu_fault_tests {

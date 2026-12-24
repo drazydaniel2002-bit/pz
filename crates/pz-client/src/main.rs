@@ -18,6 +18,8 @@
 //! `--frame-gen N` shows N images for each frame of the world drawn (the
 //! ones between are generated), `--show-fps` puts the frame rate in the
 //! window title and `--fullscreen` covers the monitor without a border.
+//! `--size WIDTHxHEIGHT`, `--vsync on|off` and `--max-fps N` (0: no limit)
+//! replace what the game's own options say.
 
 mod install;
 mod main_screen;
@@ -51,6 +53,12 @@ fn parse_spawn(value: &str) -> Option<(i32, i32, i32)> {
     let y = coordinates.next()?.trim().parse().ok()?;
     let z = coordinates.next()?.trim().parse().ok()?;
     coordinates.next().is_none().then_some((x, y, z))
+}
+
+fn parse_size(value: &str) -> Option<(u32, u32)> {
+    let (width, height) = value.split_once('x')?;
+    let (width, height) = (width.parse().ok()?, height.parse().ok()?);
+    ((640..=16384).contains(&width) && (480..=16384).contains(&height)).then_some((width, height))
 }
 
 fn main() {
@@ -91,11 +99,27 @@ fn main() {
                     .unwrap_or_else(|| usage_error(&format!("--frame-gen takes a number from 1 (off) to {}", pz_engine::game_window::MAX_IMAGES_PER_FRAME)));
             }
             "--show-fps" => display.show_fps = true,
+            "--size" => {
+                let value = option_value(&mut args, &a);
+                display.size = Some(parse_size(&value).unwrap_or_else(|| usage_error("--size takes WIDTHxHEIGHT, at least 640x480")));
+            }
+            "--vsync" => {
+                display.vsync = Some(match option_value(&mut args, &a).as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => usage_error("--vsync takes on or off"),
+                });
+            }
+            "--max-fps" => {
+                let value = option_value(&mut args, &a);
+                display.max_fps = Some(value.parse().ok().filter(|n| *n == 0 || (24..=244).contains(n))
+                    .unwrap_or_else(|| usage_error("--max-fps takes a number from 24 to 244, or 0 for no limit")));
+            }
             "--fullscreen" => display.fullscreen = true,
             "--help" | "-h" => {
                 println!(
                     "pz-client [--game-dir DIR] [--cache-dir DIR] [--headless-frames N] [--png OUT] \
-                     [--frame-gen N] [--show-fps] [--fullscreen] \
+                     [--frame-gen N] [--show-fps] [--fullscreen] [--size WxH] [--vsync on|off] [--max-fps N] \
                      [--new-game NAME [--game-mode MODE] [--map MAP] [--spawn X,Y,Z] [--seed S] | --load-game MODE/NAME]"
                 );
                 return;

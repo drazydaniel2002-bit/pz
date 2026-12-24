@@ -182,7 +182,7 @@ impl std::fmt::Display for KeyBinding {
 
 /// The parts of `zombie.core.PerformanceSettings` `Core` reads and writes
 /// when loading/saving options.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PerformanceSettings {
     pub lock_fps: i32,
     pub uncapped_fps: bool,
@@ -1685,6 +1685,13 @@ impl Core {
             _ => return,
         };
         self.performance.lock_fps = fps;
+    }
+
+    /// Any frame rate the options file can hold, not just the ones on the
+    /// options screen; 0 removes the limit as the screen's "Uncapped" does.
+    pub fn limit_frame_rate(&mut self, fps: u32) {
+        self.performance.uncapped_fps = fps == 0;
+        self.performance.lock_fps = if fps == 0 { 60 } else { fps.clamp(24, 244) as i32 };
     }
 
     pub fn is_use_game_viewport(&self) -> bool {
