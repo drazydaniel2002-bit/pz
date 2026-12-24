@@ -1076,11 +1076,15 @@ impl IsoWorld {
                         heat_sources,
                         zombies,
                         hearths,
+                        vehicles_runtime,
                         ..
                     } = self;
                     let Some(sprites) = sprites.as_mut() else {
                         return Ok(());
                     };
+                    let seated_env = vehicles_runtime
+                        .as_mut()
+                        .and_then(|wv| wv.seated_vehicle_env(i));
                     with_states_for_player(
                         sprites,
                         states_runtime,
@@ -1099,6 +1103,7 @@ impl IsoWorld {
                                     regions.as_ref(),
                                     Some(heat_sources),
                                     hearths,
+                                    seated_env,
                                 )?;
                             }
                             pz_lua_api::bind_states::with_state_registry(|reg| {
@@ -1239,6 +1244,7 @@ impl IsoWorld {
                             regions.as_ref(),
                             Some(heat_sources),
                             hearths,
+                            None,
                         ) {
                             StateWorld::<LuaItem>::put_character(w, z);
                             return Err(error.into());
@@ -2968,6 +2974,7 @@ fn fill_square_environment(
     regions: Option<&Rc<RefCell<pz_world::isoregion::IsoRegions>>>,
     heat_sources: Option<&crate::world_fire::HeatSourceRegistry>,
     hearths: &crate::world_hearths::WorldHearths,
+    seated_vehicle: Option<crate::world_vehicles::SeatedVehicleEnv>,
 ) -> HostResult<()> {
     let cur = chr.path.current_square;
     let sq_owner = cur.and_then(|(x, y, z)| cell.get_grid_square(x, y, z));
@@ -3015,6 +3022,19 @@ fn fill_square_environment(
     e.heat_sources = heat;
     if let Some((x, y, z)) = cur {
         e.heat_sources.extend(hearths.heat_sources_for(x, y, z));
+    }
+    if let Some(sv) = seated_vehicle {
+        e.in_vehicle = true;
+        e.vehicle_has_roof = sv.has_roof;
+        e.vehicle_windshield_destroyed = sv.windshield_destroyed;
+        e.vehicle_speed_kmh = sv.speed_kmh;
+        e.vehicle_inside_temperature = sv.inside_temperature;
+    } else {
+        e.in_vehicle = false;
+        e.vehicle_has_roof = false;
+        e.vehicle_windshield_destroyed = false;
+        e.vehicle_speed_kmh = 0.0;
+        e.vehicle_inside_temperature = 0.0;
     }
     Ok(())
 }
