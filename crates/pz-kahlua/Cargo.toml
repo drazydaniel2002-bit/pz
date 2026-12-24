@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+foldhash = "0.2"
 indexmap.workspace = true
 libm = "0.2"
 regex.workspace = true

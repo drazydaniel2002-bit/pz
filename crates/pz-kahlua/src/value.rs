@@ -190,9 +190,18 @@ impl Key {
 
 impl PartialEq for Key {
     fn eq(&self, other: &Self) -> bool {
-        match (&self.0, &other.0) {
+        Key::same(&self.0, &other.0)
+    }
+}
+impl Eq for Key {}
+
+impl Key {
+    /// Whether both values are the same key.
+    pub(crate) fn same(a: &Value, b: &Value) -> bool {
+        match (a, b) {
             (Value::Num(a), Value::Num(b)) => Key::num_bits(*a) == Key::num_bits(*b),
-            (Value::Str(a), Value::Str(b)) => a == b,
+            // Names of the script are mostly the very same allocation.
+            (Value::Str(a), Value::Str(b)) => Rc::ptr_eq(a, b) || a == b,
             (Value::Bool(a), Value::Bool(b)) => a == b,
             (Value::Nil, Value::Nil) => true,
             (Value::Object(a), Value::Object(b)) => {
@@ -207,12 +216,9 @@ impl PartialEq for Key {
             (a, b) => a.type_name() == b.type_name() && a.ptr_id() == b.ptr_id() && a.ptr_id() != 0,
         }
     }
-}
-impl Eq for Key {}
 
-impl Hash for Key {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        match &self.0 {
+    fn hash_value<H: Hasher>(value: &Value, state: &mut H) {
+        match value {
             Value::Nil => 0u8.hash(state),
             Value::Bool(b) => b.hash(state),
             Value::Num(n) => Key::num_bits(*n).hash(state),
@@ -223,11 +229,47 @@ impl Hash for Key {
                 {
                     value.canonical_bits().hash(state);
                 } else {
-                    self.0.ptr_id().hash(state);
+                    value.ptr_id().hash(state);
                 }
             }
             other => other.ptr_id().hash(state),
         }
+    }
+}
+
+impl Hash for Key {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        Key::hash_value(&self.0, state);
+    }
+}
+
+/// A key to look up, borrowed from wherever it is.
+pub(crate) struct KeyRef<'a>(pub &'a Value);
+
+impl Hash for KeyRef<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        Key::hash_value(self.0, state);
+    }
+}
+
+impl indexmap::Equivalent<Key> for KeyRef<'_> {
+    fn equivalent(&self, key: &Key) -> bool {
+        Key::same(self.0, &key.0)
+    }
+}
+
+/// A string key to look up that is not a Lua value yet.
+pub(crate) struct NameRef<'a>(pub &'a str);
+
+impl Hash for NameRef<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.hash(state);
+    }
+}
+
+impl indexmap::Equivalent<Key> for NameRef<'_> {
+    fn equivalent(&self, key: &Key) -> bool {
+        matches!(&key.0, Value::Str(s) if **s == *self.0)
     }
 }
 

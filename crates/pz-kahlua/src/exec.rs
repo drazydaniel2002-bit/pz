@@ -2,7 +2,7 @@
 
 use crate::compiler::*;
 use crate::number::{java_double_to_string, number_to_string};
-use crate::table::{RetiredTableValues, TableAccessError, TableRef};
+use crate::table::{TableAccessError, TableRef};
 use crate::value::Value;
 use crate::vm::*;
 use std::cell::RefCell;
@@ -30,12 +30,9 @@ pub(crate) fn table_access_error(error: TableAccessError) -> LuaError {
 /// Keep removed owners past interpreter callbacks and enclosing host guards.
 /// The actual mutation still happens now; only final destruction is delayed.
 pub(crate) fn table_raw_set(table: &TableRef, key: &Value, value: &Value) -> LuaResult<()> {
-    let mut retired = RetiredTableValues::new();
-    let result = table
-        .try_rawset(key, value, &mut retired)
-        .map_err(table_access_error);
-    crate::gc::retire_table_values(retired);
-    result
+    table
+        .try_rawset_retiring(key, value, crate::gc::retire_value)
+        .map_err(table_access_error)
 }
 
 /// The same Kahlua length search, with fallible access to every live read.
@@ -160,6 +157,9 @@ pub fn java_len(s: &str) -> usize {
 }
 
 enum Flow {
+    /// The same frame goes on.
+    Next,
+    /// Another frame is on top.
     Continue,
     Return,
 }
@@ -395,7 +395,8 @@ impl Thread {
         if self.frames.len() >= MAX_CALL_FRAMES {
             return Err(LuaError::runtime("Stack overflow"));
         }
-        let p = c.prototype.clone();
+        let p = &c.prototype;
+        let (max, is_vararg, num_params) = (p.max_stack_size as usize, p.is_vararg, p.num_params as usize);
         let mut frame = CallFrame {
             closure: Some(c),
             native: None,
@@ -407,19 +408,17 @@ impl Thread {
             restore_top: false,
         };
         // LuaCallFrame.init
-        let max = p.max_stack_size as usize;
-        if p.is_vararg {
+        if is_vararg {
             frame.local_base += nargs;
             self.set_top(frame.local_base + max)?;
-            let to_copy = nargs.min(p.num_params as usize);
+            let to_copy = nargs.min(num_params);
             for i in 0..to_copy {
                 self.stack[frame.local_base + i] = self.stack[frame.local_base - nargs + i].clone();
             }
         } else {
             self.set_top(local_base + max)?;
             // stackClear(numParams, nArguments)
-            let np = p.num_params as usize;
-            for i in np..=nargs {
+            for i in num_params..=nargs {
                 if local_base + i < self.stack.len() {
                     self.stack[local_base + i] = Value::Nil;
                 }
@@ -507,7 +506,7 @@ impl Thread {
         let class = |name: &str| -> LuaResult<Option<TableRef>> {
             Ok(self
                 .class_metatables
-                .try_rawget(&Value::str(name))
+                .try_rawget_name(name)
                 .map_err(table_access_error)?
                 .as_table()
                 .cloned())
@@ -539,7 +538,7 @@ impl Thread {
         match self.raw_metatable(o)? {
             Some(m) => {
                 let mm = m
-                    .try_rawget(&Value::str("__metatable"))
+                    .try_rawget_name("__metatable")
                     .map_err(table_access_error)?;
                 Ok(if mm.is_nil() { Value::Table(m) } else { mm })
             }
@@ -549,7 +548,7 @@ impl Thread {
 
     pub fn get_meta_op(&self, o: &Value, op: &str) -> LuaResult<Value> {
         match self.raw_metatable(o)? {
-            Some(m) => m.try_rawget(&Value::str(op)).map_err(table_access_error),
+            Some(m) => m.try_rawget_name(op).map_err(table_access_error),
             None => Ok(Value::Nil),
         }
     }
@@ -566,8 +565,8 @@ impl Thread {
         let (Some(m1), Some(m2)) = (self.raw_metatable(a)?, self.raw_metatable(b)?) else {
             return Ok(Value::Nil);
         };
-        let o1 = m1.try_rawget(&Value::str(op)).map_err(table_access_error)?;
-        let o2 = m2.try_rawget(&Value::str(op)).map_err(table_access_error)?;
+        let o1 = m1.try_rawget_name(op).map_err(table_access_error)?;
+        let o2 = m2.try_rawget_name(op).map_err(table_access_error)?;
         Ok(if o1.is_nil() || !o1.raw_equals(&o2) {
             Value::Nil
         } else {
@@ -577,15 +576,16 @@ impl Thread {
 
     /// `KahluaThread.tableget`.
     pub fn table_get(&mut self, table: &Value, key: &Value) -> LuaResult<Value> {
-        let mut cur = table.clone();
+        let mut inherited: Option<Value> = None;
         for _ in 0..MAX_INDEX_RECURSION {
-            if let Value::Table(t) = &cur {
+            let cur = inherited.as_ref().unwrap_or(table);
+            if let Value::Table(t) = cur {
                 let r = t.try_rawget(key).map_err(table_access_error)?;
                 if !r.is_nil() {
                     return Ok(r);
                 }
             }
-            let meta = self.get_meta_op(&cur, "__index")?;
+            let meta = self.get_meta_op(cur, "__index")?;
             if meta.is_nil() {
                 if matches!(cur, Value::Table(_)) {
                     if let (Value::Object(o), Some(h)) = (table, self.on_missing_member.as_mut()) {
@@ -596,7 +596,7 @@ impl Thread {
                 let msg = format!(
                     "attempted index: {} of non-table: {}",
                     java_value_of(key),
-                    java_value_of(&cur)
+                    java_value_of(cur)
                 );
                 self.log_error(&format!(
                     "-------------------------------------------------------------\n{msg}"
@@ -607,7 +607,7 @@ impl Thread {
                 // The original passes the starting object, not `cur`.
                 return self.call1(&meta, &[table.clone(), key.clone()]);
             }
-            cur = meta;
+            inherited = Some(meta);
         }
         Err(LuaError::runtime("loop in gettable"))
     }
@@ -617,28 +617,27 @@ impl Thread {
         let result = self.table_set_value(table, key, &value);
         // The owned input may be its last host reference, even when a held
         // table rejects the write or the native operation ignores a nil key.
-        let mut retired = RetiredTableValues::new();
-        retired.push(value);
-        crate::gc::retire_table_values(retired);
+        crate::gc::retire_value(value);
         result
     }
 
     fn table_set_value(&mut self, table: &Value, key: &Value, value: &Value) -> LuaResult<()> {
-        let mut cur = table.clone();
+        let mut inherited: Option<Value> = None;
         for _ in 0..MAX_INDEX_RECURSION {
+            let cur = inherited.as_ref().unwrap_or(table);
             let meta;
-            if let Value::Table(t) = &cur {
+            if let Value::Table(t) = cur {
                 if !t.try_rawget(key).map_err(table_access_error)?.is_nil() {
                     table_raw_set(t, key, value)?;
                     return Ok(());
                 }
-                meta = self.get_meta_op(&cur, "__newindex")?;
+                meta = self.get_meta_op(cur, "__newindex")?;
                 if meta.is_nil() {
                     table_raw_set(t, key, value)?;
                     return Ok(());
                 }
             } else {
-                meta = self.get_meta_op(&cur, "__newindex")?;
+                meta = self.get_meta_op(cur, "__newindex")?;
                 if meta.is_nil() {
                     return Err(LuaError::runtime("attempted index of non-table"));
                 }
@@ -647,7 +646,7 @@ impl Thread {
                 self.call(&meta, &[table.clone(), key.clone(), value.clone()])?;
                 return Ok(());
             }
-            cur = meta;
+            inherited = Some(meta);
         }
         Err(LuaError::runtime("loop in settable"))
     }
@@ -720,7 +719,7 @@ impl Thread {
 
     // ---- arithmetic helpers ----
 
-    fn arith(&mut self, op: u32, b: &Value, c: &Value, fname: &str) -> LuaResult<Value> {
+    fn arith(&mut self, op: u32, b: &Value, c: &Value, closure: &LuaClosure) -> LuaResult<Value> {
         if let (Some(x), Some(y)) = (raw_tonumber(b), raw_tonumber(c)) {
             return Ok(Value::Num(primitive_math(x, y, op)));
         }
@@ -728,7 +727,8 @@ impl Thread {
         let mf = self.get_bin_meta_op(b, c, name)?;
         if mf.is_nil() {
             return Err(LuaError::runtime(format!(
-                "{name} not defined for operands in {fname}"
+                "{name} not defined for operands in {}",
+                closure_name(closure)
             )));
         }
         self.call1(&mf, &[b.clone(), c.clone()])
@@ -741,12 +741,27 @@ impl Thread {
     }
 
     #[inline]
-    fn rk(&self, base: usize, k: &[Value], x: usize) -> Value {
+    fn rk<'a>(&'a self, base: usize, k: &'a [Value], x: usize) -> Value {
+        self.rk_ref(base, k, x).clone()
+    }
+
+    #[inline]
+    fn rk_ref<'a>(&'a self, base: usize, k: &'a [Value], x: usize) -> &'a Value {
         if x >= 256 {
-            k[x - 256].clone()
+            &k[x - 256]
         } else {
-            self.stack[base + x].clone()
+            &self.stack[base + x]
         }
+    }
+
+    /// `table[key]` where the table itself has it: most reads.
+    #[inline]
+    fn own_get(table: &Value, key: &Value) -> Option<Value> {
+        let Value::Table(t) = table else { return None };
+        if key.is_nil() {
+            return None;
+        }
+        t.0.try_borrow().ok()?.own(key).cloned()
     }
 
     /// Run Lua frames until the frame that was on top when entered returns
@@ -754,8 +769,8 @@ impl Thread {
     pub(crate) fn execute(&mut self) -> LuaResult<()> {
         self.exec_level += 1;
         let r = loop {
-            match self.step() {
-                Ok(Flow::Continue) => {}
+            match self.run_frame() {
+                Ok(Flow::Next | Flow::Continue) => {}
                 Ok(Flow::Return) => break Ok(()),
                 Err(e) => {
                     self.log_mainloop_error(&e);
@@ -785,339 +800,366 @@ impl Thread {
         }
     }
 
-    fn step(&mut self) -> LuaResult<Flow> {
-        let (closure, base, pc) = {
-            let f = self.frames.last_mut().unwrap();
-            let pc = f.pc;
-            f.pc += 1;
-            (f.closure.clone().unwrap(), f.local_base, pc)
+    /// Runs the frame on top until another one is ([`Flow::Continue`]) or
+    /// this `execute` is over ([`Flow::Return`]).
+    fn run_frame(&mut self) -> LuaResult<Flow> {
+        let (closure, base) = {
+            let f = self.frame();
+            (f.closure.clone().unwrap(), f.local_base)
         };
-        let proto = closure.prototype.clone();
-        let op = proto.code[pc];
-        let k = &proto.constants;
-        match op & 63 {
-            OP_MOVE => {
-                let v = self.stack[base + b9(op)].clone();
-                self.stack[base + a8(op)] = v;
-            }
-            OP_LOADK => self.stack[base + a8(op)] = k[bx(op)].clone(),
-            OP_LOADBOOL => {
-                self.stack[base + a8(op)] = Value::Bool(b9(op) != 0);
-                if c9(op) != 0 {
-                    self.frames.last_mut().unwrap().pc += 1;
-                }
-            }
-            OP_LOADNIL => {
-                for i in a8(op)..=b9(op) {
-                    self.stack[base + i] = Value::Nil;
-                }
-            }
-            OP_GETUPVAL => {
-                let v = self.upvalue_get(&closure.upvalues[b9(op)]);
-                self.stack[base + a8(op)] = v;
-            }
-            OP_GETGLOBAL => {
-                let env = Value::Table(closure.env.borrow().clone());
-                let v = self.table_get(&env, &k[bx(op)])?;
-                if v.is_nil() {
-                    if let (Some(h), Value::Str(name)) =
-                        (self.on_missing_global.as_mut(), &k[bx(op)])
-                    {
-                        h(name);
-                    }
-                }
-                self.stack[base + a8(op)] = v;
-            }
-            OP_GETTABLE => {
-                let t = self.stack[base + b9(op)].clone();
-                let key = self.rk(base, k, c9(op));
-                let v = self.table_get(&t, &key)?;
-                self.stack[base + a8(op)] = v;
-            }
-            OP_SETGLOBAL => {
-                let v = self.stack[base + a8(op)].clone();
-                let key = &k[bx(op)];
-                if let (Value::Closure(c), Value::Str(s)) = (&v, key) {
-                    *c.debug_name.borrow_mut() = Some(s.clone());
-                }
-                let env = Value::Table(closure.env.borrow().clone());
-                self.table_set(&env, key, v)?;
-            }
-            OP_SETUPVAL => {
-                let v = self.stack[base + a8(op)].clone();
-                self.upvalue_set(&closure.upvalues[b9(op)], v);
-            }
-            OP_SETTABLE => {
-                let t = self.stack[base + a8(op)].clone();
-                let key = self.rk(base, k, b9(op));
-                let v = self.rk(base, k, c9(op));
-                self.table_set(&t, &key, v)?;
-            }
-            OP_NEWTABLE => self.stack[base + a8(op)] = Value::Table(TableRef::new()),
-            OP_SELF => {
-                let key = self.rk(base, k, c9(op));
-                let obj = self.stack[base + b9(op)].clone();
-                let f = self.table_get(&obj, &key)?;
-                let a = a8(op);
-                self.stack[base + a] = f;
-                self.stack[base + a + 1] = obj;
-            }
-            OP_ADD | OP_SUB | OP_MUL | OP_DIV | OP_MOD | OP_POW => {
-                let b = self.rk(base, k, b9(op));
-                let c = self.rk(base, k, c9(op));
-                let fname = closure_name(&closure);
-                let r = self.arith(op & 63, &b, &c, &fname)?;
-                self.stack[base + a8(op)] = r;
-            }
-            OP_UNM => {
-                let b = self.stack[base + b9(op)].clone();
-                let r = match raw_tonumber(&b) {
-                    Some(n) => Value::Num(-n),
-                    None => {
-                        let mf = self.get_meta_op(&b, "__unm")?;
-                        self.call1(&mf, &[b.clone()])?
-                    }
-                };
-                self.stack[base + a8(op)] = r;
-            }
-            OP_NOT => {
-                let b = self.stack[base + b9(op)].truthy();
-                self.stack[base + a8(op)] = Value::Bool(!b);
-            }
-            OP_LEN => {
-                let o = self.stack[base + b9(op)].clone();
-                let r = match &o {
-                    Value::Table(t) => Value::Num(table_length(t)? as f64),
-                    Value::Str(s) => Value::Num(java_len(s) as f64),
-                    _ => {
-                        let f = self.get_meta_op(&o, "__len")?;
-                        if f.is_nil() {
-                            return Err(LuaError::runtime("__len not defined for operand"));
-                        }
-                        self.call1(&f, std::slice::from_ref(&o))?
-                    }
-                };
-                self.stack[base + a8(op)] = r;
-            }
-            OP_CONCAT => {
-                let first = b9(op);
-                let mut last = c9(op);
-                let mut res = self.stack[base + last].clone();
-                while first < last {
-                    last -= 1;
-                    let mut lastc = last + 1; // index one past the run to merge
-                    if let Some(rs) = raw_tostring(&res) {
-                        let mut n = 0;
-                        let mut pos = last as isize;
-                        while first as isize <= pos {
-                            if raw_tostring(&self.stack[base + pos as usize]).is_none() {
-                                break;
-                            }
-                            n += 1;
-                            pos -= 1;
-                        }
-                        if n > 0 {
-                            let mut s = String::new();
-                            for i in (last + 1 - n)..=last {
-                                s.push_str(&raw_tostring(&self.stack[base + i]).unwrap());
-                            }
-                            s.push_str(&rs);
-                            res = Value::from(s);
-                            lastc = last + 1 - n;
-                            if lastc == first {
-                                break;
-                            }
-                        }
-                    }
-                    // `last` now indexes the left operand that is not a string.
-                    let left_idx = lastc - 1;
-                    if left_idx < first {
-                        break;
-                    }
-                    let left = self.stack[base + left_idx].clone();
-                    let mf = self.get_bin_meta_op(&left, &res, "__concat")?;
-                    if mf.is_nil() {
-                        return Err(LuaError::runtime(format!(
-                            "__concat not defined for operands: {} and {}",
-                            java_value_of(&left),
-                            java_value_of(&res)
-                        )));
-                    }
-                    res = self.call1(&mf, &[left, res.clone()])?;
-                    last = left_idx;
-                }
-                self.stack[base + a8(op)] = res;
-            }
-            OP_JMP => self.jump(sbx(op)),
-            OP_EQ | OP_LT | OP_LE => {
-                let opc = op & 63;
-                let a = a8(op);
-                let mut bo = self.rk(base, k, b9(op));
-                let mut co = self.rk(base, k, c9(op));
-                let res_bool = match (&bo, &co) {
-                    (Value::Num(x), Value::Num(y)) => match opc {
-                        OP_EQ => x == y,
-                        OP_LT => x < y,
-                        _ => x <= y,
-                    },
-                    (Value::Str(x), Value::Str(y)) => match opc {
-                        OP_EQ => x == y,
-                        OP_LT => java_compare(x, y).is_lt(),
-                        _ => java_compare(x, y).is_le(),
-                    },
-                    _ => {
-                        if opc == OP_EQ && bo.raw_equals(&co) && !bo.is_nil() && bo.ptr_id() != 0 {
-                            true
-                        } else {
-                            let mut invert = false;
-                            let name = meta_op_name(opc);
-                            let mut mf = self.get_comp_meta_op(&bo, &co, name)?;
-                            if mf.is_nil() && opc == OP_LE {
-                                mf = self.get_comp_meta_op(&bo, &co, "__lt")?;
-                                std::mem::swap(&mut bo, &mut co);
-                                invert = true;
-                            }
-                            let r = if mf.is_nil() && opc == OP_EQ {
-                                bo.raw_equals(&co)
-                            } else {
-                                if mf.is_nil() {
-                                    return Err(LuaError::runtime(format!(
-                                        "{name} not defined for operand"
-                                    )));
-                                }
-                                self.call1(&mf, &[bo.clone(), co.clone()])?.truthy()
-                            };
-                            if invert {
-                                !r
-                            } else {
-                                r
-                            }
-                        }
-                    }
-                };
-                if res_bool == (a == 0) {
-                    self.frames.last_mut().unwrap().pc += 1;
-                }
-            }
-            OP_TEST => {
-                let v = self.stack[base + a8(op)].truthy();
-                if v == (c9(op) == 0) {
-                    self.frames.last_mut().unwrap().pc += 1;
-                }
-            }
-            OP_TESTSET => {
-                let v = self.stack[base + b9(op)].clone();
-                if v.truthy() != (c9(op) == 0) {
+        let proto = &*closure.prototype;
+        let k = &proto.constants[..];
+        loop {
+            let op = {
+                let f = self.frames.last_mut().unwrap();
+                f.pc += 1;
+                proto.code[f.pc - 1]
+            };
+            match op & 63 {
+                OP_MOVE => {
+                    let v = self.stack[base + b9(op)].clone();
                     self.stack[base + a8(op)] = v;
-                } else {
-                    self.frames.last_mut().unwrap().pc += 1;
                 }
-            }
-            OP_CALL => return self.op_call(op, base, &closure),
-            OP_TAILCALL => return self.op_tailcall(op, base),
-            OP_RETURN => return self.op_return(op, base),
-            OP_FORPREP => {
-                let a = a8(op);
-                let iter = num(&self.stack[base + a]);
-                let step = num(&self.stack[base + a + 2]);
-                self.stack[base + a] = Value::Num(iter - step);
-                self.jump(sbx(op));
-            }
-            OP_FORLOOP => {
-                let a = a8(op);
-                let step = num(&self.stack[base + a + 2]);
-                let end = num(&self.stack[base + a + 1]);
-                let iter = num(&self.stack[base + a]) + step;
-                self.stack[base + a] = Value::Num(iter);
-                if if step > 0.0 { iter <= end } else { iter >= end } {
+                OP_LOADK => self.stack[base + a8(op)] = k[bx(op)].clone(),
+                OP_LOADBOOL => {
+                    self.stack[base + a8(op)] = Value::Bool(b9(op) != 0);
+                    if c9(op) != 0 {
+                        self.frames.last_mut().unwrap().pc += 1;
+                    }
+                }
+                OP_LOADNIL => {
+                    for i in a8(op)..=b9(op) {
+                        self.stack[base + i] = Value::Nil;
+                    }
+                }
+                OP_GETUPVAL => {
+                    let v = self.upvalue_get(&closure.upvalues[b9(op)]);
+                    self.stack[base + a8(op)] = v;
+                }
+                OP_GETGLOBAL => {
+                    let env = Value::Table(closure.env.borrow().clone());
+                    let v = match Self::own_get(&env, &k[bx(op)]) {
+                        Some(v) => v,
+                        None => self.table_get(&env, &k[bx(op)])?,
+                    };
+                    if v.is_nil() {
+                        if let (Some(h), Value::Str(name)) =
+                            (self.on_missing_global.as_mut(), &k[bx(op)])
+                        {
+                            h(name);
+                        }
+                    }
+                    self.stack[base + a8(op)] = v;
+                }
+                OP_GETTABLE => {
+                    let (t, key) = (&self.stack[base + b9(op)], self.rk_ref(base, k, c9(op)));
+                    let v = match Self::own_get(t, key) {
+                        Some(v) => v,
+                        None => {
+                            let (t, key) = (t.clone(), key.clone());
+                            self.table_get(&t, &key)?
+                        }
+                    };
+                    self.stack[base + a8(op)] = v;
+                }
+                OP_SETGLOBAL => {
+                    let v = self.stack[base + a8(op)].clone();
+                    let key = &k[bx(op)];
+                    if let (Value::Closure(c), Value::Str(s)) = (&v, key) {
+                        *c.debug_name.borrow_mut() = Some(s.clone());
+                    }
+                    let env = Value::Table(closure.env.borrow().clone());
+                    self.table_set(&env, key, v)?;
+                }
+                OP_SETUPVAL => {
+                    let v = self.stack[base + a8(op)].clone();
+                    self.upvalue_set(&closure.upvalues[b9(op)], v);
+                }
+                OP_SETTABLE => {
+                    let t = self.stack[base + a8(op)].clone();
+                    let key = self.rk(base, k, b9(op));
+                    let v = self.rk(base, k, c9(op));
+                    self.table_set(&t, &key, v)?;
+                }
+                OP_NEWTABLE => self.stack[base + a8(op)] = Value::Table(TableRef::new()),
+                OP_SELF => {
+                    let key = self.rk(base, k, c9(op));
+                    let obj = self.stack[base + b9(op)].clone();
+                    let f = self.table_get(&obj, &key)?;
+                    let a = a8(op);
+                    self.stack[base + a] = f;
+                    self.stack[base + a + 1] = obj;
+                }
+                OP_ADD | OP_SUB | OP_MUL | OP_DIV | OP_MOD | OP_POW => {
+                    let r = match (self.rk_ref(base, k, b9(op)), self.rk_ref(base, k, c9(op))) {
+                        (Value::Num(b), Value::Num(c)) => Value::Num(primitive_math(*b, *c, op & 63)),
+                        (b, c) => {
+                            let (b, c) = (b.clone(), c.clone());
+                            self.arith(op & 63, &b, &c, &closure)?
+                        }
+                    };
+                    self.stack[base + a8(op)] = r;
+                }
+                OP_UNM => {
+                    let b = self.stack[base + b9(op)].clone();
+                    let r = match raw_tonumber(&b) {
+                        Some(n) => Value::Num(-n),
+                        None => {
+                            let mf = self.get_meta_op(&b, "__unm")?;
+                            self.call1(&mf, &[b.clone()])?
+                        }
+                    };
+                    self.stack[base + a8(op)] = r;
+                }
+                OP_NOT => {
+                    let b = self.stack[base + b9(op)].truthy();
+                    self.stack[base + a8(op)] = Value::Bool(!b);
+                }
+                OP_LEN => {
+                    let o = self.stack[base + b9(op)].clone();
+                    let r = match &o {
+                        Value::Table(t) => Value::Num(table_length(t)? as f64),
+                        Value::Str(s) => Value::Num(java_len(s) as f64),
+                        _ => {
+                            let f = self.get_meta_op(&o, "__len")?;
+                            if f.is_nil() {
+                                return Err(LuaError::runtime("__len not defined for operand"));
+                            }
+                            self.call1(&f, std::slice::from_ref(&o))?
+                        }
+                    };
+                    self.stack[base + a8(op)] = r;
+                }
+                OP_CONCAT => {
+                    let first = b9(op);
+                    let mut last = c9(op);
+                    let mut res = self.stack[base + last].clone();
+                    while first < last {
+                        last -= 1;
+                        let mut lastc = last + 1; // index one past the run to merge
+                        if let Some(rs) = raw_tostring(&res) {
+                            let mut n = 0;
+                            let mut pos = last as isize;
+                            while first as isize <= pos {
+                                if raw_tostring(&self.stack[base + pos as usize]).is_none() {
+                                    break;
+                                }
+                                n += 1;
+                                pos -= 1;
+                            }
+                            if n > 0 {
+                                let mut s = String::new();
+                                for i in (last + 1 - n)..=last {
+                                    s.push_str(&raw_tostring(&self.stack[base + i]).unwrap());
+                                }
+                                s.push_str(&rs);
+                                res = Value::from(s);
+                                lastc = last + 1 - n;
+                                if lastc == first {
+                                    break;
+                                }
+                            }
+                        }
+                        // `last` now indexes the left operand that is not a string.
+                        let left_idx = lastc - 1;
+                        if left_idx < first {
+                            break;
+                        }
+                        let left = self.stack[base + left_idx].clone();
+                        let mf = self.get_bin_meta_op(&left, &res, "__concat")?;
+                        if mf.is_nil() {
+                            return Err(LuaError::runtime(format!(
+                                "__concat not defined for operands: {} and {}",
+                                java_value_of(&left),
+                                java_value_of(&res)
+                            )));
+                        }
+                        res = self.call1(&mf, &[left, res.clone()])?;
+                        last = left_idx;
+                    }
+                    self.stack[base + a8(op)] = res;
+                }
+                OP_JMP => self.jump(sbx(op)),
+                OP_EQ | OP_LT | OP_LE => {
+                    let opc = op & 63;
+                    let a = a8(op);
+                    if let (Value::Num(x), Value::Num(y)) =
+                        (self.rk_ref(base, k, b9(op)), self.rk_ref(base, k, c9(op)))
+                    {
+                        let holds = match opc {
+                            OP_EQ => x == y,
+                            OP_LT => x < y,
+                            _ => x <= y,
+                        };
+                        if holds == (a == 0) {
+                            self.frames.last_mut().unwrap().pc += 1;
+                        }
+                        continue;
+                    }
+                    let mut bo = self.rk(base, k, b9(op));
+                    let mut co = self.rk(base, k, c9(op));
+                    let res_bool = match (&bo, &co) {
+                        (Value::Str(x), Value::Str(y)) => match opc {
+                            OP_EQ => x == y,
+                            OP_LT => java_compare(x, y).is_lt(),
+                            _ => java_compare(x, y).is_le(),
+                        },
+                        _ => {
+                            if opc == OP_EQ && bo.raw_equals(&co) && !bo.is_nil() && bo.ptr_id() != 0 {
+                                true
+                            } else {
+                                let mut invert = false;
+                                let name = meta_op_name(opc);
+                                let mut mf = self.get_comp_meta_op(&bo, &co, name)?;
+                                if mf.is_nil() && opc == OP_LE {
+                                    mf = self.get_comp_meta_op(&bo, &co, "__lt")?;
+                                    std::mem::swap(&mut bo, &mut co);
+                                    invert = true;
+                                }
+                                let r = if mf.is_nil() && opc == OP_EQ {
+                                    bo.raw_equals(&co)
+                                } else {
+                                    if mf.is_nil() {
+                                        return Err(LuaError::runtime(format!(
+                                            "{name} not defined for operand"
+                                        )));
+                                    }
+                                    self.call1(&mf, &[bo.clone(), co.clone()])?.truthy()
+                                };
+                                if invert {
+                                    !r
+                                } else {
+                                    r
+                                }
+                            }
+                        }
+                    };
+                    if res_bool == (a == 0) {
+                        self.frames.last_mut().unwrap().pc += 1;
+                    }
+                }
+                OP_TEST => {
+                    let v = self.stack[base + a8(op)].truthy();
+                    if v == (c9(op) == 0) {
+                        self.frames.last_mut().unwrap().pc += 1;
+                    }
+                }
+                OP_TESTSET => {
+                    let v = self.stack[base + b9(op)].clone();
+                    if v.truthy() != (c9(op) == 0) {
+                        self.stack[base + a8(op)] = v;
+                    } else {
+                        self.frames.last_mut().unwrap().pc += 1;
+                    }
+                }
+                OP_CALL => match self.op_call(op, base, &closure)? {
+                    Flow::Next => {}
+                    flow => return Ok(flow),
+                },
+                OP_TAILCALL => return self.op_tailcall(op, base),
+                OP_RETURN => return self.op_return(op, base),
+                OP_FORPREP => {
+                    let a = a8(op);
+                    let iter = num(&self.stack[base + a]);
+                    let step = num(&self.stack[base + a + 2]);
+                    self.stack[base + a] = Value::Num(iter - step);
                     self.jump(sbx(op));
-                    self.stack[base + a + 3] = Value::Num(iter);
-                } else {
-                    // clearFromIndex(a)
-                    let idx = base + a;
+                }
+                OP_FORLOOP => {
+                    let a = a8(op);
+                    let step = num(&self.stack[base + a + 2]);
+                    let end = num(&self.stack[base + a + 1]);
+                    let iter = num(&self.stack[base + a]) + step;
+                    self.stack[base + a] = Value::Num(iter);
+                    if if step > 0.0 { iter <= end } else { iter >= end } {
+                        self.jump(sbx(op));
+                        self.stack[base + a + 3] = Value::Num(iter);
+                    } else {
+                        // clearFromIndex(a)
+                        let idx = base + a;
+                        if self.top < idx {
+                            self.set_top(idx)?;
+                        }
+                        for v in &mut self.stack[idx..self.top] {
+                            *v = Value::Nil;
+                        }
+                    }
+                }
+                OP_TFORLOOP => {
+                    let a = a8(op);
+                    let c = c9(op);
+                    self.set_top(base + a + 6)?;
+                    for i in 0..3 {
+                        self.stack[base + a + 3 + i] = self.stack[base + a + i].clone();
+                    }
+                    self.call_at(base + a + 3, 2)?;
+                    // clearFromIndex(a + 3 + c)
+                    let idx = base + a + 3 + c;
                     if self.top < idx {
                         self.set_top(idx)?;
                     }
                     for v in &mut self.stack[idx..self.top] {
                         *v = Value::Nil;
                     }
-                }
-            }
-            OP_TFORLOOP => {
-                let a = a8(op);
-                let c = c9(op);
-                self.set_top(base + a + 6)?;
-                for i in 0..3 {
-                    self.stack[base + a + 3 + i] = self.stack[base + a + i].clone();
-                }
-                self.call_at(base + a + 3, 2)?;
-                // clearFromIndex(a + 3 + c)
-                let idx = base + a + 3 + c;
-                if self.top < idx {
-                    self.set_top(idx)?;
-                }
-                for v in &mut self.stack[idx..self.top] {
-                    *v = Value::Nil;
-                }
-                self.set_top(base + proto.max_stack_size as usize)?;
-                let v = self.stack[base + a + 3].clone();
-                if !v.is_nil() {
-                    self.stack[base + a + 2] = v;
-                } else {
-                    self.frames.last_mut().unwrap().pc += 1;
-                }
-            }
-            OP_SETLIST => {
-                let a = a8(op);
-                let mut b = b9(op);
-                let mut c = c9(op);
-                if b == 0 {
-                    b = self.top - (base + a) - 1;
-                }
-                if c == 0 {
-                    let f = self.frames.last_mut().unwrap();
-                    c = proto.code[f.pc] as usize;
-                    f.pc += 1;
-                }
-                let offset = (c - 1) * FIELDS_PER_FLUSH;
-                let Value::Table(t) = self.stack[base + a].clone() else {
-                    return Err(LuaError::runtime("SETLIST on non-table"));
-                };
-                for i in 1..=b {
-                    table_raw_set(
-                        &t,
-                        &Value::Num((offset + i) as f64),
-                        &self.stack[base + a + i],
-                    )?;
-                }
-            }
-            OP_CLOSE => self.close_upvalues(base + a8(op)),
-            OP_CLOSURE => {
-                let a = a8(op);
-                let np = proto.prototypes[bx(op)].clone();
-                let nup = np.num_upvalues as usize;
-                let mut ups = Vec::with_capacity(nup);
-                for _ in 0..nup {
-                    let f = self.frames.last_mut().unwrap();
-                    let uop = proto.code[f.pc];
-                    f.pc += 1;
-                    let b = b9(uop);
-                    match uop & 63 {
-                        OP_MOVE => ups.push(self.find_upvalue(base + b)),
-                        _ => ups.push(closure.upvalues[b].clone()),
+                    self.set_top(base + proto.max_stack_size as usize)?;
+                    let v = self.stack[base + a + 3].clone();
+                    if !v.is_nil() {
+                        self.stack[base + a + 2] = v;
+                    } else {
+                        self.frames.last_mut().unwrap().pc += 1;
                     }
                 }
-                let env = closure.env.borrow().clone();
-                self.stack[base + a] = Value::Closure(LuaClosure::with_upvalues(np, env, ups));
+                OP_SETLIST => {
+                    let a = a8(op);
+                    let mut b = b9(op);
+                    let mut c = c9(op);
+                    if b == 0 {
+                        b = self.top - (base + a) - 1;
+                    }
+                    if c == 0 {
+                        let f = self.frames.last_mut().unwrap();
+                        c = proto.code[f.pc] as usize;
+                        f.pc += 1;
+                    }
+                    let offset = (c - 1) * FIELDS_PER_FLUSH;
+                    let Value::Table(t) = self.stack[base + a].clone() else {
+                        return Err(LuaError::runtime("SETLIST on non-table"));
+                    };
+                    for i in 1..=b {
+                        table_raw_set(
+                            &t,
+                            &Value::Num((offset + i) as f64),
+                            &self.stack[base + a + i],
+                        )?;
+                    }
+                }
+                OP_CLOSE => self.close_upvalues(base + a8(op)),
+                OP_CLOSURE => {
+                    let a = a8(op);
+                    let np = proto.prototypes[bx(op)].clone();
+                    let nup = np.num_upvalues as usize;
+                    let mut ups = Vec::with_capacity(nup);
+                    for _ in 0..nup {
+                        let f = self.frames.last_mut().unwrap();
+                        let uop = proto.code[f.pc];
+                        f.pc += 1;
+                        let b = b9(uop);
+                        match uop & 63 {
+                            OP_MOVE => ups.push(self.find_upvalue(base + b)),
+                            _ => ups.push(closure.upvalues[b].clone()),
+                        }
+                    }
+                    let env = closure.env.borrow().clone();
+                    self.stack[base + a] = Value::Closure(LuaClosure::with_upvalues(np, env, ups));
+                }
+                OP_VARARG => {
+                    let a = a8(op);
+                    let b = b9(op) as isize - 1;
+                    self.push_varargs(base, a, b, proto)?;
+                }
+                _ => return Err(LuaError::runtime(format!("bad opcode {}", op & 63))),
             }
-            OP_VARARG => {
-                let a = a8(op);
-                let b = b9(op) as isize - 1;
-                self.push_varargs(base, a, b, &proto)?;
-            }
-            _ => return Err(LuaError::runtime(format!("bad opcode {}", op & 63))),
         }
-        Ok(Flow::Continue)
     }
 
     fn jump(&mut self, off: isize) {
@@ -1168,8 +1210,8 @@ impl Thread {
         self.frames.last_mut().unwrap().restore_top = c != 0;
         let mut local_base = base + a + 1;
         let return_base = base + a;
-        let fun_obj = self.stack[base + a].clone();
-        if fun_obj.is_nil() {
+        let mut fun = self.stack[base + a].clone();
+        if fun.is_nil() {
             let name = closure
                 .debug_name
                 .borrow()
@@ -1181,23 +1223,22 @@ impl Thread {
                 "Object tried to call nil in {name}"
             )));
         }
-        let fun = if fun_obj.is_function() {
-            fun_obj.clone()
-        } else {
-            let m = self.get_meta_op(&fun_obj, "__call")?;
+        if !fun.is_function() {
+            let m = self.get_meta_op(&fun, "__call")?;
             if m.is_nil() {
                 return Err(LuaError::runtime(format!(
                     "Object {} did not have __call metatable set",
-                    java_value_of(&fun_obj)
+                    java_value_of(&fun)
                 )));
             }
             local_base = return_base;
             nargs += 1;
-            m
-        };
+            fun = m;
+        }
         match fun {
             Value::Closure(lc) => {
                 self.push_frame(lc, local_base, return_base, nargs, true)?;
+                return Ok(Flow::Continue);
             }
             Value::Native(nf) => {
                 self.call_native(&nf, local_base, return_base, nargs)?;
@@ -1205,16 +1246,8 @@ impl Thread {
                     self.current.borrow_mut().yield_return_base = Some(return_base);
                     return Ok(Flow::Return);
                 }
-                if self.frame().restore_top {
-                    let max = self
-                        .frame()
-                        .closure
-                        .as_ref()
-                        .unwrap()
-                        .prototype
-                        .max_stack_size as usize;
-                    let lb = self.frame().local_base;
-                    self.set_top(lb + max)?;
+                if c != 0 {
+                    self.set_top(base + closure.prototype.max_stack_size as usize)?;
                 }
             }
             other => {
@@ -1224,7 +1257,7 @@ impl Thread {
                 )))
             }
         }
-        Ok(Flow::Continue)
+        Ok(Flow::Next)
     }
 
     fn op_tailcall(&mut self, op: u32, base: usize) -> LuaResult<Flow> {

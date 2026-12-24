@@ -2125,6 +2125,7 @@ version = "0.1.0"
 name = "pz-kahlua"
 version = "0.1.0"
 dependencies = [
+ "foldhash",
  "indexmap",
  "libm",
  "regex",

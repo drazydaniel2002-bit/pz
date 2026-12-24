@@ -6,7 +6,7 @@
 //! * `rawget` of a missing key falls through to the metatable's own `rawget`
 //!   (recursively), before any `__index` handling.
 
-use crate::value::{Key, Value};
+use crate::value::{Key, KeyRef, NameRef, Value};
 use indexmap::IndexMap;
 use std::cell::{Ref, RefCell, RefMut};
 use std::rc::Rc;
@@ -58,6 +58,9 @@ impl RetiredTableValues {
     }
     pub fn push(&mut self, value: Value) {
         self.values.push(value);
+    }
+    pub(crate) fn into_values(self) -> Vec<Value> {
+        self.values
     }
     pub fn append(&mut self, other: &mut Self) {
         self.values.append(&mut other.values);
@@ -162,10 +165,47 @@ impl crate::LuaObject for BoxedFloat {
     }
 }
 
+/// The scripts pick the keys, not strangers: a fast hash does.
+type Map = IndexMap<Key, Value, foldhash::fast::FixedState>;
+
 #[derive(Default)]
 pub struct Table {
-    pub(crate) map: IndexMap<Key, Value>,
+    pub(crate) map: Map,
     pub(crate) meta: Option<TableRef>,
+}
+
+impl Table {
+    /// Where own `key` is.
+    fn position(&self, key: &Value) -> Option<usize> {
+        // A list filled in order keeps element n at position n - 1.
+        if let Value::Num(n) = key {
+            let at = (*n as usize).wrapping_sub(1);
+            if let Some((Key(Value::Num(there)), _)) = self.map.get_index(at) {
+                if there.to_bits() == n.to_bits() {
+                    return Some(at);
+                }
+            }
+        }
+        self.map.get_index_of(&KeyRef(key))
+    }
+
+    /// The value of own `key`, the metatable left out.
+    pub(crate) fn own(&self, key: &Value) -> Option<&Value> {
+        let at = self.position(key)?;
+        self.map.get_index(at).map(|(_, value)| value)
+    }
+
+    /// Stores `value`, which is not nil, and returns the one it replaces.
+    /// An existing key stays where and what it is.
+    fn store(&mut self, key: &Value, value: &Value) -> Option<Value> {
+        match self.position(key) {
+            Some(at) => {
+                let (_, slot) = self.map.get_index_mut(at).expect("position");
+                Some(std::mem::replace(slot, value.clone()))
+            }
+            None => self.map.insert(Key(key.clone()), value.clone()),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -229,32 +269,40 @@ impl TableRef {
         if key.is_nil() {
             return Ok(Value::Nil);
         }
-        let mut current = self.clone();
+        self.lookup(|body| body.own(key))
+    }
+
+    /// [`TableRef::try_rawget`] of a string key.
+    pub fn try_rawget_name(&self, key: &str) -> Result<Value, TableAccessError> {
+        self.lookup(|body| body.map.get(&NameRef(key)))
+    }
+
+    /// What `own` finds in the table or the first of its metatables.
+    fn lookup(
+        &self,
+        own: impl for<'a> Fn(&'a Table) -> Option<&'a Value>,
+    ) -> Result<Value, TableAccessError> {
+        let mut current: Option<TableRef> = None;
         for _ in 0..1000 {
             let next = {
-                let body = current.try_borrow_body()?;
-                if let Some(value) = body.map.get(&Key(key.clone())) {
+                let body = current.as_ref().unwrap_or(self).try_borrow_body()?;
+                if let Some(value) = own(&body) {
                     return Ok(value.clone());
                 }
                 body.meta.clone()
             };
             match next {
-                Some(next) => current = next,
+                Some(next) => current = Some(next),
                 None => return Ok(Value::Nil),
             }
         }
         Err(TableAccessError::TraversalLimit)
     }
     pub fn try_get_own(&self, key: &Value) -> Result<Value, TableAccessError> {
-        Ok(self
-            .try_borrow_body()?
-            .map
-            .get(&Key(key.clone()))
-            .cloned()
-            .unwrap_or_default())
+        Ok(self.try_borrow_body()?.own(key).cloned().unwrap_or_default())
     }
     pub fn try_contains_own(&self, key: &Value) -> Result<bool, TableAccessError> {
-        Ok(self.try_borrow_body()?.map.contains_key(&Key(key.clone())))
+        Ok(self.try_borrow_body()?.position(key).is_some())
     }
     pub fn try_size(&self) -> Result<usize, TableAccessError> {
         Ok(self.try_borrow_body()?.map.len())
@@ -286,22 +334,29 @@ impl TableRef {
         value: &Value,
         retired: &mut RetiredTableValues,
     ) -> Result<(), TableAccessError> {
+        self.try_rawset_retiring(key, value, |old| retired.push(old))
+    }
+    /// [`TableRef::try_rawset`] handing over what it removes, outside the
+    /// table's borrow.
+    pub(crate) fn try_rawset_retiring(
+        &self,
+        key: &Value,
+        value: &Value,
+        mut retire: impl FnMut(Value),
+    ) -> Result<(), TableAccessError> {
         if value.is_nil() {
-            let removed = self
-                .try_borrow_body_mut()?
-                .map
-                .shift_remove_entry(&Key(key.clone()));
+            let removed = {
+                let mut body = self.try_borrow_body_mut()?;
+                body.position(key).and_then(|at| body.map.shift_remove_index(at))
+            };
             if let Some((key, value)) = removed {
-                retired.push(key.0);
-                retired.push(value);
+                retire(key.0);
+                retire(value);
             }
         } else {
-            let old = self
-                .try_borrow_body_mut()?
-                .map
-                .insert(Key(key.clone()), value.clone());
+            let old = self.try_borrow_body_mut()?.store(key, value);
             if let Some(old) = old {
-                retired.push(old);
+                retire(old);
             }
         }
         Ok(())
@@ -331,36 +386,20 @@ impl TableRef {
         if key.is_nil() {
             return Value::Nil;
         }
-        let mut cur = self.clone();
         // Bounded like a Java stack; metatable chains are short in practice.
-        for _ in 0..1000 {
-            let next = {
-                let t = cur.0.borrow();
-                if let Some(v) = t.map.get(&Key(key.clone())) {
-                    return v.clone();
-                }
-                match &t.meta {
-                    Some(m) => m.clone(),
-                    None => return Value::Nil,
-                }
-            };
-            cur = next;
+        match self.lookup(|body| body.own(key)) {
+            Err(TableAccessError::Borrowed) => panic!("already mutably borrowed"),
+            found => found.unwrap_or_default(),
         }
-        Value::Nil
     }
 
     /// Lookup in this table only, ignoring the metatable.
     pub fn get_own(&self, key: &Value) -> Value {
-        self.0
-            .borrow()
-            .map
-            .get(&Key(key.clone()))
-            .cloned()
-            .unwrap_or_default()
+        self.0.borrow().own(key).cloned().unwrap_or_default()
     }
 
     pub fn contains_own(&self, key: &Value) -> bool {
-        self.0.borrow().map.contains_key(&Key(key.clone()))
+        self.0.borrow().position(key).is_some()
     }
 
     /// `KahluaTableImpl.rawset`. A nil value removes the key; a nil key is
@@ -375,7 +414,10 @@ impl TableRef {
     }
 
     pub fn get_str(&self, key: &str) -> Value {
-        self.rawget(&Value::str(key))
+        match self.try_rawget_name(key) {
+            Err(TableAccessError::Borrowed) => panic!("already mutably borrowed"),
+            found => found.unwrap_or_default(),
+        }
     }
     pub fn set_str(&self, key: &str, value: impl Into<Value>) {
         self.rawset(Value::str(key), value.into());
@@ -461,6 +503,27 @@ mod tests {
         t.set_metatable(Some(base));
         assert_eq!(t.get_str("x").as_num(), Some(7.0));
         assert!(t.get_own(&Value::str("x")).is_nil());
+    }
+
+    #[test]
+    fn numbers_are_found_wherever_they_were_stored() {
+        let t = TableRef::new();
+        for i in [2, 1, 3] {
+            t.set_int(i, i as f64 * 10.0);
+        }
+        t.rawset(Value::Num(2.5), Value::str("half"));
+        t.rawset(Value::Num(f64::NAN), Value::str("nan"));
+        let found = |t: &TableRef, i: i64| t.get_int(i).as_num();
+        assert_eq!([1, 2, 3, 4].map(|i| found(&t, i)), [Some(10.0), Some(20.0), Some(30.0), None]);
+        assert_eq!(t.rawget(&Value::Num(2.5)).as_str(), Some("half"));
+        assert_eq!(t.rawget(&Value::Num(f64::NAN)).as_str(), Some("nan"));
+        // Taken out of the front, the others move up.
+        t.set_int(2, Value::Nil);
+        assert_eq!([1, 2, 3].map(|i| found(&t, i)), [Some(10.0), None, Some(30.0)]);
+        t.set_int(2, 21.0);
+        assert_eq!(found(&t, 2), Some(21.0));
+        assert_eq!(t.len(), 3);
+        assert_eq!(t.keys().len(), 5);
     }
 
     #[test]

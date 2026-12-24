@@ -57,6 +57,13 @@ regex = "1"
 miniz_oxide = "0.8"
 quick-xml = "0.41"
 
+# What the releases are built with (`cargo build --profile dist`): slower to
+# build than `release`, faster to run.
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+
 [profile.dev.package."*"]
 opt-level = 2
 

@@ -66,7 +66,7 @@ struct Collector {
 thread_local! {
     static COLLECTOR: RefCell<Collector> = RefCell::new(Collector::default());
     static COLLECTION_DEFERRALS: Cell<usize> = const { Cell::new(0) };
-    static RETIRED_TABLE_VALUES: RefCell<Vec<RetiredTableValues>> = const { RefCell::new(Vec::new()) };
+    static RETIRED_TABLE_VALUES: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
     static RETIREMENT_DRAIN_ACTIVE: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -74,7 +74,15 @@ thread_local! {
 /// This queue is an ordinary external root, not another editable table.
 pub fn retire_table_values(values: RetiredTableValues) {
     if !values.is_empty() {
-        RETIRED_TABLE_VALUES.with(|queue| queue.borrow_mut().push(values));
+        RETIRED_TABLE_VALUES.with(|queue| queue.borrow_mut().extend(values.into_values()));
+    }
+}
+
+/// [`retire_table_values`] for one value a script replaced. Numbers,
+/// strings and the like own nothing whose end anyone could notice.
+pub(crate) fn retire_value(value: Value) {
+    if !matches!(value, Value::Nil | Value::Bool(_) | Value::Num(_) | Value::Str(_)) {
+        RETIRED_TABLE_VALUES.with(|queue| queue.borrow_mut().push(value));
     }
 }
 
@@ -108,7 +116,7 @@ pub(crate) fn try_enter_retirement_drain() -> Option<RetirementDrain> {
 pub fn drain_retired_table_values() -> usize {
     let Some(_drain) = try_enter_retirement_drain() else { return 0; };
     let retired = RETIRED_TABLE_VALUES.with(|queue| std::mem::take(&mut *queue.borrow_mut()));
-    let count = retired.iter().map(RetiredTableValues::len).sum();
+    let count = retired.len();
     drop(retired);
     count
 }
