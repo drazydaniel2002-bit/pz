@@ -69,6 +69,7 @@ pub mod bind_safehouse;
 pub mod bind_global_moddata;
 pub mod bind_stash;
 pub mod bind_seating;
+pub mod bind_improved_fog;
 mod world_menu_logic;
 pub mod bind_players;
 pub mod bind_popman;
@@ -319,6 +320,7 @@ pub fn register_all(mgr: &mut LuaManager) {
     bind_spawn_points::register(&mut mgr.thread);
     bind_global_moddata::register(&mut mgr.thread);
     bind_stash::register(&mut mgr.thread);
+    bind_improved_fog::register(&mut mgr.thread);
     world_menu_logic::register(&mut mgr.thread);
     bind_key_namer::register(&mut mgr.thread);
     bind_template_text::register(
