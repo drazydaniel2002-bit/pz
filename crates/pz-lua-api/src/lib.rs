@@ -22,6 +22,7 @@ pub mod bind_characters;
 pub mod bind_audio;
 pub mod bind_erosion;
 pub mod bind_fbo_anim_debug;
+pub mod bind_fire;
 pub mod bind_colors;
 pub mod bind_core;
 pub mod bind_craft_recipe_manager;
@@ -303,6 +304,7 @@ pub fn register_all(mgr: &mut LuaManager) {
     bind_designation::register(&mut mgr.thread);
     bind_world::register_with_events(&mut mgr.thread, mgr.events.clone());
     bind_seating::register(&mut mgr.thread, Some(&mgr.fs));
+    bind_fire::register(&mut mgr.thread, Some(mgr.events.clone()));
     bind_world::lua_world::register(&mut mgr.thread, mgr.fs.clone());
     bind_basements::register(&mut mgr.thread);
     bind_building_rooms_editor::register(&mut mgr.thread);
