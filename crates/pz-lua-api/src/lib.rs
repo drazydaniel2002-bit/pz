@@ -9,6 +9,7 @@
 
 pub mod bind_animals;
 pub mod bind_animal_parts;
+pub mod bind_animal_migration;
 pub mod bind_appearance;
 pub mod bind_game_sounds_visited;
 pub mod bind_game_window;
@@ -288,6 +289,7 @@ pub fn register_all(mgr: &mut LuaManager) {
     bind_xui::register(&mut mgr.thread);
     bind_characters::register_shared(&mut mgr.thread);
     bind_animals::register(&mut mgr.thread);
+    bind_animal_migration::register(&mut mgr.thread);
     bind_skills::register_shared(&mut mgr.thread);
     bind_character_sim::register_shared(&mut mgr.thread);
     bind_iso_animal::register(&mut mgr.thread);
