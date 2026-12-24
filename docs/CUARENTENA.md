@@ -63,8 +63,9 @@ GitHub Actions tienen una.
 
 ## Lo que se recuperó de las ramas del autor
 
-De las ramas sin fusionar del autor revisamos unas 70. Entraron 54. Compilan juntas y pasan las pruebas, pero **nadie las ha jugado
-con el juego instalado**: cajas y mapas de alijos, reparación de objetos, comida que se pudre y se cocina, generadores,
+De las ramas sin fusionar del autor revisamos unas 70. Entraron 55. Compilan juntas y pasan las pruebas, pero **nadie las ha jugado
+con el juego instalado**: cajas y mapas de alijos, reparación de objetos, comida que se pudre y se cocina, ensaladas,
+guisos y demás platos con ingredientes a elegir, generadores,
 compost y hornos, fuego, bancos y sillas, caídas, reaparición del botín, marcadores del mundo, contornos, cadáveres que
 se pudren y reviven, objetos dibujados en el suelo, dormir, moscas, sonidos, la cámara al apuntar, y muchas funciones de
 Lua que los menús del juego llaman.
@@ -75,6 +76,7 @@ Son aproximaciones, no copias fieles, y hay que compararlas con el original ante
 - **Cadáveres**: a qué horas cambian de aspecto.
 - **Generadores**: el desgaste y el gasto de gasolina.
 - **Compost**: la velocidad.
+- **Platos**: cuánto mejora la comida el nivel de cocina.
 
 No entraron:
 
@@ -82,7 +84,6 @@ No entraron:
   ya lo hacía mejor.
 - **Animales vivos** (`animal-population`, `animal-host-behavior`): grandes, sin dibujar todavía y sin forma de probarlas
   aquí.
-- `evolved-recipe`: choca con el gestor de recetas; es la siguiente candidata.
 
 Al juntarlas, unas pisaban funciones de otras en Lua: las opciones del juego perdían su nombre y las estaciones dejaban
 de responder. `pz-lua-api/src/expose_clash_tests.rs` lo vigila.
@@ -95,8 +96,8 @@ programa con sus opciones (`pz-client --help`).
 - `steam.rs` busca el juego; `partidas.rs`, las partidas; `ajustes.rs` guarda lo elegido y monta los argumentos.
 - `motor.rs` saca el motor de dentro del `.exe` a `%LOCALAPPDATA%\Cuarentena\motor`, comprueba su huella y lo arranca. Lo
   que dice queda en `registros\ultimo.log`.
-- `novedades.rs` mira `version.json` en la Release `cuarentena`, baja la versión nueva y la comprueba con su SHA-256. **Con el
-  repositorio privado no puede**: GitHub no deja bajar de sus Releases sin cuenta.
+- `novedades.rs` mira `version.json` en la Release `cuarentena`, baja la versión nueva y la comprueba con su SHA-256. Solo
+  funciona con el repositorio público: GitHub no deja bajar de una Release privada sin cuenta.
 - El fondo y el icono se dibujan con `launcher/herramientas/*.py`; no son del juego.
 
 Para probarlo sin tocar nada tuyo: `CUARENTENA_CASA` y `CUARENTENA_DATOS` cambian sus carpetas, `CUARENTENA_MOTOR_RUTA`
@@ -108,4 +109,4 @@ usa otro motor y `CUARENTENA_PAGINA` abre en otra página.
    de verdad y cuántos fotogramas da.
 2. Arreglar lo que salga ahí, empezando por lo que impida jugar.
 3. Con esos números, decidir entre bajar el gasto del procesador o ponerse con DLSS.
-4. Las recetas evolucionadas, los animales vivos y el multijugador.
+4. Los animales vivos y el multijugador.

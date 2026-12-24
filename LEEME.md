@@ -9,8 +9,8 @@ lee de tu instalación de Steam. Proyecto no oficial, sin relación con The Indi
 
 ## Descargar y jugar
 
-1. En la Release [`cuarentena`](../../releases/tag/cuarentena) baja **Cuarentena.exe**. Es un solo archivo: lleva el motor
-   dentro.
+1. Baja **[Cuarentena.exe](https://github.com/drazydaniel2002-bit/pz/releases/download/cuarentena/Cuarentena.exe)**. Es
+   un solo archivo: lleva el motor dentro. El enlace es siempre el de la última versión.
 2. Ábrelo. Encuentra Project Zomboid en tus bibliotecas de Steam; si no, elige la carpeta tú.
 3. «Jugar» abre el menú del juego. «Partidas» empieza una con un superviviente al azar o carga una guardada.
 
@@ -61,4 +61,5 @@ GitHub hace lo mismo con cada cambio en `main` (`.github/workflows/cuarentena.ym
 ## Licencias
 
 El motor y el launcher son MIT ([LICENSE](LICENSE)). Las letras del launcher son Barlow y Barlow Condensed (SIL Open
-Font License, `launcher/assets/fuentes/OFL.txt`). Los avisos de lo que el motor adapta de otros están en cada módulo.
+Font License, `launcher/assets/fuentes/OFL.txt`). Los avisos de lo que el motor adapta de otros están en cada módulo, y los
+de todas las bibliotecas que van dentro del `.exe`, en el `LICENCIAS.txt` de la Release.

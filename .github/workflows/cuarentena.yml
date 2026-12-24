@@ -77,6 +77,9 @@ jobs:
         working-directory: launcher
         run: cargo test --locked
 
+      - name: Licencias de lo que va dentro
+        run: python launcher/herramientas/licencias.py salida/LICENCIAS.txt
+
       - name: Datos de la versión
         run: |
           cd salida
@@ -111,10 +114,10 @@ jobs:
           notas="Compilación $GITHUB_RUN_NUMBER ($GITHUB_SHA). Descarga Cuarentena.exe y ábrelo: lleva el motor dentro. Necesitas tu copia de Project Zomboid (build 42)."
           if gh release view cuarentena >/dev/null 2>&1; then
             # Primero el programa y al final version.json: quien mire a medias no ve una versión que aún no está.
-            gh release upload cuarentena salida/Cuarentena.exe --clobber
+            gh release upload cuarentena salida/Cuarentena.exe salida/LICENCIAS.txt --clobber
             gh release upload cuarentena salida/version.json --clobber
             gh release edit cuarentena --notes "$notas" --target "$GITHUB_SHA"
           else
-            gh release create cuarentena salida/Cuarentena.exe salida/version.json \
+            gh release create cuarentena salida/Cuarentena.exe salida/LICENCIAS.txt salida/version.json \
               --title "Cuarentena" --notes "$notas" --target "$GITHUB_SHA"
           fi
