@@ -212,6 +212,8 @@ pub struct IsoWorld {
     pub object_ids: pz_world::ObjectIDManager,
     /// `ImportantAreaManager.getInstance()` (`important_area_data.bin`).
     pub important_areas: pz_world::ImportantAreaManager,
+    /// World age in minutes when the corpses were last updated.
+    pub(crate) corpses_updated_at: f64,
     /// The sandbox preset `map_sand.bin` named.
     pub preset: String,
     /// `IsoCell.getZombieList()`: the real zombies.
@@ -375,6 +377,7 @@ impl IsoWorld {
             statistics: Statistics::default(),
             object_ids: pz_world::ObjectIDManager::new(),
             important_areas: pz_world::ImportantAreaManager::new(),
+            corpses_updated_at: f64::NEG_INFINITY,
             preset: String::new(),
             zombies: Vec::new(),
             reanimated_players: Vec::new(),
