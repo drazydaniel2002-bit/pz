@@ -327,7 +327,7 @@ impl Launcher {
                 match aviso {
                     Aviso::Linea(l) => {
                         if let Some(g) = l.strip_prefix("graphics: ") {
-                            self.grafica = Some(g.to_string());
+                            self.grafica = Some(motor::grafica(g));
                         }
                         if let Some(r) = l.strip_prefix("frame rate: ") {
                             self.ritmo = Some(motor::ritmo(r));

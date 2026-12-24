@@ -146,6 +146,11 @@ impl Partida {
     }
 }
 
+/// La tarjeta gráfica («NVIDIA GeForce RTX 3060 (vulkan, driver 576.02)») sin el controlador.
+pub fn grafica(linea: &str) -> String {
+    linea.rfind(" (vulkan").or_else(|| linea.rfind(" (dx12")).or_else(|| linea.rfind(" (metal")).map_or(linea, |i| &linea[..i]).to_string()
+}
+
 /// El resumen del motor («9000 frames, 59.8 drawn per second, 1% low 54.2») en español.
 pub fn ritmo(resumen: &str) -> String {
     let mut partes = resumen.split(", ");
@@ -167,7 +172,7 @@ pub fn motivo(consola: &[String], codigo: Option<i32>) -> String {
             let i = consola.iter().rposition(|x| *x == l)?;
             consola.get(i + 1).cloned().or(Some(l))
         })
-        .or_else(|| busca(&|l| l.starts_with("graphics: ") && !l.contains(" / ") && l.contains("rror")))
+        .or_else(|| busca(&|l| l.starts_with("graphics: ") && l.contains("rror")))
         .or_else(|| busca(&|l| !l.trim().is_empty() && !l.starts_with("frame rate:") && !l.starts_with("graphics:")))
         .unwrap_or_else(|| match codigo {
             Some(c) => format!("El motor se cerró con el código {c}."),
@@ -222,7 +227,12 @@ mod tests {
     }
 
     #[test]
-    fn el_ritmo_se_entiende() {
+    fn la_grafica_y_el_ritmo_se_entienden() {
+        assert_eq!(grafica("NVIDIA GeForce RTX 3060 (vulkan, driver NVIDIA 576.02)"), "NVIDIA GeForce RTX 3060");
+        assert_eq!(
+            grafica("llvmpipe (LLVM 20.1.2, 256 bits) (vulkan, driver llvmpipe Mesa 25.2.8 (LLVM 20.1.2))"),
+            "llvmpipe (LLVM 20.1.2, 256 bits)"
+        );
         assert_eq!(ritmo("9000 frames, 59.8 drawn per second, 1% low 54.2"), "60 dibujados por segundo, 54 en los peores momentos");
         assert_eq!(ritmo("otra cosa"), "otra cosa");
     }
