@@ -48,7 +48,7 @@ const LETRAS: [&[u8]; 5] = [
     include_bytes!("../assets/fuentes/Barlow-500.ttf"),
     include_bytes!("../assets/fuentes/Barlow-600.ttf"),
     include_bytes!("../assets/fuentes/Barlow-700.ttf"),
-    include_bytes!("../assets/fuentes/BarlowCondensed-700.ttf"),
+    include_bytes!("../assets/fuentes/Titulos-700.ttf"),
 ];
 
 impl AssetSource for Recursos {

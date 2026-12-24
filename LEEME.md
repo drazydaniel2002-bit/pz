@@ -61,6 +61,6 @@ GitHub hace lo mismo con cada cambio en `main` (`.github/workflows/cuarentena.ym
 
 ## Licencias
 
-El motor y el launcher son MIT ([LICENSE](LICENSE)). Las letras del launcher son Barlow y Barlow Condensed (SIL Open
+El motor y el launcher son MIT ([LICENSE](LICENSE)). Las letras del launcher son Barlow y Barlow Condensed, esta con otro nombre (SIL Open
 Font License, `launcher/assets/fuentes/OFL.txt`). Los avisos de lo que el motor adapta de otros están en cada módulo, y los
 de todas las bibliotecas que van dentro del `.exe`, en el `LICENCIAS.txt` de la Release.

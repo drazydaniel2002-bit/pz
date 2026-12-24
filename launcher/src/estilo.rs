@@ -4,7 +4,8 @@
 use gpui::{div, prelude::*, px, svg, Div, ElementId, FontWeight, Hsla, SharedString, Stateful, Svg};
 
 pub const LETRA: &str = "Barlow";
-pub const TITULOS: &str = "Barlow Condensed";
+/// Barlow Condensed, con el nombre que le pone `herramientas/titulos.py`.
+pub const TITULOS: &str = "Cuarentena Titulos";
 
 pub const FONDO: u32 = 0x0c100f;
 pub const PANEL: u32 = 0x161c1a;
