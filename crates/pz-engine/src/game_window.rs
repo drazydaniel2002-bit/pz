@@ -191,7 +191,10 @@ impl App {
             drain_retired_host_owners();
             return;
         };
-        if in_game && !self.core.borrow().process_exit_requested() {
+        if in_game
+            && pz_lua_api::bind_game_window::ok_to_save_on_exit()
+            && !self.core.borrow().process_exit_requested()
+        {
             if let Some(world) = self.world.as_mut() {
                 let mut capture = |player: usize| {
                     let gpu = self.gpu.as_mut()?;
