@@ -41,6 +41,7 @@ pub mod bind_iso_animal;
 pub mod bind_joypad;
 pub mod bind_fs;
 pub mod bind_global_objects;
+pub mod bind_global_extra;
 pub mod bind_globals;
 pub mod bind_item_container;
 pub mod bind_dead_body;
@@ -354,6 +355,7 @@ pub fn register_all(mgr: &mut LuaManager) {
     bind_animal_parts::register(&mut mgr.thread);
     bind_blood_enums::register(&mut mgr.thread);
     bind_global_objects::register(mgr);
+    bind_global_extra::register(&mut mgr.thread);
     bind_popman::register(&mut mgr.thread);
     bind_zombie::register_shared(&mut mgr.thread);
     bind_vehicles::register(&mut mgr.thread);
