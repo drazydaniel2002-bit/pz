@@ -21,6 +21,7 @@ pub mod bind_eat;
 pub mod bind_cheat_type;
 pub mod bind_characters;
 pub mod bind_audio;
+pub mod bind_ambient_audio;
 pub mod bind_erosion;
 pub mod bind_fbo_anim_debug;
 pub mod bind_fire;
@@ -366,6 +367,7 @@ pub fn register_all(mgr: &mut LuaManager) {
     bind_server_list::register(&mut mgr.thread, mgr.fs.clone());
     bind_audio::register(&mut mgr.thread);
     bind_game_sounds_visited::register(&mut mgr.thread);
+    bind_ambient_audio::register(&mut mgr.thread);
     bind_iso_enums::register(mgr);
     bind_animal_parts::register(&mut mgr.thread);
     bind_blood_enums::register(&mut mgr.thread);
