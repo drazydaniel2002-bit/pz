@@ -38,6 +38,10 @@ pub struct IngameState {
     screen_timer: ScreenTimer,
     /// `IsoCamera.cameras` as the HUD reads them.
     cameras: SharedCameraFrame,
+    /// `PlayerCamera.rightClickX/Y`: per-player aiming / right-click pan.
+    right_click_pan: [(f32, f32); MAX_PLAYERS],
+    /// When each pan last moved: it eases by time, not by frames drawn.
+    pan_updated_at: [Option<std::time::Instant>; MAX_PLAYERS],
 }
 
 /// `SoundManager.instance.setMusicState(name)`.
@@ -155,6 +159,49 @@ pub(crate) fn rebuild_main_menu_with(
 }
 
 impl IngameState {
+    /// `PlayerCamera.update` right-click / aiming look-ahead pan for slot `n`:
+    /// pans toward the mouse cursor when player 0 is aiming (or holding RMB)
+    /// with `panCameraWhileAiming` enabled and eases back to `(0, 0)` otherwise.
+    #[allow(clippy::too_many_arguments)]
+    fn update_right_click_pan(
+        &mut self,
+        n: usize,
+        aiming: bool,
+        pan_while_aiming: bool,
+        width: u32,
+        height: u32,
+        zoom: f32,
+        frames: f32,
+    ) -> (f32, f32) {
+        let (target_x, target_y) = if n == 0 && pan_while_aiming {
+            let (mx, my, rmb) =
+                pz_input::with_input(|i| (i.cursor_x as f32, i.cursor_y as f32, i.buttons_down[1]));
+            if aiming || rmb {
+                let hw = (width as f32 * 0.5).max(1.0);
+                let hh = (height as f32 * 0.5).max(1.0);
+                let dx = ((mx - hw) / hw).clamp(-1.0, 1.0);
+                let dy = ((my - hh) / hh).clamp(-1.0, 1.0);
+                (dx * hw * 0.5 * zoom, dy * hh * 0.5 * zoom)
+            } else {
+                (0.0, 0.0)
+            }
+        } else {
+            (0.0, 0.0)
+        };
+        let (cur_x, cur_y) = &mut self.right_click_pan[n];
+        // 15% of the way every sixtieth of a second, whatever the frame rate.
+        let alpha = 1.0 - 0.85f32.powf(frames.clamp(0.0, 60.0));
+        *cur_x += (target_x - *cur_x) * alpha;
+        *cur_y += (target_y - *cur_y) * alpha;
+        if cur_x.abs() < 0.05 && target_x == 0.0 {
+            *cur_x = 0.0;
+        }
+        if cur_y.abs() < 0.05 && target_y == 0.0 {
+            *cur_y = 0.0;
+        }
+        (*cur_x, *cur_y)
+    }
+
     /// `UpdateStuff()`.
     fn update_stuff(&mut self, cx: &mut StateCx<'_>) {
         let gt = pz_lua_api::bind_climate::shared_game_time();
@@ -312,9 +359,9 @@ impl IngameState {
         let Some(w) = cx.world.as_mut() else { return };
         // TODO(port): skip the world while the player is asleep and the
         // fade is complete (`isAsleep`, `UIManager.getFadeAlpha`).
-        let (x, y, z, dir) = {
+        let (x, y, z, dir, aiming) = {
             let c = p.borrow();
-            (c.vars.x, c.vars.y, c.vars.z, c.vars.dir)
+            (c.vars.x, c.vars.y, c.vars.z, c.vars.dir, c.vars.is_aiming)
         };
         let Some(chunk_map) = w
             .streamer
@@ -327,6 +374,16 @@ impl IngameState {
         else {
             return;
         };
+        let pan_while_aiming = pz_lua_api::bind_core::shared_core()
+            .borrow()
+            .get_option_pan_camera_while_aiming();
+        let (width, height) = (view_w.max(1), view_h.max(1));
+        let now = std::time::Instant::now();
+        let frames = self.pan_updated_at[n]
+            .replace(now)
+            .map_or(1.0, |at| (now - at).as_secs_f32() * 60.0);
+        let (rx, ry) =
+            self.update_right_click_pan(n, aiming, pan_while_aiming, width, height, zoom, frames);
         let mut view = RenderView {
             player: n,
             x,
@@ -334,23 +391,32 @@ impl IngameState {
             z,
             dir,
             chunk_map,
-            width: view_w.max(1),
-            height: view_h.max(1),
+            width,
+            height,
             split_view: layout.player_view(n),
             zoom,
             climate,
             screen,
+            right_click_pan: (rx, ry),
             tick: self.tick_count as i64,
             multiplier: FrameSim::capture().multiplier,
         };
         // `IsoCamera`: the player's camera, for the HUD and the player's
-        // input. TODO(port): `PlayerCamera` (deferred movement, the
-        // right-click pan).
-        let cam =
-            pz_iso_render::Camera::player(x, y, z, view.width as i32, view.height as i32, zoom);
+        // input (with `PlayerCamera`'s aiming / right-click pan offset).
+        let cam = pz_iso_render::Camera::player_with_pan(
+            x,
+            y,
+            z,
+            view.width as i32,
+            view.height as i32,
+            zoom,
+            rx,
+            ry,
+        );
         {
             let mut f = self.cameras.borrow_mut();
             f.cameras[n] = Some(cam);
+            f.offsets[n].right_click = (rx, ry);
             f.player_index = pz_lua_api::bind_players::player_index().max(0) as usize;
             f.frame_player_index = n;
         }
@@ -359,8 +425,8 @@ impl IngameState {
             pz_player_input::CameraInfo {
                 off_x: cam.off_x as f32,
                 off_y: cam.off_y as f32,
-                right_click_x: 0.0,
-                right_click_y: 0.0,
+                right_click_x: rx,
+                right_click_y: ry,
             },
         );
         // TODO(port): `ModelOutlines.startFrameMain`/`endFrameMain`,
@@ -804,7 +870,8 @@ impl GameState for IngameState {
             };
             // `IsoPlayer.setInstance`, `IsoCamera.setCameraCharacter`,
             // `Core.StartFrame(n, clear)`, `IsoCamera.frameState.set(n)`.
-            pz_lua_api::bind_players::set_player_instance(Some(p));
+            pz_lua_api::bind_players::set_player_instance(Some(p.clone()));
+            pz_lua_api::bind_players::set_camera_character(Some(p));
             self.renderframe(cx, n, &layout, out);
             if cx.error.is_some() {
                 return;
@@ -1070,5 +1137,43 @@ mod ui_resets_tests {
 
         pz_lua_api::bind_core::install_core(old_core);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod camera_pan_tests {
+    use super::*;
+
+    #[test]
+    fn aiming_pans_camera_toward_cursor_and_recovers_to_zero() {
+        let mut state = IngameState::default();
+        pz_input::with_input(|i| {
+            i.cursor_x = 1280.0;
+            i.cursor_y = 0.0;
+            i.buttons_down[1] = false;
+        });
+        let (rx, ry) = state.update_right_click_pan(0, true, true, 1280, 720, 1.0, 1.0);
+        assert!(rx > 0.0, "expected positive right-pan, got {rx}");
+        assert!(ry < 0.0, "expected negative up-pan, got {ry}");
+        // Non-aiming with RMB released eases back to (0, 0).
+        for _ in 0..80 {
+            state.update_right_click_pan(0, false, true, 1280, 720, 1.0, 1.0);
+        }
+        assert_eq!(state.right_click_pan[0], (0.0, 0.0));
+    }
+
+    #[test]
+    fn the_pan_moves_as_far_in_a_second_at_any_frame_rate() {
+        let pan = |fps: i32| {
+            let mut state = IngameState::default();
+            state.right_click_pan[0] = (400.0, -200.0);
+            pz_input::with_input(|i| i.buttons_down[1] = false);
+            for _ in 0..fps / 10 {
+                state.update_right_click_pan(0, false, true, 1280, 720, 1.0, 60.0 / fps as f32);
+            }
+            state.right_click_pan[0]
+        };
+        let (slow, fast) = (pan(30), pan(240));
+        assert!((slow.0 - fast.0).abs() < 0.5 && (slow.1 - fast.1).abs() < 0.5, "{slow:?} {fast:?}");
     }
 }
