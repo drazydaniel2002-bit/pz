@@ -1069,6 +1069,7 @@ dependencies = [
  "sha2",
  "trash",
  "ureq",
+ "windows-registry",
  "winresource",
 ]
 

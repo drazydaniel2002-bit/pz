@@ -8,8 +8,20 @@ pub fn casa() -> PathBuf {
     std::env::var_os(a).or_else(|| std::env::var_os(b)).map(PathBuf::from).unwrap_or_default()
 }
 
+/// Donde Steam dice que está instalado, esté en la carpeta que esté.
+#[cfg(windows)]
+fn segun_el_registro() -> Option<PathBuf> {
+    let steam = windows_registry::CURRENT_USER.open(r"Software\Valve\Steam").ok()?;
+    steam.get_string("SteamPath").ok().filter(|p| !p.is_empty()).map(PathBuf::from)
+}
+
+#[cfg(not(windows))]
+fn segun_el_registro() -> Option<PathBuf> {
+    None
+}
+
 fn raices(casa: &Path) -> Vec<PathBuf> {
-    let mut r = Vec::new();
+    let mut r = Vec::from_iter(segun_el_registro());
     if cfg!(windows) {
         for var in ["ProgramFiles(x86)", "ProgramFiles"] {
             if let Some(p) = std::env::var_os(var) {
