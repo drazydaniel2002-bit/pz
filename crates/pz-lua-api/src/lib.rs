@@ -82,6 +82,7 @@ pub mod bind_fixing;
 mod world_menu_logic;
 pub mod bind_players;
 pub mod bind_popman;
+pub mod bind_spawn_debugger;
 pub mod bind_recipe_manager;
 pub mod bind_recipe_manager_classic;
 pub mod bind_registry;
@@ -371,6 +372,7 @@ pub fn register_all(mgr: &mut LuaManager) {
     bind_global_extra::register(&mut mgr.thread);
     bind_global_gameplay::register(&mut mgr.thread);
     bind_popman::register(&mut mgr.thread);
+    bind_spawn_debugger::register(&mut mgr.thread);
     bind_zombie::register_shared(&mut mgr.thread);
     bind_vehicles::register(&mut mgr.thread);
     bind_radio::register(&mut mgr.thread);
