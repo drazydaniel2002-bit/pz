@@ -178,6 +178,17 @@ pub fn load_tile_packs(fs: &GameFs, tm: &mut TextureManager) {
     tm.set_texture_pack_lookup(&mods);
 }
 
+/// Whether anything lying on square `(x, y, z)` can reach the view: its
+/// diamond with a margin of three tiles, for bodies and long items.
+fn square_on_screen(cam: &Camera, v: &RenderView, x: i32, y: i32, z: i32) -> bool {
+    const MARGIN: f32 = (3 * 64 * pz_render::iso::TILE_SCALE) as f32;
+    let (x, y, z) = (x as f32, y as f32, z as f32);
+    let sx = pz_render::iso::x_to_screen(x, y) - cam.off_x as f32;
+    let sy = pz_render::iso::y_to_screen(x, y, z, 0) - cam.off_y as f32;
+    (-MARGIN..v.width as f32 * v.zoom + MARGIN).contains(&sx)
+        && (-MARGIN..v.height as f32 * v.zoom + MARGIN).contains(&sy)
+}
+
 impl WorldRender {
     /// The textures and tables the world renderer reads: the tile packs
     /// (see [`load_tile_packs`]), `TileDepthTextureManager.init`, the tile
@@ -612,11 +623,11 @@ impl WorldRender {
                     continue;
                 };
                 for sq_owner in chunk.squares() {
-                    if sq_owner.borrow().static_moving.is_empty() {
-                        continue;
-                    }
                     let sq = sq_owner.borrow();
                     let (sx, sy, sz) = (sq.x, sq.y, sq.z);
+                    if sq.static_moving.is_empty() || !square_on_screen(cam, v, sx, sy, sz) {
+                        continue;
+                    }
                     let outside = sq.is_exterior(view.sprites);
                     let room = sq.room_id != -1;
                     // `BodyParams.initLights`: `square.lighting[0]`.
@@ -827,10 +838,17 @@ impl WorldRender {
                     let Ok(sq) = sq_owner.try_borrow() else {
                         continue;
                     };
-                    if sq.objects.is_empty() {
+                    let (sx, sy, sz) = (sq.x, sq.y, sq.z);
+                    let has_items = |sq: &pz_world::chunk::IsoGridSquare| {
+                        sq.objects.iter().any(|o| {
+                            o.try_borrow().is_ok_and(|o| {
+                                matches!(o.kind, pz_world::objects::ObjectKind::WorldInventory(_))
+                            })
+                        })
+                    };
+                    if !square_on_screen(cam, v, sx, sy, sz) || !has_items(&sq) {
                         continue;
                     }
-                    let (sx, sy, sz) = (sq.x, sq.y, sq.z);
                     let carpet = sq.properties.property_equals(
                         &view.sprites.alias,
                         "FootstepMaterial",

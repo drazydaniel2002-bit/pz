@@ -212,26 +212,8 @@ impl SimContext for PlayerSim<'_> {
     fn wind_intensity(&self) -> f32 {
         self.0.wind_intensity()
     }
-    fn firearm_use_damage_chance(&self) -> i32 {
-        self.0.firearm_use_damage_chance()
-    }
-    fn firearm_moodle_multiplier(&self) -> f64 {
-        self.0.firearm_moodle_multiplier()
-    }
-    fn firearm_weather_multiplier(&self) -> f64 {
-        self.0.firearm_weather_multiplier()
-    }
-    fn firearm_head_gear_effect(&self) -> bool {
-        self.0.firearm_head_gear_effect()
-    }
-    fn firearm_jam_multiplier(&self) -> f64 {
-        self.0.firearm_jam_multiplier()
-    }
     fn active_ragdoll_simulations(&self) -> i32 {
         self.0.active_ragdoll_simulations()
-    }
-    fn max_active_ragdolls(&self) -> i32 {
-        self.0.max_active_ragdolls()
     }
     fn event(&self, event: SimEvent) {
         self.0.event(event);
@@ -408,30 +390,8 @@ impl SimContext for FrameSim {
             .map(|g| g.climate.get_wind_intensity())
             .unwrap_or(0.0)
     }
-    fn firearm_use_damage_chance(&self) -> i32 {
-        pz_lua_api::bind_sandbox::current_double("FirearmUseDamageChance")
-            .map(|v| v as i32)
-            .unwrap_or(2)
-    }
-    fn firearm_moodle_multiplier(&self) -> f64 {
-        pz_lua_api::bind_sandbox::current_double("FirearmMoodleMultiplier").unwrap_or(1.0)
-    }
-    fn firearm_weather_multiplier(&self) -> f64 {
-        pz_lua_api::bind_sandbox::current_double("FirearmWeatherMultiplier").unwrap_or(1.0)
-    }
-    fn firearm_head_gear_effect(&self) -> bool {
-        pz_lua_api::bind_sandbox::current_bool("FirearmHeadGearEffect").unwrap_or(true)
-    }
-    fn firearm_jam_multiplier(&self) -> f64 {
-        pz_lua_api::bind_sandbox::current_double("FirearmJamMultiplier").unwrap_or(0.0)
-    }
     fn active_ragdoll_simulations(&self) -> i32 {
         crate::world_ragdolls::active_ragdoll_simulations()
-    }
-    fn max_active_ragdolls(&self) -> i32 {
-        pz_lua_api::bind_core::shared_core()
-            .borrow()
-            .get_max_active_ragdolls()
     }
     fn event(&self, e: SimEvent) {
         self.events.borrow_mut().push(e);
