@@ -1,0 +1,120 @@
+# Compila el motor y el launcher para Windows y, en `main`, publica Cuarentena.exe en la Release
+# `cuarentena`, siempre con el mismo enlace:
+#   https://github.com/<dueño>/<repo>/releases/download/cuarentena/Cuarentena.exe
+name: Cuarentena (Windows)
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**"]
+  pull_request:
+    paths: ["launcher/**", ".github/workflows/cuarentena.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cuarentena-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  # Todo dentro del .exe: no pide instalar Visual C++ a nadie.
+  RUSTFLAGS: -C target-feature=+crt-static
+
+jobs:
+  compilar:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Rust estable
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustc --version
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            .
+            launcher
+          cache-on-failure: true
+
+      - name: Motor (perfil dist, el más rápido)
+        run: cargo build --locked --profile dist -p pz-client
+
+      - name: Launcher, con el motor dentro
+        working-directory: launcher
+        env:
+          CUARENTENA_REPO: ${{ github.repository }}
+          CUARENTENA_NUMERO: ${{ github.run_number }}
+        run: |
+          export CUARENTENA_MOTOR="$GITHUB_WORKSPACE/target/dist/pz-client.exe"
+          test -s "$CUARENTENA_MOTOR"
+          cargo build --locked --release
+
+      - name: El launcher saca su motor y el motor responde
+        run: |
+          mkdir -p salida
+          cp launcher/target/release/cuarentena.exe salida/Cuarentena.exe
+          CUARENTENA_CASA="$RUNNER_TEMP/casa" ./salida/Cuarentena.exe --comprobar > comprobar.txt 2>&1 || { cat comprobar.txt; exit 1; }
+          cat comprobar.txt
+          # Un .exe con ventana no siempre enseña su salida: lo que cuenta es que el motor esté y arranque.
+          motor=$(find "$RUNNER_TEMP/casa/motor" -name pz-client.exe)
+          cmp "$motor" target/dist/pz-client.exe
+          "$motor" --help
+
+      - name: Pruebas del launcher
+        working-directory: launcher
+        run: cargo test --locked
+
+      - name: Datos de la versión
+        run: |
+          cd salida
+          sha=$(sha256sum Cuarentena.exe | cut -d' ' -f1)
+          printf '{"numero": %s, "archivo": "Cuarentena.exe", "sha256": "%s"}\n' "$GITHUB_RUN_NUMBER" "$sha" > version.json
+          cat version.json
+          ls -la
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cuarentena-windows
+          path: salida/
+          if-no-files-found: error
+
+  publicar:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: compilar
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cuarentena-windows
+          path: salida
+      - name: Release con enlace fijo
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          (cd salida && echo "$(jq -r .sha256 version.json)  Cuarentena.exe" | sha256sum -c)
+          notas="Compilación $GITHUB_RUN_NUMBER ($GITHUB_SHA). Descarga Cuarentena.exe y ábrelo: lleva el motor dentro. Necesitas tu copia de Project Zomboid (build 42)."
+          if gh release view cuarentena >/dev/null 2>&1; then
+            # Primero el programa y al final version.json: quien mire a medias no ve una versión que aún no está.
+            gh release upload cuarentena salida/Cuarentena.exe --clobber
+            gh release upload cuarentena salida/version.json --clobber
+            gh release edit cuarentena --notes "$notas" --target "$GITHUB_SHA"
+          else
+            gh release create cuarentena salida/Cuarentena.exe salida/version.json \
+              --title "Cuarentena" --notes "$notas" --target "$GITHUB_SHA"
+          fi

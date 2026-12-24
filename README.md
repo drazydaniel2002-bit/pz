@@ -1,4 +1,11 @@
-# pz-rs
+# Cuarentena · pz-rs
+
+> **Español:** launcher propio de Project Zomboid con este motor en Rust. Descarga, estado y cómo compilar en
+> [LEEME.md](LEEME.md).
+>
+> This repository continues [H4ZM47/pz-rs](https://github.com/H4ZM47/pz-rs) and adds a launcher, frame generation and
+> the author's unmerged branches. What changed is in [docs/CUARENTENA.md](docs/CUARENTENA.md) (Spanish). The rest of this
+> page is the original project's.
 
 A from-scratch Rust reimplementation of the Project Zomboid (Build 42) game
 engine. The goal is 1:1 behaviour with the original on macOS, Windows and

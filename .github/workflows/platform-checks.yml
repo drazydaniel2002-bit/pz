@@ -2,8 +2,15 @@ name: Platform source checks
 
 on:
   push:
+    branches: [main]
+    paths-ignore: ["launcher/**", "**.md", "docs/**"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      macos:
+        description: Also check macOS (its minutes cost ten times more in a private repository)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -30,15 +37,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: Linux x64
-            runner: ubuntu-24.04
-          - platform: Windows x64
-            runner: windows-2025
-          - platform: macOS Apple Silicon
-            runner: macos-15
-          - platform: macOS Intel
-            runner: macos-15-intel
+        include: >-
+          ${{ fromJSON(inputs.macos
+          && '[{"platform":"Linux x64","runner":"ubuntu-24.04"},{"platform":"Windows x64","runner":"windows-2025"},{"platform":"macOS Apple Silicon","runner":"macos-15"},{"platform":"macOS Intel","runner":"macos-15-intel"}]'
+          || '[{"platform":"Linux x64","runner":"ubuntu-24.04"},{"platform":"Windows x64","runner":"windows-2025"}]') }}
     defaults:
       run:
         shell: bash

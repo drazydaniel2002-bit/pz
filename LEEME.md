@@ -1,0 +1,64 @@
+# Cuarentena
+
+Nuestro launcher de Project Zomboid (build 42) con el motor del juego reescrito en Rust: sin Java, sin
+Lua en C y con generación de fotogramas propia. Continúa [pz-rs](https://github.com/H4ZM47/pz-rs), de
+H4ZM47 (licencia MIT); su historial completo está en este repositorio.
+
+**Hace falta tu copia del juego.** Aquí no hay mapas, texturas, sonidos ni scripts del juego: el motor los
+lee de tu instalación de Steam. Proyecto no oficial, sin relación con The Indie Stone.
+
+## Descargar y jugar
+
+1. En la Release [`cuarentena`](../../releases/tag/cuarentena) baja **Cuarentena.exe**. Es un solo archivo: lleva el motor
+   dentro.
+2. Ábrelo. Encuentra Project Zomboid en tus bibliotecas de Steam; si no, elige la carpeta tú.
+3. «Jugar» abre el menú del juego. «Partidas» empieza una con un superviviente al azar o carga una guardada.
+
+Las partidas van a `Zomboid-rs`, en tu carpeta de usuario. Las del juego original, en `Zomboid`, no se tocan.
+
+Windows puede avisar de que no conoce el programa, porque no está firmado: «Más información» y «Ejecutar
+de todas formas».
+
+## Qué funciona y qué falta
+
+El motor todavía no es el juego completo. Lo que se sabe de cada parte está en
+[docs/STATUS.md](docs/STATUS.md) y [docs/ENGINE-WIRING.md](docs/ENGINE-WIRING.md); lo que añadimos nosotros, en
+[docs/CUARENTENA.md](docs/CUARENTENA.md).
+
+| | |
+| --- | --- |
+| Crear un mundo, moverse, hacer una acción, guardar y volver a cargar | Comprobado por el autor en macOS con el juego instalado |
+| Lo mismo en Windows y Linux | Compila y pasa las pruebas; **falta jugarlo con el juego instalado** |
+| Generación de fotogramas ×2, ×3 y ×4 | Hecha, para cualquier tarjeta gráfica |
+| DLSS | **No está.** Ver «DLSS» en [docs/CUARENTENA.md](docs/CUARENTENA.md) |
+| Animales vivos, vídeos del menú, parte de los vehículos y de los menús | Faltan o están a medias |
+| Multijugador | Falta |
+
+## Compilar
+
+Con [Rust](https://rustup.rs) estable. En Linux hacen falta además `libasound2-dev libudev-dev
+libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libxcb1-dev`.
+
+El motor solo:
+
+```bash
+cargo run --release -p pz-client -- --show-fps
+```
+
+El launcher con el motor dentro, como el que se publica:
+
+```bash
+cargo build --profile dist -p pz-client
+```
+
+```bash
+cd launcher && CUARENTENA_MOTOR=../target/dist/pz-client cargo build --release
+```
+
+GitHub hace lo mismo con cada cambio en `main` (`.github/workflows/cuarentena.yml`) y deja el `.exe` en la Release
+`cuarentena`, siempre con el mismo enlace.
+
+## Licencias
+
+El motor y el launcher son MIT ([LICENSE](LICENSE)). Las letras del launcher son Barlow y Barlow Condensed (SIL Open
+Font License, `launcher/assets/fuentes/OFL.txt`). Los avisos de lo que el motor adapta de otros están en cada módulo.
