@@ -24,6 +24,7 @@
 
 mod atlas;
 mod combiner;
+mod frame_gen;
 mod gl;
 mod model;
 mod outline;
@@ -40,6 +41,7 @@ use bytemuck::{Pod, Zeroable};
 use pz_render::{DrawCmd, DrawList, TextureManager, WorldShader};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
+pub use frame_gen::{WorldView, MAX_MULTIPLIER};
 pub use state::GlState;
 pub use thumbnail::THUMBNAIL_SIZE;
 use state::{PipeKey, Program, TargetKind};
@@ -2760,3 +2762,6 @@ mod screen_tests;
 
 #[cfg(test)]
 mod world3d_tests;
+
+#[cfg(test)]
+mod frame_gen_tests;
