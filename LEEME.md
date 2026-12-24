@@ -30,6 +30,7 @@ El motor todavía no es el juego completo. Lo que se sabe de cada parte está en
 | Crear un mundo, moverse, hacer una acción, guardar y volver a cargar | Comprobado por el autor en macOS con el juego instalado |
 | Lo mismo en Windows y Linux | Compila y pasa las pruebas; **falta jugarlo con el juego instalado** |
 | Generación de fotogramas ×2, ×3 y ×4 | Hecha, para cualquier tarjeta gráfica |
+| Dibujar el mundo más pequeño y ampliarlo (83, 67 o 50 %) | Hecho, para cualquier tarjeta gráfica; los menús no pierden nitidez |
 | DLSS | **No está.** Ver «DLSS» en [docs/CUARENTENA.md](docs/CUARENTENA.md) |
 | Animales vivos, vídeos del menú, parte de los vehículos y de los menús | Faltan o están a medias |
 | Multijugador | Falta |

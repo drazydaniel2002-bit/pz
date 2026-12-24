@@ -18,7 +18,7 @@ struct Globals {
     clip_z: f32,
     extra: f32,
     screen: array<vec4<f32>, 2>,
-    // [0] = (WTime, WReflectionParam, flip height, 0), [1] = WOffset,
+    // [0] = (WTime, WReflectionParam, flip height, pixel scale), [1] = WOffset,
     // [2] = WViewport, [3] and [4] = the water parameters or PuddlesParams[0]
     // and [1].
     surface: array<vec4<f32>, 5>,
@@ -61,7 +61,8 @@ fn gl_frag_coord(p: vec4<f32>) -> vec2<f32> {
     if (h > 0.0) {
         return vec2<f32>(p.x, h - p.y);
     }
-    return p.xy;
+    // A texture target, with w pixels for each one of the screen.
+    return p.xy / g.surface[0].w;
 }
 
 fn w_time() -> f32 { return g.surface[0].x; }

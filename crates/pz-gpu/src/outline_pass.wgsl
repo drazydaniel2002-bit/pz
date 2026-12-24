@@ -8,7 +8,7 @@
 struct Pass {
     // u_color.
     color: vec4<f32>,
-    // u_resolution, u_radius, unused.
+    // u_resolution, u_radius, the blit target's pixels for each one of `src`.
     params: vec4<f32>,
 };
 
@@ -72,7 +72,7 @@ fn fs_thicken_v(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
 // solid mask.
 @fragment
 fn fs_blit(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
-    let uv = own_uv(frag);
+    let uv = own_uv(frag / pass_u.params.w);
     let alpha = 1.0 - textureSampleLevel(mask, mask_sampler, uv, 0.0).a;
     return textureSampleLevel(src, src_sampler, uv, 0.0) * vec4<f32>(1.0, 1.0, 1.0, alpha);
 }

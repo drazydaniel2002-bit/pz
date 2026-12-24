@@ -98,6 +98,11 @@ fn main() {
                 display.images_per_frame = value.parse().ok().filter(|n| (1..=pz_engine::game_window::MAX_IMAGES_PER_FRAME).contains(n))
                     .unwrap_or_else(|| usage_error(&format!("--frame-gen takes a number from 1 (off) to {}", pz_engine::game_window::MAX_IMAGES_PER_FRAME)));
             }
+            "--world-scale" => {
+                let value = option_value(&mut args, &a);
+                display.world_scale = value.parse::<u32>().ok().filter(|n| (50..=100).contains(n)).map(|n| n as f32 / 100.0)
+                    .unwrap_or_else(|| usage_error("--world-scale takes a percentage from 50 to 100 (the screen's own size)"));
+            }
             "--show-fps" => display.show_fps = true,
             "--size" => {
                 let value = option_value(&mut args, &a);
@@ -119,7 +124,7 @@ fn main() {
             "--help" | "-h" => {
                 println!(
                     "pz-client [--game-dir DIR] [--cache-dir DIR] [--headless-frames N] [--png OUT] \
-                     [--frame-gen N] [--show-fps] [--fullscreen] [--size WxH] [--vsync on|off] [--max-fps N] \
+                     [--frame-gen N] [--world-scale PERCENT] [--show-fps] [--fullscreen] [--size WxH] [--vsync on|off] [--max-fps N] \
                      [--new-game NAME [--game-mode MODE] [--map MAP] [--spawn X,Y,Z] [--seed S] | --load-game MODE/NAME]"
                 );
                 return;

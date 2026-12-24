@@ -79,7 +79,8 @@ struct BlurFrag {
 
 @fragment
 fn fs_blur(@builtin(position) frag: vec4<f32>) -> BlurFrag {
-    var fc = frag.xy;
+    // d.y: the target's pixels for each one of the screen.
+    var fc = frag.xy / u.d.y;
     if (u.d.x > 0.0) {
         fc.y = u.d.x - fc.y;
     }

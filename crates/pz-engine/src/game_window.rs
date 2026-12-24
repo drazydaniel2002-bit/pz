@@ -40,6 +40,9 @@ pub struct Display {
     /// Images on the screen for each frame of the world the engine draws;
     /// above 1 the ones between are generated ([`pz_gpu::Gpu::set_frame_generation`]).
     pub images_per_frame: u32,
+    /// The world's pixels a side for each one of the screen, below 1 drawn
+    /// small and enlarged ([`pz_gpu::Gpu::set_world_scale`]).
+    pub world_scale: f32,
     /// Frames per second in the window title.
     pub show_fps: bool,
     /// Borderless over the whole monitor.
@@ -55,7 +58,7 @@ pub struct Display {
 
 impl Default for Display {
     fn default() -> Self {
-        Self { images_per_frame: 1, show_fps: false, fullscreen: false, size: None, vsync: None, max_fps: None }
+        Self { images_per_frame: 1, world_scale: 1.0, show_fps: false, fullscreen: false, size: None, vsync: None, max_fps: None }
     }
 }
 
@@ -711,6 +714,7 @@ impl ApplicationHandler for App {
                 println!("graphics: {}", g.adapter());
                 g.set_vsync(self.core.borrow().get_option_v_sync());
                 g.set_frame_generation(self.display.images_per_frame);
+                g.set_world_scale(self.display.world_scale);
                 self.gpu = Some(g);
             }
             Err(e) => eprintln!("graphics: {e}"),

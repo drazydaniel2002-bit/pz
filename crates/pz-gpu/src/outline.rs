@@ -39,7 +39,7 @@ pub enum Op {
     /// `aim_outline_h` (false) or `aim_outline_v` (true).
     Thicken { vertical: bool, uniform: u32 },
     /// `aim_outline_blit` into a target of the given kind.
-    Blit { target: TargetKind },
+    Blit { target: TargetKind, uniform: u32 },
     /// `vboRenderer_SpriteOutline` into the mask: a quad of the frame's
     /// vertices with its globals block, sampling a texture or an atlas.
     Sprite { texture: SpriteSource, globals: u32 },

@@ -251,12 +251,24 @@ impl PassTarget {
 
 /// `MultiTextureFBO2`'s offscreen world buffer.
 struct OffscreenTarget {
+    /// The size the frame draws it at.
     width: u32,
     height: u32,
+    /// Its texture's size: smaller for the world with [`Gpu::set_world_scale`].
+    pixels: (u32, u32),
     color: wgpu::TextureView,
     depth_stencil: wgpu::TextureView,
     /// Sampled with `Core.screenFilter` (GL_NEAREST).
     bind: wgpu::BindGroup,
+}
+
+impl OffscreenTarget {
+    /// What the `screen` shader reads it with: its texture's size, and
+    /// whether that is smaller than what it is drawn at (else 0).
+    fn sampling(&self) -> ([f32; 2], f32) {
+        let enlarged = self.pixels != (self.width, self.height);
+        ([self.pixels.0 as f32, self.pixels.1 as f32], if enlarged { 1.0 } else { 0.0 })
+    }
 }
 
 struct PassDesc {
@@ -318,6 +330,9 @@ const NO_TEXTURE: u32 = u32::MAX;
 /// Sampler choice: min nearest, mag nearest, mip-mapped, clamp to edge.
 type Filter = (bool, bool, bool, bool);
 
+/// The least [`Gpu::set_world_scale`] takes.
+pub const MIN_WORLD_SCALE: f32 = 0.5;
+
 fn sampled_filter(uploaded: Filter, nearest: bool, repeat: bool) -> Filter {
     let (min, mag, mips, clamp) = uploaded;
     (min || nearest, mag || nearest, mips && !nearest, clamp && !repeat)
@@ -364,6 +379,8 @@ pub struct Gpu {
     /// state. Entries are retired with that texture's upload/version.
     sampled: HashMap<(u32, Filter), wgpu::BindGroup>,
     offscreen: Option<OffscreenTarget>,
+    /// Pixels a side drawn of the world for each one of the screen.
+    world_scale: f32,
     /// `WeatherFxMask.fboMask` and `fboParticles`.
     weather: [Option<OffscreenTarget>; 2],
     textures: HashMap<u32, wgpu::BindGroup>,
@@ -653,6 +670,7 @@ impl Gpu {
             nearest: HashMap::new(),
             sampled: HashMap::new(),
             offscreen: None,
+            world_scale: 1.0,
             weather: [None, None],
             textures: HashMap::new(),
             versions: HashMap::new(),
@@ -731,6 +749,18 @@ impl Gpu {
             }
         }
         self.frame_gen = Some(frame_gen::FrameGen::new(&self.device, self.format));
+    }
+
+    /// Draws the world with `scale` of the screen's pixels a side
+    /// ([`MIN_WORLD_SCALE`] to 1) and enlarges it; the UI keeps the screen's.
+    /// The scale used is the nearest 64th, so that the buffer's sides (powers
+    /// of two) stay whole.
+    pub fn set_world_scale(&mut self, scale: f32) {
+        let scale = if scale.is_nan() { 1.0 } else { (scale.clamp(MIN_WORLD_SCALE, 1.0) * 64.0).round() / 64.0 };
+        if scale != self.world_scale {
+            self.world_scale = scale;
+            self.offscreen = None;
+        }
     }
 
     /// The graphics card and the interface it is driven through.
@@ -961,7 +991,7 @@ impl Gpu {
     /// it into `between`. Returns whether it filled `between`.
     fn draw(&mut self, segments: &[(FrameParams, &DrawList)], textures: &mut TextureManager, view: &wgpu::TextureView, between: &[wgpu::TextureView]) -> bool {
         let Scratch { vertices, indices, batches } = std::mem::take(&mut self.scratch);
-        let mut f = FrameBuilder { viewport: (self.width, self.height), vertices, indices, batches, ..Default::default() };
+        let mut f = FrameBuilder { viewport: (self.width, self.height), world_scale: self.world_scale, vertices, indices, batches, ..Default::default() };
         let mut clear_first: Option<[f64; 4]> = None;
         for (i, (params, list)) in segments.iter().enumerate() {
             f.viewport = (params.width.min(self.width), params.height.min(self.height));
@@ -1016,7 +1046,7 @@ impl Gpu {
                     outline::Op::Sprite { texture: outline::SpriteSource::Texture(id), .. } => self.ensure_texture(id, textures),
                     outline::Op::Sprite { .. } => {}
                     outline::Op::Thicken { .. } => self.outlines.ensure_thicken(&self.device),
-                    outline::Op::Blit { target } => self.outlines.ensure_blit(&self.device, target, self.format),
+                    outline::Op::Blit { target, .. } => self.outlines.ensure_blit(&self.device, target, self.format),
                 }
                 continue;
             }
@@ -1178,7 +1208,7 @@ impl Gpu {
                 let white = self.white.as_ref().expect("white texture");
                 for b in &batches[pass_desc.batches.clone()] {
                     let Some(op) = b.outline else { continue };
-                    set_viewport(&mut pass, b, t.width, t.height, true);
+                    set_viewport(&mut pass, b, t.width, t.height, [1.0; 2], true);
                     match op {
                         outline::Op::Solid { kind, cull, mesh, uniform, texture } => {
                             let (Some(p), Some(m)) = (self.outlines.solid.get(&(kind, cull)), self.models.meshes.get(&mesh)) else { continue };
@@ -1241,6 +1271,8 @@ impl Gpu {
                 }
                 continue;
             }
+            // The texture's pixels for each one of `tw` and `th`.
+            let mut scale = [1.0f32; 2];
             let (color_view, depth_view, load, depth_ops, stencil_ops, tw, th) = match pass_desc.target {
                 PassTarget::Main => {
                     let load = match clear_first.filter(|_| !main_cleared) {
@@ -1275,6 +1307,7 @@ impl Gpu {
                 PassTarget::Outline(_) => continue,
                 PassTarget::Offscreen => {
                     let Some(o) = self.offscreen.as_ref() else { continue };
+                    scale = [o.pixels.0 as f32 / o.width as f32, o.pixels.1 as f32 / o.height as f32];
                     let keep = wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store };
                     let keep_s = wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store };
                     (&o.color, &o.depth_stencil, wgpu::LoadOp::Load, Some(keep), Some(keep_s), o.width, o.height)
@@ -1336,8 +1369,8 @@ impl Gpu {
                     if x1 <= x0 || y1 <= y0 {
                         continue;
                     }
-                    pass.set_viewport(vx, vy, vw, vh, 0.0, 1.0);
-                    pass.set_scissor_rect(x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32);
+                    pass.set_viewport(vx * scale[0], vy * scale[1], vw * scale[0], vh * scale[1], 0.0, 1.0);
+                    set_scissor(&mut pass, [x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32], scale);
                     pass.set_pipeline(p);
                     pass.set_bind_group(0, &visbind, &[uniform * vispoly::STRIDE as u32]);
                     pass.set_bind_group(1, &t.color_bind, &[]);
@@ -1346,17 +1379,17 @@ impl Gpu {
                     continue;
                 }
                 if let Some(op) = b.outline {
-                    let outline::Op::Blit { target } = op else { continue };
+                    let outline::Op::Blit { target, uniform } = op else { continue };
                     let fmt = match target {
                         TargetKind::Main => self.format,
                         TargetKind::Offscreen => state::OFFSCREEN_COLOR_FORMAT,
                         TargetKind::Chunk => state::CHUNK_COLOR_FORMAT,
                     };
                     let (Some(p), Some(t)) = (self.outlines.blit.get(&(target, fmt)), self.outlines.targets.as_ref()) else { continue };
-                    set_viewport(&mut pass, b, tw, th, pass_desc.target != PassTarget::Main);
-                    pass.set_scissor_rect(sx, sy, sw, sh);
+                    set_viewport(&mut pass, b, tw, th, scale, pass_desc.target != PassTarget::Main);
+                    set_scissor(&mut pass, [sx, sy, sw, sh], scale);
                     pass.set_pipeline(p);
-                    pass.set_bind_group(0, &obind, &[0]);
+                    pass.set_bind_group(0, &obind, &[uniform * outline::PASS_STRIDE as u32]);
                     pass.set_bind_group(1, &t.binds[outline::THICK_V as usize], &[]);
                     pass.set_bind_group(2, &t.binds[outline::MASK as usize], &[]);
                     pass.draw(0..3, 0..1);
@@ -1365,8 +1398,8 @@ impl Gpu {
                 if let Some((u, kind, translucent)) = b.world3d {
                     let Some(p) = self.world3d.pipelines.get(&(kind, translucent)) else { continue };
                     let tex = b.texture.and_then(|id| self.textures.get(&id)).unwrap_or(white);
-                    set_viewport(&mut pass, b, tw, th, pass_desc.target != PassTarget::Main);
-                    pass.set_scissor_rect(sx, sy, sw, sh);
+                    set_viewport(&mut pass, b, tw, th, scale, pass_desc.target != PassTarget::Main);
+                    set_scissor(&mut pass, [sx, sy, sw, sh], scale);
                     pass.set_pipeline(p);
                     pass.set_bind_group(0, &w3bind, &[u * world3d::STRIDE as u32]);
                     pass.set_bind_group(1, tex, &[]);
@@ -1378,8 +1411,8 @@ impl Gpu {
                 }
                 if let Some((key, mesh, u, ids)) = b.vehicle {
                     let (Some(p), Some(m), Some(tex)) = (self.vehicles.pipelines.get(&key), self.vehicles.meshes.get(&mesh), self.vehicles.bind_groups.get(&ids)) else { continue };
-                    set_viewport(&mut pass, b, tw, th, pass_desc.target != PassTarget::Main);
-                    pass.set_scissor_rect(sx, sy, sw, sh);
+                    set_viewport(&mut pass, b, tw, th, scale, pass_desc.target != PassTarget::Main);
+                    set_scissor(&mut pass, [sx, sy, sw, sh], scale);
                     pass.set_pipeline(p);
                     pass.set_bind_group(0, &vehbind, &[u * vehicle::VEHICLE_STRIDE as u32]);
                     pass.set_bind_group(1, tex, &[]);
@@ -1393,8 +1426,8 @@ impl Gpu {
                 if let Some((key, mesh, u)) = b.model {
                     let (Some(p), Some(m)) = (self.models.pipelines.get(&key), self.models.meshes.get(&mesh)) else { continue };
                     let tex = b.texture.and_then(|id| self.textures.get(&id)).unwrap_or(white);
-                    set_viewport(&mut pass, b, tw, th, pass_desc.target != PassTarget::Main);
-                    pass.set_scissor_rect(sx, sy, sw, sh);
+                    set_viewport(&mut pass, b, tw, th, scale, pass_desc.target != PassTarget::Main);
+                    set_scissor(&mut pass, [sx, sy, sw, sh], scale);
                     pass.set_pipeline(p);
                     pass.set_bind_group(0, &mbind, &[u * model::MODEL_STRIDE as u32]);
                     pass.set_bind_group(1, tex, &[]);
@@ -1447,7 +1480,7 @@ impl Gpu {
                 let scissor = [sx, sy, sw, sh];
                 let same = |f: &dyn Fn(&Batch, &wgpu::BindGroup, [u32; 4]) -> bool| prev.is_some_and(|(p, t, s)| f(p, t, s));
                 if !same(&|p, _, _| (p.viewport, p.origin) == (b.viewport, b.origin)) {
-                    set_viewport(&mut pass, b, tw, th, pass_desc.target != PassTarget::Main);
+                    set_viewport(&mut pass, b, tw, th, scale, pass_desc.target != PassTarget::Main);
                 }
                 if !same(&|p, _, _| p.key == b.key) {
                     pass.set_pipeline(&self.pipelines[&b.key]);
@@ -1462,7 +1495,7 @@ impl Gpu {
                     pass.set_stencil_reference(b.stencil_ref);
                 }
                 if !same(&|_, _, s| s == scissor) {
-                    pass.set_scissor_rect(sx, sy, sw, sh);
+                    set_scissor(&mut pass, [sx, sy, sw, sh], scale);
                 }
                 pass.draw_indexed(b.indices.clone(), 0, 0..1);
                 last = Some((b, tex, scissor));
@@ -1697,7 +1730,7 @@ impl Gpu {
                 self.state.depth_func = gl::LESS;
                 self.state.depth_mask = false;
                 self.state.alpha_test = false;
-                let flip = if f.target == PassTarget::Main { f.viewport.1 as f32 } else { 0.0 };
+                let flip = if f.target == PassTarget::Main { f.viewport.1 as f32 } else { -f.pixel_scale() };
                 let key = self.key(f, Program::Fog);
                 let tex = d.noise.as_ref().and_then(|t| t.id);
                 let color = pz_render::color_to_abgr(1.0, 1.0, 1.0, d.alpha);
@@ -1758,7 +1791,7 @@ impl Gpu {
                 f.target = back;
                 // renderToScreen over the player's screen rectangle.
                 let main_height = (back == PassTarget::Main).then_some(self.height);
-                f.vis_uniforms.push(vispoly::blur_uniforms(d, hw, main_height));
+                f.vis_uniforms.push(vispoly::blur_uniforms(d, hw, main_height, f.pixel_scale()));
                 let uniform = (f.vis_uniforms.len() - 1) as u32;
                 let [x, y, w, h] = d.screen;
                 f.push_vision(vispoly::Op::Blur { uniform, target: back.kind(), viewport: [x as f32, y as f32, w as f32, h as f32] }, &self.state);
@@ -1779,7 +1812,7 @@ impl Gpu {
                 g.mvp = f.mvp_for_target();
                 g.alpha_func = 8;
                 g.clip_z = 0.5;
-                g.surface = [[u.time, u.reflection_param, flip, 0.0], u.offset, u.viewport, u.params[0], u.params[1]];
+                g.surface = [[u.time, u.reflection_param, flip, f.pixel_scale()], u.offset, u.viewport, u.params[0], u.params[1]];
                 let gi = f.push_globals(g);
                 let key = self.key(f, Program::Surface(d.program));
                 let tex = d.ground.as_ref().and_then(|t| t.id);
@@ -1933,10 +1966,9 @@ impl Gpu {
                 if self.outlines.targets.is_none() || matches!(f.target, PassTarget::Outline(_)) {
                     return;
                 }
-                if f.outline_uniforms.is_empty() {
-                    f.outline_uniforms.push(outline::PassUniforms::zeroed());
-                }
-                f.push_outline(outline::Op::Blit { target: f.target.kind() }, &self.state);
+                let uniform = f.outline_uniforms.len() as u32;
+                f.outline_uniforms.push(outline::PassUniforms { color: [0.0; 4], params: [0.0, 0.0, 0.0, f.pixel_scale()] });
+                f.push_outline(outline::Op::Blit { target: f.target.kind(), uniform }, &self.state);
             }
             DrawCmd::ProjectedQuad { texture, pos, uv, color, nearest } => {
                 let Some(id) = texture.id else { return };
@@ -1986,13 +2018,14 @@ impl Gpu {
                 if p.offscreen_width <= 0.0 || p.offscreen_height <= 0.0 {
                     (p.offscreen_width, p.offscreen_height) = (f.viewport.0 as f32, f.viewport.1 as f32);
                 }
-                let u = p.uniforms([tw, th]);
+                let (texture_size, enlarged) = o.sampling();
+                let u = p.uniforms(texture_size);
                 // gl_FragCoord counts rows up from the bottom of the window;
                 // texture targets are already stored bottom row first.
                 g.extra = if f.target == PassTarget::Main { self.height as f32 } else { 0.0 };
                 g.screen = [[u.desaturation_val, u.timer, u.bgl_rendered_texture_width, u.bgl_rendered_texture_height], [u.texture_size[0], u.texture_size[1], u.timer_wrap, u.night_value]];
                 g.surface = [u.search_mode, u.screen_info, u.param_info, u.var_info, [u.night_vision_goggles, u.drunk_factor, u.blur_factor, u.zoom]];
-                g.screen_ext = [[u.light[0], u.light[1], u.light[2], u.light_intensity], [u.exterior, 0.0, 0.0, 0.0]];
+                g.screen_ext = [[u.light[0], u.light[1], u.light[2], u.light_intensity], [u.exterior, enlarged, 0.0, 0.0]];
                 let gi = f.push_globals(g);
                 let corner = |px: f32, py: f32, u: f32, v: f32| Vertex { pos: [px, py], uv: [u, v], color: 0xFFFF_FFFF, uv1: [0.0; 2], uv2: [0.0; 2], depth: [0.0; 2] };
                 let v = [corner(*x, *y, u0, v_top), corner(x + w, *y, u1, v_top), corner(x + w, y + h, u1, v_bottom), corner(*x, y + h, u0, v_bottom)];
@@ -2196,10 +2229,12 @@ impl Gpu {
         if self.offscreen.as_ref().is_some_and(|o| o.width == width && o.height == height) {
             return;
         }
+        let scaled = |side: u32| ((side as f32 * self.world_scale).round() as u32).max(1);
+        let pixels = (scaled(width), scaled(height));
         let tex = |device: &wgpu::Device, format, usage, label| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
-                size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                size: wgpu::Extent3d { width: pixels.0, height: pixels.1, depth_or_array_layers: 1 },
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
@@ -2209,7 +2244,7 @@ impl Gpu {
             })
         };
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
-        let Some((color, depth_stencil)) = self.allocate(&format!("offscreen buffer {width}x{height}"), |d| {
+        let Some((color, depth_stencil)) = self.allocate(&format!("offscreen buffer {}x{}", pixels.0, pixels.1), |d| {
             (tex(d, state::OFFSCREEN_COLOR_FORMAT, usage, "offscreen"), tex(d, state::DEPTH_STENCIL_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT, "offscreen depth"))
         }) else {
             self.offscreen = None;
@@ -2226,7 +2261,7 @@ impl Gpu {
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) },
             ],
         });
-        self.offscreen = Some(OffscreenTarget { width, height, color, depth_stencil, bind });
+        self.offscreen = Some(OffscreenTarget { width, height, pixels, color, depth_stencil, bind });
     }
 
     /// `WeatherFxMask.checkFbos`: weather texture `i` (`new Texture(w, h,
@@ -2266,7 +2301,7 @@ impl Gpu {
         self.filters.insert(id, (false, false, false, true));
         self.nearest.remove(&id);
         self.sampled.retain(|(texture, _), _| *texture != id);
-        self.weather[i] = Some(OffscreenTarget { width, height, color, depth_stencil, bind });
+        self.weather[i] = Some(OffscreenTarget { width, height, pixels: (width, height), color, depth_stencil, bind });
     }
 
     /// `FBORenderChunk.init`: colour and 16-bit depth textures of the
@@ -2556,11 +2591,22 @@ impl Gpu {
 /// `glViewport` for a batch on a `tw` x `th` target. GL counts the origin
 /// from the bottom row; texture targets are drawn with y flipped (their
 /// first row is GL's bottom row), the main target is not.
-fn set_viewport(pass: &mut wgpu::RenderPass<'_>, b: &Batch, tw: u32, th: u32, texture_target: bool) {
+fn set_viewport(pass: &mut wgpu::RenderPass<'_>, b: &Batch, tw: u32, th: u32, scale: [f32; 2], texture_target: bool) {
     let (x, y) = (b.origin.0.min(tw), b.origin.1.min(th));
     let (w, h) = (b.viewport.0.min(tw - x), b.viewport.1.min(th - y));
     let top = if texture_target { y } else { th - y - h };
-    pass.set_viewport(x as f32, top as f32, w.max(1) as f32, h.max(1) as f32, 0.0, 1.0);
+    pass.set_viewport(x as f32 * scale[0], top as f32 * scale[1], w.max(1) as f32 * scale[0], h.max(1) as f32 * scale[1], 0.0, 1.0);
+}
+
+/// `glScissor` in a target with `scale` pixels for each one asked: every
+/// pixel the rectangle touches.
+fn set_scissor(pass: &mut wgpu::RenderPass<'_>, [x, y, w, h]: [u32; 4], scale: [f32; 2]) {
+    let span = |at: u32, len: u32, scale: f32| {
+        let start = (at as f32 * scale).floor();
+        (start as u32, (((at + len) as f32 * scale).ceil() - start) as u32)
+    };
+    let ((x, w), (y, h)) = (span(x, w, scale[0]), span(y, h, scale[1]));
+    pass.set_scissor_rect(x, y, w, h);
 }
 
 /// What `AtlasBegin` saves: target, projection, viewport, GL state.
@@ -2586,6 +2632,8 @@ struct FrameBuilder {
     world_end: Option<usize>,
     /// The camera the frame's one world was drawn from.
     world_view: Option<WorldView>,
+    /// [`Gpu::set_world_scale`]'s.
+    world_scale: f32,
     /// The seam mask of the quad being pushed.
     tex3: Option<u32>,
     model_uniforms: Vec<model::ModelUniforms>,
@@ -2628,6 +2676,7 @@ impl Default for FrameBuilder {
             chunk_return: PassTarget::Main,
             fx_return: PassTarget::Main,
             world_end: None,
+            world_scale: 1.0,
             world_view: None,
             tex3: None,
             model_uniforms: Vec::new(),
@@ -2652,6 +2701,12 @@ impl Default for FrameBuilder {
 
 impl FrameBuilder {
     /// The projection, with y flipped when drawing into a texture.
+    /// The target's pixels for each one the frame counts, which the shaders
+    /// reading their own position divide it by.
+    fn pixel_scale(&self) -> f32 {
+        if self.target == PassTarget::Offscreen { self.world_scale } else { 1.0 }
+    }
+
     fn mvp_for_target(&self) -> [[f32; 4]; 4] {
         let mut m = self.mvp;
         if self.target != PassTarget::Main {
@@ -3010,3 +3065,5 @@ mod world3d_tests;
 
 #[cfg(test)]
 mod frame_gen_tests;
+#[cfg(test)]
+mod world_scale_tests;

@@ -173,6 +173,9 @@ fn fs_fog(in: VsOut) -> @location(0) vec4<f32> {
     var frag = in.pos.xy;
     if (g.extra > 0.0) {
         frag.y = g.extra - frag.y;
+    } else {
+        // A texture target, with -extra pixels for each one of the screen.
+        frag = frag / -g.extra;
     }
     let si = screen_info();
     let ci = camera_info();

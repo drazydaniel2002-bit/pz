@@ -24,7 +24,8 @@ struct Globals {
     screen2: vec4<f32>,
     // Light, LightIntensity (the live shader reads neither).
     light: vec4<f32>,
-    // Exterior (not read).
+    // Exterior (not read), whether the buffer has fewer pixels than the
+    // screen it fills (`Gpu::set_world_scale`).
     screen3: vec4<f32>,
 };
 
@@ -136,7 +137,53 @@ fn cubic(v: f32) -> vec4<f32> {
     return vec4<f32>(x, y, z, w) * (1.0 / 6.0);
 }
 
+// The world drawn small and enlarged. The original's filter below softens
+// even at one pixel for each one of the screen, and over fewer pixels it
+// would smear. This cubic one (B = 0.2, C = 0.4) comes closest to the image
+// the original's gives of the world drawn whole. It is held within the four
+// pixels around the point, so that edges get no halo.
+fn enlarge_near(t: vec2<f32>) -> vec2<f32> {
+    return t * t * (1.3 * t - 2.2) + 14.0 / 15.0;
+}
+
+fn enlarge_far(t: vec2<f32>) -> vec2<f32> {
+    return ((2.2 - 13.0 / 30.0 * t) * t - 3.6) * t + 28.0 / 15.0;
+}
+
+fn texture_enlarged(tc: vec2<f32>) -> vec4<f32> {
+    let size = g.screen1.xy;
+    let p = tc * size - 0.5;
+    let base = floor(p);
+    let f = p - base;
+    let w0 = enlarge_far(1.0 + f);
+    let w1 = enlarge_near(f);
+    let w2 = enlarge_near(1.0 - f);
+    let w3 = enlarge_far(2.0 - f);
+    // The middle two weights as one filtered sample.
+    let w12 = w1 + w2;
+    let at0 = (base - 0.5) / size;
+    let at12 = (base + 0.5 + w2 / w12) / size;
+    let at3 = (base + 2.5) / size;
+    // The corners weigh almost nothing and are left out.
+    var c = sample(at12) * (w12.x * w12.y);
+    c += sample(vec2<f32>(at0.x, at12.y)) * (w0.x * w12.y);
+    c += sample(vec2<f32>(at3.x, at12.y)) * (w3.x * w12.y);
+    c += sample(vec2<f32>(at12.x, at0.y)) * (w12.x * w0.y);
+    c += sample(vec2<f32>(at12.x, at3.y)) * (w12.x * w3.y);
+    c /= w12.x * w12.y + (w0.x + w3.x) * w12.y + w12.x * (w0.y + w3.y);
+    let corner = (base + 0.5) / size;
+    let step = 1.0 / size;
+    let a = sample(corner);
+    let b = sample(corner + vec2<f32>(step.x, 0.0));
+    let d = sample(corner + vec2<f32>(0.0, step.y));
+    let e = sample(corner + step);
+    return clamp(c, min(min(a, b), min(d, e)), max(max(a, b), max(d, e)));
+}
+
 fn texture_bicubic(tc_in: vec2<f32>) -> vec4<f32> {
+    if g.screen3.y > 0.0 {
+        return texture_enlarged(tc_in);
+    }
     let tex_size = g.screen1.xy;
     let inv = 1.0 / tex_size;
     var tc = tc_in * tex_size - 0.5;

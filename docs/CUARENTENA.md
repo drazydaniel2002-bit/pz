@@ -48,13 +48,31 @@ Comparada con las imágenes intermedias de verdad de una escena de prueba: 29,5 
 Enseña la imagen un fotograma más tarde. Con menos de 30 dibujados por segundo, ese retraso se nota: mejor bajar
 gráficos que subir el multiplicador.
 
+## Resolución del mundo
+
+`--world-scale N` (50 a 100) dibuja el mundo con el N % de los píxeles de cada lado y lo amplía; al 67 % son menos de la
+mitad de los píxeles. La interfaz se dibuja encima, a la resolución de la pantalla. Va en cualquier tarjeta
+(`Gpu::set_world_scale`, filtro en `pz-gpu/src/screen.wgsl`).
+
+Solo ayuda si el límite es la tarjeta gráfica. Un fotograma de prueba de 1920×1080, con Vulkan
+por software: 52 ms completo, 45 ms al 83 %, 39 ms al 67 % y 32 ms al 50 %. En una tarjeta de verdad las cifras serán
+otras: hay que medirlo.
+
+Lo mismo en tu tarjeta:
+
+```bash
+cargo run --release -p pz-gpu --example world_scale -- 2560 1440
+```
+
 ## DLSS
 
 **No está hecho.** Lo que falta, por orden:
 
-1. Reescalado (DLSS Super Resolution). `pz-gpu` usa wgpu 30; hace falta acceso a Vulkan nativo desde wgpu, el SDK de
-   NVIDIA (con su propia licencia, que no permite subirlo suelto al repositorio) y darle profundidad y vectores de
-   movimiento.
+1. Reescalado (DLSS Super Resolution). El mundo ya se dibuja pequeño aparte de la interfaz («Resolución del mundo»), que
+   es la mitad del camino. Falta ampliar con DLSS en vez de con nuestro filtro: la biblioteca `dlss_wgpu` 6 va con
+   nuestro wgpu 30 (solo en Vulkan). Pide el SDK de NVIDIA, con su propia licencia: la tiene que aceptar el dueño del
+   proyecto, y no permite subirlo suelto al repositorio. Y hay que darle profundidad, vectores de movimiento y mover la
+   cámara menos de un píxel en cada fotograma.
 2. Generación de fotogramas de NVIDIA (DLSS-G). Pide Streamline y una RTX 40 o posterior.
 
 Para saber si compensa hay que medir primero en un PC. Este juego es casi todo 2D y suele ir limitado por el procesador:

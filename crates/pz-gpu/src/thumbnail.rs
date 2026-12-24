@@ -36,7 +36,7 @@ impl Gpu {
         if let Some(e @ GpuError::DeviceLost(_)) = self.faults.get() {
             return Err(e);
         }
-        let Some((ow, oh)) = self.offscreen.as_ref().map(|o| (o.width, o.height)) else {
+        let Some((ow, oh, (texture_size, enlarged))) = self.offscreen.as_ref().map(|o| (o.width, o.height, o.sampling())) else {
             return Ok(None);
         };
         let size = THUMBNAIL_SIZE;
@@ -107,7 +107,7 @@ impl Gpu {
         }
         let u = p
             .thumbnail(size as i32, size as i32, 1.0)
-            .uniforms([tw, th]);
+            .uniforms(texture_size);
         g.screen = [
             [
                 u.desaturation_val,
@@ -136,7 +136,7 @@ impl Gpu {
         ];
         g.screen_ext = [
             [u.light[0], u.light[1], u.light[2], u.light_intensity],
-            [u.exterior, 0.0, 0.0, 0.0],
+            [u.exterior, enlarged, 0.0, 0.0],
         ];
         let corner = |x: f32, y: f32, u: f32, v: f32| Vertex {
             pos: [x, y],

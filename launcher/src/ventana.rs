@@ -1,5 +1,5 @@
 //! La ventana: jugar, partidas, gráficos y consola.
-use crate::ajustes::{mapas, Ajustes, Inicio, IMAGENES_MAX, LIMITES, TAMANOS};
+use crate::ajustes::{mapas, Ajustes, Inicio, IMAGENES_MAX, LIMITES, RESOLUCIONES, TAMANOS};
 use crate::estilo::*;
 use crate::motor::{self, Aviso};
 use crate::novedades::{self, Novedad};
@@ -763,6 +763,14 @@ impl Launcher {
             opcion(("generacion", n as usize), nombre, a.imagenes == n)
                 .on_click(cx.listener(move |yo, _, _, cx| yo.cambiar(cx, |a| a.imagenes = n)))
         }));
+        let resolucion = opciones().children(RESOLUCIONES.iter().map(|&(n, nombre)| {
+            opcion(("resolucion", n as usize), nombre, a.resolucion == n)
+                .on_click(cx.listener(move |yo, _, _, cx| yo.cambiar(cx, |a| a.resolucion = n)))
+        }));
+        let nitidez = match a.resolucion {
+            100 => "El mundo se dibuja con todos los píxeles de la pantalla. Si tu tarjeta gráfica no llega, baja un punto.".to_string(),
+            n => format!("El mundo se dibuja con el {} % de los píxeles y se amplía: menos trabajo para la gráfica, algo menos nítido. Los menús y el texto no cambian.", n * n / 100),
+        };
         let limite = opciones().children(LIMITES.iter().map(|&n| {
             let nombre = if n == 0 { "Sin límite".to_string() } else { n.to_string() };
             opcion(("limite", n as usize), nombre, a.limite == n)
@@ -787,6 +795,7 @@ impl Launcher {
             .flex()
             .flex_col()
             .child(fila("Generación de fotogramas", explica, generacion))
+            .child(fila("Resolución del mundo", nitidez, resolucion))
             .child(fila(
                 "Fotogramas dibujados por segundo",
                 "El máximo que dibuja el motor. Si tu equipo no llega, bájalo: un ritmo parejo se ve mejor que uno alto con tirones.",

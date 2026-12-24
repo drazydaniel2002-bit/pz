@@ -307,10 +307,10 @@ fn the_ui_stays_out_of_the_generated_world() {
     // two around it, moved half-way, and the one in the middle.
     let world = |img: &[u8], x: u32, y: u32, c: usize| img[((y * W + x) * 4) as usize + c];
     let ui = |x: u32, y: u32| (196..324).contains(&x) && (96..184).contains(&y);
-    let mut differ = 0;
-    for (x, y) in (4..H - 4).flat_map(|y| (8..W - 8).map(move |x| (x, y))) {
-        let wrong = (0..3).any(|c| {
-            let (got, middle) = (world(&made, x, y, c), world(&half, x, y, c));
+    let places = || (4..H - 4).flat_map(|y| (8..W - 8).map(move |x| (x, y)));
+    let wrong = |image: &[u8]| {
+        places().filter(|&(x, y)| (0..3).any(|c| {
+            let (got, middle) = (world(image, x, y, c), world(&half, x, y, c));
             if (200..320).contains(&x) && (100..180).contains(&y) {
                 return got != middle;
             }
@@ -323,10 +323,15 @@ fn the_ui_stays_out_of_the_generated_world() {
             }
             let (low, high) = (*seen.iter().min().unwrap(), *seen.iter().max().unwrap());
             got.saturating_add(8) < low || got > high.saturating_add(8)
-        });
-        differ += wrong as u32;
-    }
-    assert_eq!(differ, 0, "pixels that no drawn frame shows");
+        })).count()
+    };
+    // Two motions that explain a pixel equally well are told apart by the
+    // last bit, which each driver rounds its own way: now and then one takes
+    // the other. Mixing the two frames gets a good part of the image wrong.
+    let (all, off, mixed) = (places().count(), wrong(&made), wrong(&mix_images(&first, &second)));
+    println!("of {all} pixels, {off} that no drawn frame shows; {mixed} when mixed");
+    assert!(off * 10_000 <= all, "{off} pixels of {all} that no drawn frame shows");
+    assert!(mixed * 20 > all, "only {mixed} pixels of {all} are wrong in a plain mix");
     // A menu has no world: nothing to generate, and nothing to follow.
     let mut menu = DrawList::default();
     menu.render_rect(10, 10, 50, 50, red);

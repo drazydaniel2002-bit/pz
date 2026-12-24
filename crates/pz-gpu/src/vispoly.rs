@@ -294,6 +294,7 @@ pub fn blur_uniforms(
     d: &pz_render::VisibilityPolygonDraw,
     hw: [u32; 2],
     main_height: Option<u32>,
+    pixel_scale: f32,
 ) -> Uniforms {
     let [left, top, w, h] = d.screen;
     Uniforms {
@@ -306,6 +307,6 @@ pub fn blur_uniforms(
             d.blur_size[1] as f32,
         ],
         c: [hw[0] as f32, hw[1] as f32, d.zoom, d.opacity_scale as f32],
-        d: [main_height.map_or(0.0, |h| h as f32), 0.0, 0.0, 0.0],
+        d: [main_height.map_or(0.0, |h| h as f32), pixel_scale, 0.0, 0.0],
     }
 }
