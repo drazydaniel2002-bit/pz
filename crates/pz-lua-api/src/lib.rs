@@ -112,6 +112,7 @@ pub mod bind_tile_depth_assign;
 pub mod bind_tile_overlays;
 pub mod bind_tile_depth;
 pub mod bind_broken_fences;
+pub mod bind_building_rooms_editor;
 pub mod bind_item_picker;
 pub mod bind_key_namer;
 pub mod bind_world_gen_utils;
@@ -304,6 +305,7 @@ pub fn register_all(mgr: &mut LuaManager) {
     bind_seating::register(&mut mgr.thread, Some(&mgr.fs));
     bind_world::lua_world::register(&mut mgr.thread, mgr.fs.clone());
     bind_basements::register(&mut mgr.thread);
+    bind_building_rooms_editor::register(&mut mgr.thread);
     bind_bent_fences::register(&mut mgr.thread);
     bind_map_objects::register(&mut mgr.thread);
     bind_tile_overlays::register(&mut mgr.thread);
