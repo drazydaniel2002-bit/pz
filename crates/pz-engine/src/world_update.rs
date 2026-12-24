@@ -3795,11 +3795,11 @@ impl pz_pathfind::square_bits::SquareBitsHooks for EngineBitsHooks<'_> {
         };
         pz_lua_api::bind_bent_fences::shared_bent_fences()
             .try_borrow()
-            .is_ok_and(|bf| bf.is_unbent_sprite(name))
+            .is_ok_and(|bf| bf.is_unbent_tile(name))
     }
 
     fn in_safehouse(&self, sq: &pz_world::IsoGridSquare) -> bool {
-        pz_lua_api::bind_safehouse::contains_square(sq.x, sq.y)
+        pz_lua_api::bind_safehouse::is_in_safehouse(sq.x, sq.y)
     }
 }
 
