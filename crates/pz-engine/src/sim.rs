@@ -170,17 +170,20 @@ impl SimContext for PlayerSim<'_> {
     fn num_players(&self) -> i32 {
         pz_lua_api::bind_players::num_players()
     }
+    fn all_players_asleep(&self) -> bool {
+        pz_lua_api::bind_players::all_players_asleep()
+    }
     fn climate(&self) -> Option<Ref<'_, ClimateManager>> {
         self.0.climate()
     }
     fn wet_ground_final_value(&self) -> f32 {
         self.0.wet_ground_final_value()
     }
-    fn lock_fps(&self) -> i32 {
-        self.0.lock_fps()
+    fn clothing_degradation(&self) -> i32 {
+        self.0.clothing_degradation()
     }
-    fn wind_intensity(&self) -> f32 {
-        self.0.wind_intensity()
+    fn blood_level(&self) -> i32 {
+        self.0.blood_level()
     }
     fn firearm_use_damage_chance(&self) -> i32 {
         self.0.firearm_use_damage_chance()
@@ -197,11 +200,23 @@ impl SimContext for PlayerSim<'_> {
     fn firearm_jam_multiplier(&self) -> f64 {
         self.0.firearm_jam_multiplier()
     }
-    fn active_ragdoll_simulations(&self) -> i32 {
-        self.0.active_ragdoll_simulations()
-    }
     fn max_active_ragdolls(&self) -> i32 {
         self.0.max_active_ragdolls()
+    }
+    fn debug_disable_ragdolls(&self) -> bool {
+        self.0.debug_disable_ragdolls()
+    }
+    fn debug_always_hit_target(&self) -> bool {
+        self.0.debug_always_hit_target()
+    }
+    fn lock_fps(&self) -> i32 {
+        self.0.lock_fps()
+    }
+    fn wind_intensity(&self) -> f32 {
+        self.0.wind_intensity()
+    }
+    fn active_ragdoll_simulations(&self) -> i32 {
+        self.0.active_ragdoll_simulations()
     }
     fn event(&self, event: SimEvent) {
         self.0.event(event);
@@ -322,6 +337,44 @@ impl SimContext for FrameSim {
             .wet_ground
             .get()
     }
+    fn clothing_degradation(&self) -> i32 {
+        pz_lua_api::bind_sandbox::current_int("ClothingDegradation").unwrap_or(3)
+    }
+    fn blood_level(&self) -> i32 {
+        pz_lua_api::bind_sandbox::current_int("BloodLevel").unwrap_or(3)
+    }
+    fn firearm_use_damage_chance(&self) -> i32 {
+        pz_lua_api::bind_sandbox::current_int("FirearmUseDamageChance").unwrap_or(2)
+    }
+    fn firearm_moodle_multiplier(&self) -> f64 {
+        pz_lua_api::bind_sandbox::current_double("FirearmMoodleMultiplier").unwrap_or(1.0)
+    }
+    fn firearm_weather_multiplier(&self) -> f64 {
+        pz_lua_api::bind_sandbox::current_double("FirearmWeatherMultiplier").unwrap_or(1.0)
+    }
+    fn firearm_head_gear_effect(&self) -> bool {
+        pz_lua_api::bind_sandbox::current_bool("FirearmHeadGearEffect").unwrap_or(true)
+    }
+    fn firearm_jam_multiplier(&self) -> f64 {
+        pz_lua_api::bind_sandbox::current_double("FirearmJamMultiplier").unwrap_or(0.0)
+    }
+    fn max_active_ragdolls(&self) -> i32 {
+        pz_lua_api::bind_core::shared_core()
+            .try_borrow()
+            .map_or(20, |c| c.get_max_active_ragdolls())
+    }
+    fn debug_disable_ragdolls(&self) -> bool {
+        self.debug
+            && pz_core::debug::debug_options()
+                .try_borrow()
+                .is_ok_and(|o| o.get_boolean("Animation.DisableRagdolls"))
+    }
+    fn debug_always_hit_target(&self) -> bool {
+        self.debug
+            && pz_core::debug::debug_options()
+                .try_borrow()
+                .is_ok_and(|o| o.get_boolean("Character.Debug.AlwaysHitTarget"))
+    }
     fn lock_fps(&self) -> i32 {
         self.lock_fps
     }
@@ -340,30 +393,11 @@ impl SimContext for FrameSim {
             .map(|g| g.climate.get_wind_intensity())
             .unwrap_or(0.0)
     }
-    fn firearm_use_damage_chance(&self) -> i32 {
-        pz_lua_api::bind_sandbox::current_double("FirearmUseDamageChance")
-            .map(|v| v as i32)
-            .unwrap_or(2)
-    }
-    fn firearm_moodle_multiplier(&self) -> f64 {
-        pz_lua_api::bind_sandbox::current_double("FirearmMoodleMultiplier").unwrap_or(1.0)
-    }
-    fn firearm_weather_multiplier(&self) -> f64 {
-        pz_lua_api::bind_sandbox::current_double("FirearmWeatherMultiplier").unwrap_or(1.0)
-    }
-    fn firearm_head_gear_effect(&self) -> bool {
-        pz_lua_api::bind_sandbox::current_bool("FirearmHeadGearEffect").unwrap_or(true)
-    }
-    fn firearm_jam_multiplier(&self) -> f64 {
-        pz_lua_api::bind_sandbox::current_double("FirearmJamMultiplier").unwrap_or(0.0)
-    }
     fn active_ragdoll_simulations(&self) -> i32 {
         crate::world_ragdolls::active_ragdoll_simulations()
     }
-    fn max_active_ragdolls(&self) -> i32 {
-        pz_lua_api::bind_core::shared_core()
-            .borrow()
-            .get_max_active_ragdolls()
+    fn all_players_asleep(&self) -> bool {
+        pz_lua_api::bind_players::all_players_asleep()
     }
     fn event(&self, e: SimEvent) {
         self.events.borrow_mut().push(e);
@@ -571,5 +605,22 @@ mod tests {
         assert!(sandbox.animal_mating_season);
 
         pz_lua_api::bind_climate::install_game_time(prev_time);
+    }
+
+    #[test]
+    fn frame_sim_reads_live_climate_wind_and_core_ragdoll_limit() {
+        let frame = FrameSim::capture();
+        let player = frame.player_context();
+        let expected_wind = pz_lua_api::bind_climate::shared_game_time()
+            .borrow()
+            .climate
+            .get_wind_intensity();
+        assert_eq!(frame.wind_intensity(), expected_wind);
+        assert_eq!(player.wind_intensity(), expected_wind);
+        let expected_max = pz_lua_api::bind_core::shared_core()
+            .borrow()
+            .get_max_active_ragdolls();
+        assert_eq!(frame.max_active_ragdolls(), expected_max);
+        assert_eq!(player.max_active_ragdolls(), expected_max);
     }
 }

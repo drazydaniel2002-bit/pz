@@ -2,8 +2,8 @@
 
 Partimos de `main` de [H4ZM47/pz-rs](https://github.com/H4ZM47/pz-rs) en `1049195d`. Aquí está lo hecho encima, lo que
 es aproximado y lo que falta. El estado de cada parte del motor original sigue en [STATUS.md](STATUS.md) y
-[ENGINE-WIRING.md](ENGINE-WIRING.md) (en inglés, del autor); esos dos **no** cuentan todavía lo que se fusionó después
-de `1049195d`.
+[ENGINE-WIRING.md](ENGINE-WIRING.md) (en inglés, del autor); esos dos solo
+cuentan una parte de lo que se fusionó después de `1049195d`.
 
 ## Rendimiento
 

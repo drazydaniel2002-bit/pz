@@ -168,6 +168,26 @@ impl ClassBuilder {
         });
         self
     }
+    /// [`Self::method`] for a class with two kinds of object: receivers of
+    /// type `T` keep the method that was registered before.
+    pub fn method_unless<T: 'static>(
+        &self,
+        name: &str,
+        f: impl Fn(&mut NativeCall<'_>) -> LuaResult<usize> + 'static,
+    ) -> &Self {
+        let before = self.methods.get_own(&Value::str(name));
+        if before.is_nil() {
+            return self.method(name, f);
+        }
+        self.method(name, move |c| {
+            if !matches!(c.arg(0), Value::Object(o) if o.as_any().is::<T>()) {
+                return f(c);
+            }
+            let args: Vec<Value> = (0..c.nargs()).map(|i| c.arg(i)).collect();
+            let results = c.thread.call(&before, &args)?;
+            Ok(results.into_iter().map(|v| c.push(v)).sum())
+        })
+    }
     /// Static method, called as `Class.name(...)`.
     pub fn static_fn(
         &self,

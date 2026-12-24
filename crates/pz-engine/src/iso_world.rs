@@ -212,6 +212,8 @@ pub struct IsoWorld {
     pub object_ids: pz_world::ObjectIDManager,
     /// `ImportantAreaManager.getInstance()` (`important_area_data.bin`).
     pub important_areas: pz_world::ImportantAreaManager,
+    /// World age in minutes when the corpses were last updated.
+    pub(crate) corpses_updated_at: f64,
     /// The sandbox preset `map_sand.bin` named.
     pub preset: String,
     /// `IsoCell.getZombieList()`: the real zombies.
@@ -240,6 +242,14 @@ pub struct IsoWorld {
     pub fire_flags: Option<pz_world::fire::manager::FireFlags>,
     /// Per-world `IsoFireplace` and `IsoBarbecue` visual, light, heat, and sound state.
     pub hearths: crate::world_hearths::WorldHearths,
+    /// `FliesSound.instance`: corpse-flies emitters and per-player chunk refs.
+    pub flies_sound: pz_world::dead_body::flies_sound::FliesSound,
+    /// Live `BaseSoundEmitter`s owned by [`Self::flies_sound`].
+    pub(crate) flies_emitters: std::collections::HashMap<
+        pz_world::dead_body::flies_sound::EmitterId,
+        pz_sound::world_emitters::EmitterRef,
+    >,
+    pub(crate) next_flies_emitter: pz_world::dead_body::flies_sound::EmitterId,
     /// Each local player's `IsoPlayer.sqlId` (its `localPlayers` row; -1
     /// before its first save).
     pub player_sql_ids: [i32; 4],
@@ -375,6 +385,7 @@ impl IsoWorld {
             statistics: Statistics::default(),
             object_ids: pz_world::ObjectIDManager::new(),
             important_areas: pz_world::ImportantAreaManager::new(),
+            corpses_updated_at: f64::NEG_INFINITY,
             preset: String::new(),
             zombies: Vec::new(),
             reanimated_players: Vec::new(),
@@ -396,6 +407,9 @@ impl IsoWorld {
             heat_sources: crate::world_fire::HeatSourceRegistry::new(),
             fire_flags: None,
             hearths: crate::world_hearths::WorldHearths::new(),
+            flies_sound: pz_world::dead_body::flies_sound::FliesSound::new(),
+            flies_emitters: std::collections::HashMap::new(),
+            next_flies_emitter: 0,
             door_tables: None,
             animal_defs: None,
             player_sql_ids: [-1; 4],
@@ -880,8 +894,8 @@ impl IsoWorld {
             bf.thumpers_required = opt_int(&s, "ZombieLore.FenceThumpersRequired");
             bf.damage_multiplier = multiplier;
         }
-        // TODO(port): `ObjectRenderEffects.init`,
-        // `WorldConverter.instance.convert` (and its `worldVersionError`).
+        pz_lua_api::bind_object_render_effects::init();
+        // TODO(port): `WorldConverter.instance.convert` (and its `worldVersionError`).
         // `SandboxOptions.handleOldZombiesFile2()`.
         self.handle_old_zombies_file2(&sb);
         // `GameTime.init()` then `GameTime.load()`.
@@ -953,14 +967,23 @@ impl IsoWorld {
             }
             _ => None,
         };
-        // TODO(port): `FishSchoolManager.init`; `WorldMarkers.instance.init`;
+        pz_lua_api::hud::world_markers::with_markers(|m| m.init());
+        // TODO(port): `FishSchoolManager.init`;
         // `GameEntityManager.Init`.
+        let fish_seed = self.rand.next(i32::MAX);
+        let fish_age = pz_lua_api::bind_climate::shared_game_time()
+            .borrow()
+            .world_age_hours();
+        pz_lua_api::bind_fish_school::init(fish_seed, fish_age);
+        // TODO(port): `WorldMarkers.instance.init`; `GameEntityManager.Init`.
         // `PersistentOutfits.instance.init()`.
         self.outfit_names = pz_lua_api::bind_zombie_outfits::init_persistent_outfits(
             &lua.thread,
             Some((&self.file_in_save("z_outfits.bin"), no_save)),
         );
-        // TODO(port): `VehicleIDMap.Reset`, `new VehicleManager()`.
+        // `VehicleIDMap.Reset`, `new VehicleManager()`.
+        pz_lua_api::bind_vehicle_manager::reset_vehicle_id_map();
+        pz_lua_api::bind_vehicle_manager::init_vehicle_manager();
         // `metaGrid.CreateStep2()`: the building alarms (the adjacent-cell
         // rooms ran in `IsoMetaGrid::create`).
         {
@@ -983,13 +1006,13 @@ impl IsoWorld {
                 .map(|g| (g.min_x, g.min_y, g.max_x, g.max_y))
         });
         pz_lua_api::bind_climate::init_climate_manager(&mut lua.thread, bounds);
-        // TODO(port): `SafeHouse.init`, `VirtualZombieManager.instance.init`,
-        // `StashSystem.init`.
+        pz_lua_api::bind_stash::init(&mut lua.thread);
+        // TODO(port): `SafeHouse.init`, `VirtualZombieManager.instance.init`.
         self.init_designation_registry()?;
         pz_lua_api::bind_basements::before_on_load_map_zones();
         lua.trigger_event("OnLoadMapZones", &[]);
         self.before_load_meta_grid();
-        // TODO(port): `BuildingRoomsEditor.load`.
+        pz_lua_api::bind_building_rooms_editor::load();
         self.load_meta_grid_files()?;
         // `Basements.afterLoadMetaGrid()` releases the spawn locations and
         // headers; the port keeps the headers for `onNewChunkLoaded`.
@@ -1477,8 +1500,10 @@ end
             rain: c.rain,
         };
         pz_lua_api::bind_climate::start_erosion_season(&mut lua.thread, &cfg, temperature);
-        // `ErosionMain.instance`; `mainTimer` reads the `GameTime` date.
-        // TODO(port): the erosion tick and the square / chunk load hooks.
+        // `ErosionMain.instance`: `mainTimer` runs via `EveryTenMinutes`
+        // (`bind_erosion::every_ten_minutes`) and chunk load/unload hooks run
+        // in `IsoWorld::chunk_added` / `chunk_removed`.
+        // TODO(port): per-square `load_grid_square` sprite mutation pass.
         let main = Rc::new(RefCell::new(main));
         let hooks = pz_lua_api::bind_erosion::ErosionLuaHooks {
             game_date: Some(Box::new(|| {
@@ -1532,6 +1557,9 @@ end
                 pz_lua_api::bind_randomized_world::install_unique_rds_spawned(
                     &self.meta_world.unique_rds_spawned,
                 );
+                if let Some(stash) = self.meta_world.stash.clone() {
+                    pz_lua_api::bind_stash::install_state(stash);
+                }
                 match result {
                     Ok(())=>{},
                     Err(DesignationIoError::Io(error))=>self.errors.push(format!("IsoMetaGrid.load: {error}")),
@@ -1927,8 +1955,8 @@ end
             chr.borrow_mut().id = self.next_object_id;
         }
         pz_lua_api::bind_players::set_player(0, Some(chr.clone()));
-        pz_lua_api::bind_players::set_player_instance(Some(chr));
-        // TODO(port): `IsoCamera.setCameraCharacter(player)`.
+        pz_lua_api::bind_players::set_player_instance(Some(chr.clone()));
+        pz_lua_api::bind_players::set_camera_character(Some(chr));
     }
 
     /// The new-game branch of `IsoWorld.init`: the spawn square (a free
@@ -1941,17 +1969,12 @@ end
         sm: &pz_scripts::ScriptManager,
     ) -> Result<(), String> {
         let (xa, ya, za) = self.world_xa;
+        let sprites = self.sprites.clone();
         let sq = with_world(|w| {
-            w.cell
-                .as_ref()
-                .and_then(|c| c.get_grid_square(xa, ya, za))
-                .map(|s| {
-                    let s = s.borrow();
-                    (s.x, s.y, s.z)
-                })
+            let cell = w.cell.as_ref()?;
+            let sp = sprites.as_ref().map(|s| s.borrow());
+            find_free_spawn_square(cell, w.meta_grid.as_ref(), sp.as_deref(), xa, ya, za)
         });
-        // TODO(port): `sq.isFree(false) && sq.getRoom() != null` →
-        // `sq.getRoom().getFreeTile()` (IsoRoom is not ported).
         let mut player = None;
         if let Some(desc) = self.lua_player_desc.clone() {
             let Some((x, y, z)) = sq else {
@@ -2043,6 +2066,51 @@ end
     }
 }
 
+/// `IsoWorld.init` spawn-square selection: when `(xa, ya, za)` is occupied
+/// (`!sq.isFree(false)`) and belongs to a room, pick a loaded free tile from
+/// that room (`sq.getRoom().getFreeTile()`). Falls back to `(xa, ya, za)`.
+fn find_free_spawn_square(
+    cell: &IsoCell,
+    meta: Option<&IsoMetaGrid>,
+    sprites: Option<&IsoSpriteManager>,
+    xa: i32,
+    ya: i32,
+    za: i32,
+) -> Option<(i32, i32, i32)> {
+    let sq = cell.get_grid_square(xa, ya, za)?;
+    let sq = sq.borrow();
+    let (Some(meta), Some(sprites)) = (meta, sprites) else {
+        return Some((sq.x, sq.y, sq.z));
+    };
+    if pz_world_popman::is_free_ignoring_movers(&sq, sprites) {
+        return Some((sq.x, sq.y, sq.z));
+    }
+    let Some(room) = sq.room_def(meta) else {
+        return Some((sq.x, sq.y, sq.z));
+    };
+    let mut candidates = Vec::new();
+    for rect in &room.rects {
+        for y in rect.y..rect.y + rect.h {
+            for x in rect.x..rect.x + rect.w {
+                if let Some(other) = cell.get_grid_square(x, y, za) {
+                    if let Ok(other) = other.try_borrow() {
+                        if pz_world_popman::is_free_ignoring_movers(&other, sprites) {
+                            candidates.push((other.x, other.y, other.z));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if candidates.is_empty() {
+        Some((sq.x, sq.y, sq.z))
+    } else {
+        let pick = pz_core::random::with_standard(|r| r.next(candidates.len() as i32))
+            .rem_euclid(candidates.len() as i32) as usize;
+        Some(candidates[pick])
+    }
+}
+
 #[cfg(test)]
 mod world_gen_params_tests {
     use super::*;
@@ -2112,6 +2180,48 @@ mod world_gen_params_tests {
             "new world reset the static parameters"
         );
         std::fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[test]
+    fn find_free_spawn_square_relocates_from_blocked_tile_inside_room() {
+        let sprites = IsoSpriteManager::new(pz_world::sprite::test_tables());
+        let solid = sprites.tables.flag.solid;
+        let solidfloor = sprites.tables.flag.solidfloor;
+        let mut cell = IsoCell::default();
+        let mut chunk = pz_world::IsoChunk::new(0, 0);
+        let mut blocked = pz_world::IsoGridSquare::new(2, 2, 0);
+        blocked.room_id = 42;
+        blocked.properties.set_flag(solidfloor);
+        blocked.properties.set_flag(solid);
+        chunk.set_square(2, 2, 0, Some(blocked.into()));
+        let mut free_sq = pz_world::IsoGridSquare::new(3, 2, 0);
+        free_sq.room_id = 42;
+        free_sq.properties.set_flag(solidfloor);
+        chunk.set_square(3, 2, 0, Some(free_sq.into()));
+        cell.chunks.insert((0, 0), chunk);
+
+        let mut meta = IsoMetaGrid::blank(0, 0, 0, 0);
+        meta.create_cell(0, 0);
+        let mut room = pz_world::defs::RoomDef::new(42, "bedroom".into());
+        room.rects.push(pz_world::defs::RoomRect {
+            x: 2,
+            y: 2,
+            w: 2,
+            h: 1,
+        });
+        room.x = 2;
+        room.y = 2;
+        room.x2 = 4;
+        room.y2 = 3;
+        let room_idx = pz_world::defs::RoomIdx(meta.room_defs.len() as u32);
+        meta.room_defs.push(room);
+        meta.get_cell_data_mut(0, 0).unwrap().rooms.insert(42, room_idx);
+        meta.add_room_to_cell(0, 0, room_idx);
+
+        assert_eq!(
+            find_free_spawn_square(&cell, Some(&meta), Some(&sprites), 2, 2, 0),
+            Some((3, 2, 0))
+        );
     }
 }
 

@@ -38,6 +38,10 @@ pub struct IngameState {
     screen_timer: ScreenTimer,
     /// `IsoCamera.cameras` as the HUD reads them.
     cameras: SharedCameraFrame,
+    /// `PlayerCamera.rightClickX/Y`: per-player aiming / right-click pan.
+    right_click_pan: [(f32, f32); MAX_PLAYERS],
+    /// When each pan last moved: it eases by time, not by frames drawn.
+    pan_updated_at: [Option<std::time::Instant>; MAX_PLAYERS],
 }
 
 /// `SoundManager.instance.setMusicState(name)`.
@@ -155,6 +159,49 @@ pub(crate) fn rebuild_main_menu_with(
 }
 
 impl IngameState {
+    /// `PlayerCamera.update` right-click / aiming look-ahead pan for slot `n`:
+    /// pans toward the mouse cursor when player 0 is aiming (or holding RMB)
+    /// with `panCameraWhileAiming` enabled and eases back to `(0, 0)` otherwise.
+    #[allow(clippy::too_many_arguments)]
+    fn update_right_click_pan(
+        &mut self,
+        n: usize,
+        aiming: bool,
+        pan_while_aiming: bool,
+        width: u32,
+        height: u32,
+        zoom: f32,
+        frames: f32,
+    ) -> (f32, f32) {
+        let (target_x, target_y) = if n == 0 && pan_while_aiming {
+            let (mx, my, rmb) =
+                pz_input::with_input(|i| (i.cursor_x as f32, i.cursor_y as f32, i.buttons_down[1]));
+            if aiming || rmb {
+                let hw = (width as f32 * 0.5).max(1.0);
+                let hh = (height as f32 * 0.5).max(1.0);
+                let dx = ((mx - hw) / hw).clamp(-1.0, 1.0);
+                let dy = ((my - hh) / hh).clamp(-1.0, 1.0);
+                (dx * hw * 0.5 * zoom, dy * hh * 0.5 * zoom)
+            } else {
+                (0.0, 0.0)
+            }
+        } else {
+            (0.0, 0.0)
+        };
+        let (cur_x, cur_y) = &mut self.right_click_pan[n];
+        // 15% of the way every sixtieth of a second, whatever the frame rate.
+        let alpha = 1.0 - 0.85f32.powf(frames.clamp(0.0, 60.0));
+        *cur_x += (target_x - *cur_x) * alpha;
+        *cur_y += (target_y - *cur_y) * alpha;
+        if cur_x.abs() < 0.05 && target_x == 0.0 {
+            *cur_x = 0.0;
+        }
+        if cur_y.abs() < 0.05 && target_y == 0.0 {
+            *cur_y = 0.0;
+        }
+        (*cur_x, *cur_y)
+    }
+
     /// `UpdateStuff()`.
     fn update_stuff(&mut self, cx: &mut StateCx<'_>) {
         let gt = pz_lua_api::bind_climate::shared_game_time();
@@ -169,32 +216,36 @@ impl IngameState {
             g.last_time_of_day = g.time_of_day;
         }
         // `GameTime.getInstance().update(IsoPlayer.allPlayersAsleep() &&
-        // UIManager.getFadeAlpha() == 1)`, then (`IsoWorld.update`'s
-        // "Update Climate" in the original, one step earlier)
-        // `ClimateManager.update`. TODO(port): `allPlayersAsleep` (the
-        // climate settings' `all_players_asleep`).
+        // UIManager.getFadeAlpha() == 1)`, then `ClimateManager.update`.
+        let sleep_ff = pz_lua_api::bind_players::all_players_asleep()
+            && pz_ui::with_ui(|ui| ui.fade_alpha >= 1.0);
+        pz_lua_api::bind_climate::set_all_players_asleep(sleep_ff);
         pz_lua_api::bind_climate::update_game_time(&mut cx.lua.thread);
         let snow = pz_lua_api::bind_climate::take_snow_effects();
         if let Some(w) = &cx.world { w.apply_snow_effects(snow); }
         let sim = FrameSim::capture();
-        let (hearing, fire_spread) = match sandbox(cx.lua) {
-            Some(sb) => {
-                let sb = sb.borrow();
-                (
-                    opt_int(&sb, "ZombieLore.Hearing"),
-                    opt_bool(&sb, "FireSpread"),
-                )
-            }
-            None => (2, true),
-        };
+        let (hearing, fire_spread, decaying_corpse_health_impact, zombie_health_impact) =
+            match sandbox(cx.lua) {
+                Some(sb) => {
+                    let sb = sb.borrow();
+                    (
+                        opt_int(&sb, "ZombieLore.Hearing"),
+                        opt_bool(&sb, "FireSpread"),
+                        opt_int(&sb, "DecayingCorpseHealthImpact"),
+                        opt_bool(&sb, "ZombieHealthImpact"),
+                    )
+                }
+                None => (2, true, 3, false),
+            };
+        let raining = gt.borrow().climate.is_raining();
         let tutorial = pz_lua_api::bind_core::shared_core().borrow().tutorial;
         if !self.paused {
             // TODO(port): `ScriptManager.instance.update()`.
             if let Some(w) = cx.world.as_mut() {
                 w.update_world_sounds(hearing);
-                let raining = pz_lua_api::bind_climate::shared_game_time()
-                    .try_borrow()
-                    .is_ok_and(|g| g.climate.is_raining());
+                // `UpdateStuff` wraps `IsoFireManager.Update` in its own
+                // `catch (Exception)`: an `Err` is logged (`update_fire`
+                // does) and the frame goes on.
                 let _ = w.update_fire(
                     cx.lua,
                     &sim,
@@ -206,6 +257,8 @@ impl IngameState {
                 );
                 w.update_hearths(&sim);
                 // TODO(port): `RainManager.Update`, `Meta.instance.update`,
+                w.update_meta(&sim);
+                // TODO(port): `RainManager.Update`,
                 // `VirtualZombieManager.instance.update`.
                 // `MapCollisionData.updateMain` +
                 // `ZombiePopulationManager.updateMain`, then
@@ -216,11 +269,16 @@ impl IngameState {
                 if w.update_population(&sim).is_ok() {
                     w.update_pathfinding();
                 }
+                w.update_flies_sound(
+                    &sim,
+                    decaying_corpse_health_impact,
+                    zombie_health_impact,
+                );
             }
-            // TODO(port): `LootRespawn.update`, the vehicle sound
-            // `Manager`, `AnimEventEmulator`, `BodyDamageSync`,
-            // `VirtualVehicleManager.update`,
-            // `LoopedRangedWeaponSounds`, `FliesSound`, `CorpseFlies`.
+            pz_lua_api::loot_respawn::update_from_sandbox(&mut cx.lua.thread);
+            // TODO(port): the vehicle sound `Manager`, `AnimEventEmulator`,
+            // `BodyDamageSync`, `VirtualVehicleManager.update`,
+            // `LoopedRangedWeaponSounds`, `CorpseFlies`.
             pz_lua_api::item_sound::update();
             // `WorldMapVisited.update()`: its getInstance NPE (no meta grid)
             // propagates out of the update like the original's.
@@ -310,11 +368,21 @@ impl IngameState {
         let (climate, screen) = self.render_settings(cx.lua, n, screen_rect, layout.screen.1, zoom);
         pz_lua_api::hud::update_progress_bar(n);
         let Some(w) = cx.world.as_mut() else { return };
-        // TODO(port): skip the world while the player is asleep and the
-        // fade is complete (`isAsleep`, `UIManager.getFadeAlpha`).
-        let (x, y, z, dir) = {
+        // Skip the world draw while the player is asleep and fully faded out.
+        let asleep_blackout = p.borrow().is_asleep()
+            && pz_ui::with_ui(|ui| {
+                ui.fade_alpha >= 1.0
+                    || ui
+                        .player_fade_info
+                        .get(n)
+                        .is_some_and(|f| f.fade_alpha >= 1.0)
+            });
+        if asleep_blackout {
+            return;
+        }
+        let (x, y, z, dir, aiming) = {
             let c = p.borrow();
-            (c.vars.x, c.vars.y, c.vars.z, c.vars.dir)
+            (c.vars.x, c.vars.y, c.vars.z, c.vars.dir, c.vars.is_aiming)
         };
         let Some(chunk_map) = w
             .streamer
@@ -327,6 +395,16 @@ impl IngameState {
         else {
             return;
         };
+        let pan_while_aiming = pz_lua_api::bind_core::shared_core()
+            .borrow()
+            .get_option_pan_camera_while_aiming();
+        let (width, height) = (view_w.max(1), view_h.max(1));
+        let now = std::time::Instant::now();
+        let frames = self.pan_updated_at[n]
+            .replace(now)
+            .map_or(1.0, |at| (now - at).as_secs_f32() * 60.0);
+        let (rx, ry) =
+            self.update_right_click_pan(n, aiming, pan_while_aiming, width, height, zoom, frames);
         let mut view = RenderView {
             player: n,
             x,
@@ -334,23 +412,32 @@ impl IngameState {
             z,
             dir,
             chunk_map,
-            width: view_w.max(1),
-            height: view_h.max(1),
+            width,
+            height,
             split_view: layout.player_view(n),
             zoom,
             climate,
             screen,
+            right_click_pan: (rx, ry),
             tick: self.tick_count as i64,
             multiplier: FrameSim::capture().multiplier,
         };
         // `IsoCamera`: the player's camera, for the HUD and the player's
-        // input. TODO(port): `PlayerCamera` (deferred movement, the
-        // right-click pan).
-        let cam =
-            pz_iso_render::Camera::player(x, y, z, view.width as i32, view.height as i32, zoom);
+        // input (with `PlayerCamera`'s aiming / right-click pan offset).
+        let cam = pz_iso_render::Camera::player_with_pan(
+            x,
+            y,
+            z,
+            view.width as i32,
+            view.height as i32,
+            zoom,
+            rx,
+            ry,
+        );
         {
             let mut f = self.cameras.borrow_mut();
             f.cameras[n] = Some(cam);
+            f.offsets[n].right_click = (rx, ry);
             f.player_index = pz_lua_api::bind_players::player_index().max(0) as usize;
             f.frame_player_index = n;
         }
@@ -359,8 +446,8 @@ impl IngameState {
             pz_player_input::CameraInfo {
                 off_x: cam.off_x as f32,
                 off_y: cam.off_y as f32,
-                right_click_x: 0.0,
-                right_click_y: 0.0,
+                right_click_x: rx,
+                right_click_y: ry,
             },
         );
         // TODO(port): `ModelOutlines.startFrameMain`/`endFrameMain`,
@@ -407,7 +494,7 @@ impl IngameState {
         pz_ui::UIManager::render_follow_game_world(&mut cx.lua.thread, n as i32);
         pz_lua_api::hud::render_progress_bar(&mut cx.lua.thread, n);
         pz_lua_api::hud::world_markers::render(&mut cx.lua.thread);
-        // TODO(port): `IsoMarkers.instance.render()`.
+        pz_lua_api::hud::iso_markers::update();
         pz_lua_api::hud::text_draw::render_batch(n as i32);
         if let Some(w) = cx.world.as_ref() {
             w.queue_radio_device_chat(n);
@@ -424,9 +511,36 @@ impl IngameState {
         pz_lua_api::bind_text::draw_text_from_game_world();
         // TODO(port): `SkyBox.draw`.
         pz_ui::UIManager::render(&mut cx.lua.thread);
+        let all_asleep = {
+            let mut any = false;
+            let mut all = true;
+            for n in 0..MAX_PLAYERS {
+                if let Some(p) = player(n) {
+                    any = true;
+                    if !p.borrow().asleep {
+                        all = false;
+                        break;
+                    }
+                }
+            }
+            any && all
+        };
+        if all_asleep {
+            let player_index = pz_lua_api::bind_players::player_index();
+            let time_of_day = pz_lua_api::bind_climate::shared_game_time()
+                .borrow()
+                .time_of_day;
+            cx.lua.trigger_event(
+                "OnSleepingTick",
+                &[
+                    Value::Num(f64::from(player_index)),
+                    Value::Num(f64::from(time_of_day)),
+                ],
+            );
+        }
         // TODO(port): `ZomboidRadio.render`, `drawDebugChunkMap`,
         // `DeadBodyAtlas`/`WorldItemAtlas.renderUI`, the FPS graph,
-        // `OnSleepingTick`, `ActiveMods.renderUI`, `JoypadManager.renderUI`.
+        // `ActiveMods.renderUI`, `JoypadManager.renderUI`.
         // `Core.EndFrameUI`.
         pz_ui::with_ui(|m| m.sprite.lower_into(out));
         pz_ui::with_ui(|m| m.sprite.clear());
@@ -536,6 +650,7 @@ impl GameState for IngameState {
         if let Err(e) = pz_lua_api::hud::world_markers::with_markers(|m| m.reset()) {
             eprintln!("WorldMarkers.reset: {e:?}");
         }
+        pz_lua_api::hud::iso_markers::reset();
         pz_lua_api::bind_search_mode::reset();
         pz_lua_api::bind_global_moddata::reset();
         pz_lua_api::bind_randomized_world::reset_unique_rds_spawned();
@@ -544,14 +659,21 @@ impl GameState for IngameState {
             .borrow_mut()
             .reset();
         pz_lua_api::bind_area_highlights::clear();
+        pz_lua_api::bind_ambient_audio::reset_object_emitters();
         // `ZomboidRadio.getInstance().Reset()` and `IsoWaveSignal.Reset()`.
         if let Some(w) = cx.world.as_mut() {
             w.reset_radio();
             w.reset_render_effects();
         }
+        pz_lua_api::bind_stash::reset();
+        pz_lua_api::loot_respawn::reset();
+        pz_lua_api::bind_halo_text::reset();
+        // `VehicleCache.Reset()`, `VehicleIDMap.instance.Reset()`.
+        pz_lua_api::bind_vehicle_manager::reset_vehicle_cache();
+        pz_lua_api::bind_vehicle_manager::reset_vehicle_id_map();
         // TODO(port): `GameEntityManager.Reset`, `SpriteConfigManager.Reset`,
         // `Fluid`/`Energy`/`CraftRecipeManager`/`ErosionGlobals.Reset`,
-        // `IsoGenerator`, `StashSystem`, `LootRespawn`, `VehicleCache`,
+        // `IsoGenerator`, `StashSystem`, `VehicleCache`,
         // `VehicleIDMap`, `IsoChunk`, `ChunkChecksum`,
         // the atlases and `FBORenderChunkManager.Reset`.
         // `IsoWorld.instance.KillCell()`: the cell and the world's state go.
@@ -617,8 +739,13 @@ impl GameState for IngameState {
 
     fn update(&mut self, cx: &mut StateCx<'_>) -> StateAction {
         self.tick_count += 1;
-        // TODO(port): the first 60 ticks set each player's
-        // `dirtyRecalcGridStackTime = 20`.
+        if self.tick_count <= 60 {
+            for n in 0..MAX_PLAYERS {
+                if let Some(p) = player(n) {
+                    p.borrow_mut().player.dirty_recalc_grid_stack_time = 20.0;
+                }
+            }
+        }
         cx.lua
             .trigger_event("OnTickEvenPaused", &[Value::Num(self.number_ticks as f64)]);
         // TODO(port): `DebugFileWatcher.instance.update()`,
@@ -652,11 +779,22 @@ impl GameState for IngameState {
         let all_dead = pz_lua_api::bind_players::player_instance().is_some()
             && pz_lua_api::bind_players::all_players_dead();
         if all_dead {
-            // TODO(port): `UIManager.getSpeedControls().SetCurrentGameSpeed(1)`,
-            // `IsoCamera.update()`.
+            if let Some(el) = pz_ui::with_ui(|ui| ui.speed_controls.clone()) {
+                if let Some(sc) = el.ext::<pz_lua_api::hud::speed_controls::SpeedControls>() {
+                    if sc.get_current_game_speed() != 1 {
+                        sc.set_current_game_speed(&el, 1);
+                    }
+                }
+            }
+            // TODO(port): `IsoCamera.update()`.
         }
-        // TODO(port): `waitMul` from the speed controls.
-        if !self.paused {
+        let speed_paused = pz_ui::with_ui(|ui| ui.speed_controls.clone())
+            .and_then(|el| {
+                el.ext::<pz_lua_api::hud::speed_controls::SpeedControls>()
+                    .map(|sc| sc.is_paused())
+            })
+            .unwrap_or(false);
+        if !self.paused && !speed_paused {
             if let Some(w) = cx.world.as_mut() {
                 // `chunkMap[n].ProcessChunkPos(player)`
                 // (`IsoWorld.doChunkMapUpdate`).
@@ -674,14 +812,13 @@ impl GameState for IngameState {
                 // `ZomboidRadio.getInstance().update()`.
                 w.update_radio(cx.lua);
             }
-            // TODO(port): `ObjectAmbientEmitters` (threaded),
-            // `GameEntityManager.Update`, `AnimalController.update`.
+            // TODO(port): `GameEntityManager.Update`, `AnimalController.update`.
             self.update_stuff(cx);
             self.on_tick(cx.lua);
-            // TODO(port): `FMODAmbientWalls.update`.
+            pz_lua_api::bind_ambient_audio::update_ambient_walls();
             // `TickMusicDirector`.
             call_global(cx.lua, "SadisticMusicDirectorTick");
-            // TODO(port): `ObjectAmbientEmitters.update`.
+            pz_lua_api::bind_ambient_audio::update_object_emitters();
             self.number_ticks += 1;
             pz_lua_api::bind_misc::set_ingame_tick(self.number_ticks);
         }
@@ -755,7 +892,8 @@ impl GameState for IngameState {
             };
             // `IsoPlayer.setInstance`, `IsoCamera.setCameraCharacter`,
             // `Core.StartFrame(n, clear)`, `IsoCamera.frameState.set(n)`.
-            pz_lua_api::bind_players::set_player_instance(Some(p));
+            pz_lua_api::bind_players::set_player_instance(Some(p.clone()));
+            pz_lua_api::bind_players::set_camera_character(Some(p));
             self.renderframe(cx, n, &layout, out);
             if cx.error.is_some() {
                 return;
@@ -1021,5 +1159,43 @@ mod ui_resets_tests {
 
         pz_lua_api::bind_core::install_core(old_core);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod camera_pan_tests {
+    use super::*;
+
+    #[test]
+    fn aiming_pans_camera_toward_cursor_and_recovers_to_zero() {
+        let mut state = IngameState::default();
+        pz_input::with_input(|i| {
+            i.cursor_x = 1280.0;
+            i.cursor_y = 0.0;
+            i.buttons_down[1] = false;
+        });
+        let (rx, ry) = state.update_right_click_pan(0, true, true, 1280, 720, 1.0, 1.0);
+        assert!(rx > 0.0, "expected positive right-pan, got {rx}");
+        assert!(ry < 0.0, "expected negative up-pan, got {ry}");
+        // Non-aiming with RMB released eases back to (0, 0).
+        for _ in 0..80 {
+            state.update_right_click_pan(0, false, true, 1280, 720, 1.0, 1.0);
+        }
+        assert_eq!(state.right_click_pan[0], (0.0, 0.0));
+    }
+
+    #[test]
+    fn the_pan_moves_as_far_in_a_second_at_any_frame_rate() {
+        let pan = |fps: i32| {
+            let mut state = IngameState::default();
+            state.right_click_pan[0] = (400.0, -200.0);
+            pz_input::with_input(|i| i.buttons_down[1] = false);
+            for _ in 0..fps / 10 {
+                state.update_right_click_pan(0, false, true, 1280, 720, 1.0, 60.0 / fps as f32);
+            }
+            state.right_click_pan[0]
+        };
+        let (slow, fast) = (pan(30), pan(240));
+        assert!((slow.0 - fast.0).abs() < 0.5 && (slow.1 - fast.1).abs() < 0.5, "{slow:?} {fast:?}");
     }
 }

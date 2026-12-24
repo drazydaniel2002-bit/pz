@@ -87,6 +87,8 @@ pub struct RenderView {
     pub climate: ClimateSettings,
     /// The player's `WeatherShader` inputs.
     pub screen: ScreenParams,
+    /// `PlayerCamera.rightClickX/Y`: aiming / right-click look-ahead pan.
+    pub right_click_pan: (f32, f32),
     pub tick: i64,
     pub multiplier: f32,
 }
@@ -129,6 +131,9 @@ pub struct WorldRender {
     mannequin_error: Option<String>,
     /// What the square mutations changed since the last frame.
     pub pending: PendingRender,
+    /// Squares reported `first_seen` by `WorldLighting::frame`, queued for
+    /// `Meta.instance.dealWithSquareSeen` / `Meta.instance.update`.
+    pending_first_seen: Vec<(i32, i32, i32)>,
     /// The characters the last player frame drew (local players by
     /// index, zombies by position in the world's list), for their
     /// `renderlast`.
@@ -174,6 +179,17 @@ pub fn load_tile_packs(fs: &GameFs, tm: &mut TextureManager) {
     }
     let mods = fs.mod_ids().to_vec();
     tm.set_texture_pack_lookup(&mods);
+}
+
+/// Whether anything lying on square `(x, y, z)` can reach the view: its
+/// diamond with a margin of three tiles, for bodies and long items.
+fn square_on_screen(cam: &Camera, v: &RenderView, x: i32, y: i32, z: i32) -> bool {
+    const MARGIN: f32 = (3 * 64 * pz_render::iso::TILE_SCALE) as f32;
+    let (x, y, z) = (x as f32, y as f32, z as f32);
+    let sx = pz_render::iso::x_to_screen(x, y) - cam.off_x as f32;
+    let sy = pz_render::iso::y_to_screen(x, y, z, 0) - cam.off_y as f32;
+    (-MARGIN..v.width as f32 * v.zoom + MARGIN).contains(&sx)
+        && (-MARGIN..v.height as f32 * v.zoom + MARGIN).contains(&sy)
 }
 
 impl WorldRender {
@@ -232,6 +248,7 @@ impl WorldRender {
             corpse_error: None,
             mannequin_error: None,
             pending: PendingRender::new(),
+            pending_first_seen: Vec::new(),
             drawn_players: [false; MAX_PLAYERS],
             drawn_zombies: Vec::new(),
             extras: crate::world_extras::WorldExtras::new(fs, tm),
@@ -242,6 +259,11 @@ impl WorldRender {
             view3d_held: (false, false),
             view3d_cursor_free: false,
         }
+    }
+
+    /// Drain squares seen for the first time since the last `Meta.update`.
+    pub fn take_first_seen(&mut self) -> Vec<(i32, i32, i32)> {
+        std::mem::take(&mut self.pending_first_seen)
     }
 
     /// Port extension: player 0's 3D view keys and mouse-look, before its
@@ -610,11 +632,11 @@ impl WorldRender {
                     continue;
                 };
                 for sq_owner in chunk.squares() {
-                    if sq_owner.borrow().static_moving.is_empty() {
-                        continue;
-                    }
                     let sq = sq_owner.borrow();
                     let (sx, sy, sz) = (sq.x, sq.y, sq.z);
+                    if sq.static_moving.is_empty() || !square_on_screen(cam, v, sx, sy, sz) {
+                        continue;
+                    }
                     let outside = sq.is_exterior(view.sprites);
                     let room = sq.room_id != -1;
                     // `BodyParams.initLights`: `square.lighting[0]`.
@@ -796,6 +818,104 @@ impl WorldRender {
         }
     }
 
+    /// `IsoWorldInventoryObject.render`: draws placed 3D items through
+    /// `WorldItemAtlas` (with `item_params_with_fluid` and `atlas_smart_texture`)
+    /// and 2D sprite fallback into `objects.items`, prepending any pending
+    /// atlas build commands into `jobs`.
+    fn render_world_items(
+        &mut self,
+        view: &WorldView<'_>,
+        v: &RenderView,
+        cam: &Camera,
+        models: &mut WorldModels,
+        objects: &mut FrameObjects,
+        jobs: &mut Vec<DrawCmd>,
+    ) {
+        models.take_world_item_jobs(jobs);
+        let p = v.player as i32;
+        let high_res = pz_lua_api::bind_core::shared_core()
+            .try_borrow()
+            .map_or(true, |c| c.get_option_high_res_placed_items());
+        let max_zoom_is_one = pz_iso_render::item_atlas::max_zoom_is_one(high_res, v.zoom);
+        let (x0, y0, n) = v.chunk_map;
+        for wx in x0..x0 + n {
+            for wy in y0..y0 + n {
+                let Some(chunk) = view.cell.chunks.get(&(wx, wy)) else {
+                    continue;
+                };
+                for sq_owner in chunk.squares() {
+                    let Ok(sq) = sq_owner.try_borrow() else {
+                        continue;
+                    };
+                    let (sx, sy, sz) = (sq.x, sq.y, sq.z);
+                    let has_items = |sq: &pz_world::chunk::IsoGridSquare| {
+                        sq.objects.iter().any(|o| {
+                            o.try_borrow().is_ok_and(|o| {
+                                matches!(o.kind, pz_world::objects::ObjectKind::WorldInventory(_))
+                            })
+                        })
+                    };
+                    if !square_on_screen(cam, v, sx, sy, sz) || !has_items(&sq) {
+                        continue;
+                    }
+                    let carpet = sq.properties.property_equals(
+                        &view.sprites.alias,
+                        "FootstepMaterial",
+                        "Carpet",
+                    );
+                    let vert_light = self.lighting.square_light(p, sx, sy, sz).map(|l| l.vert_light);
+                    for obj_slot in &sq.objects {
+                        let Ok(obj) = obj_slot.try_borrow() else {
+                            continue;
+                        };
+                        let pz_world::objects::ObjectKind::WorldInventory(floor_obj) = &obj.kind
+                        else {
+                            continue;
+                        };
+                        let wio = floor_obj.borrow();
+                        let Some(item_ref) = wio.item.item_slot() else {
+                            continue;
+                        };
+                        let wx_pos = sx as f32 + wio.xoff;
+                        let wy_pos = sy as f32 + wio.yoff;
+                        let wz_pos = sz as f32 + wio.zoff;
+                        let rgb = vert_light
+                            .as_ref()
+                            .map(|vl| {
+                                let c = pz_iso_render::models::interpolate_light(
+                                    vl,
+                                    wio.xoff.clamp(0.0, 1.0),
+                                    wio.yoff.clamp(0.0, 1.0),
+                                );
+                                [c.r, c.g, c.b]
+                            })
+                            .unwrap_or([v.climate.climate.ambient; 3]);
+                        let at = pz_iso_render::item_atlas::ItemPlacement {
+                            x: wx_pos,
+                            y: wy_pos,
+                            z: wz_pos,
+                            carpet,
+                            rgb,
+                            alpha: 1.0,
+                        };
+                        match models.render_world_item(
+                            item_ref,
+                            &obj.components,
+                            &at,
+                            cam,
+                            max_zoom_is_one,
+                        ) {
+                            Ok(draws) => objects.items.extend(draws),
+                            Err(e) => {
+                                eprintln!("ERROR: IsoWorldInventoryObject.render: {e}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// One player's world frame (`FBORenderCell.renderInternal` and what
     /// `IsoWorld.render` draws around it), appended to `out`.
     #[cfg(test)]
@@ -832,7 +952,16 @@ impl WorldRender {
         out: &mut Vec<DrawCmd>,
     ) {
         let p = v.player;
-        let cam = Camera::player(v.x, v.y, v.z, v.width as i32, v.height as i32, v.zoom);
+        let cam = Camera::player_with_pan(
+            v.x,
+            v.y,
+            v.z,
+            v.width as i32,
+            v.height as i32,
+            v.zoom,
+            v.right_click_pan.0,
+            v.right_click_pan.1,
+        );
         let size = FrameSize {
             width: v.width,
             height: v.height,
@@ -863,6 +992,9 @@ impl WorldRender {
                 &on_screen,
             ) {
                 Ok(r) => {
+                    if !r.first_seen.is_empty() {
+                        self.pending_first_seen.extend(r.first_seen);
+                    }
                     for (wx, wy, z) in r.dirty_levels {
                         self.caches[p].invalidate(wx, wy, z, dirty::LIGHTING);
                     }
@@ -1020,6 +1152,7 @@ impl WorldRender {
             // entries ready.
             if cam3.is_none() {
                 self.render_corpses(view, v, &cam, models, &mut objects, &mut corpse_jobs);
+                self.render_world_items(view, v, &cam, models, &mut objects, &mut corpse_jobs);
             }
         }
         if let Some((wv, fs, tm)) = vehicles {
@@ -1077,6 +1210,7 @@ impl WorldRender {
             .flat_map(|x| (y0..y0 + n).map(move |y| (x, y)))
             .collect();
         let inputs = self.world.chunk_inputs(&order);
+        collect_object_outlines(&inputs, view.cell, p, &cam, &mut objects.object_outlines);
         let mut cmds = corpse_jobs;
         let target = view.cell.snow_target;
         let winter = target > 0 && pz_lua_api::bind_world::snow::winter();
@@ -1205,6 +1339,8 @@ impl WorldRender {
         let fx_view = WeatherFxView {
             render_precipitation,
             fog_quality,
+            right_click_off_x: v.right_click_pan.0,
+            right_click_off_y: v.right_click_pan.1,
             ..WeatherFxView::new(cam.off_x as f32, cam.off_y as f32, v.width as i32, v.height as i32, v.zoom)
         };
         let fx_frame = FxMaskFrame {
@@ -1212,6 +1348,37 @@ impl WorldRender {
             ..Default::default()
         };
         let mut late = |out: &mut Vec<DrawCmd>| {
+            let iso_markers = pz_lua_api::hud::iso_markers::snapshot();
+            if !iso_markers.is_empty() {
+                let mut markers = pz_iso_render::markers::MarkersFrame {
+                    iso_markers: iso_markers
+                        .into_iter()
+                        .map(|m| pz_iso_render::markers::IsoMarker {
+                            x: m.x,
+                            y: m.y,
+                            z: m.z,
+                            z_layer: m.z_layer,
+                            rgba: m.rgba,
+                            active: m.active,
+                            circle_size: m.circle_size,
+                            textures: m.textures,
+                            item_model: None,
+                        })
+                        .collect(),
+                    player_z: Some(v.z),
+                    white: pz_render::get_shared_texture("media/white.png"),
+                    ..Default::default()
+                };
+                let mut levels: Vec<i32> = markers.iso_markers.iter().map(|m| m.z_layer).collect();
+                levels.sort_unstable();
+                levels.dedup();
+                for z in levels {
+                    markers.render_iso_markers(&r, z, out);
+                }
+                if !markers.lines.is_empty() {
+                    pz_iso_render::area_highlights::render_lines(&cam, &markers.lines, out);
+                }
+            }
             let Some(fx) = weather_fx else { return };
             let Ok(mut fx) = fx.try_borrow_mut() else { return };
             render_weather_fx(&mut fx, mask, &fx_chars, &fx_sprites, &fx_view, &fx_frame, out);
@@ -1246,6 +1413,96 @@ impl WorldRender {
 
 /// The floor blood tiles by name.
 struct GroundTextures(std::collections::HashMap<String, Texture>);
+
+/// `FBORenderObjectOutline`: collects highlighted non-character sprite objects
+/// from the visible chunks into `out` and runs `IsoObject.renderlast` cleanup
+/// on their outline flags.
+pub(crate) fn collect_object_outlines(
+    inputs: &[pz_iso_render::frame::ChunkInput<'_>],
+    cell: &pz_world::chunk::IsoCell,
+    player: usize,
+    cam: &Camera,
+    out: &mut Vec<pz_iso_render::object_outline::ObjectOutline>,
+) {
+    let render_hl = pz_lua_api::bind_character_sim::outline::RENDER_CONTAINER_HIGHLIGHT;
+    let blink_alpha = pz_lua_api::bind_core::shared_core()
+        .try_borrow()
+        .map_or(1.0, |c| c.blink_alpha);
+    for chunk in inputs {
+        for (_, squares) in &chunk.levels {
+            for rsq in squares.iter().flatten() {
+                let Some(cell_sq_owner) = cell.get_grid_square(rsq.x, rsq.y, rsq.z) else {
+                    continue;
+                };
+                let Ok(cell_sq) = cell_sq_owner.try_borrow() else {
+                    continue;
+                };
+                let any_hl = cell_sq.objects.iter().any(|slot| {
+                    slot.ref_handle()
+                        .try_borrow()
+                        .is_ok_and(|o| o.outline.is_on(player, render_hl))
+                });
+                if !any_hl {
+                    continue;
+                }
+                for ro in &rsq.objects {
+                    if ro.alpha <= 0.0
+                        || matches!(ro.kind, pz_iso_render::world::ObjectKind::Fire)
+                        || pz_iso_render::cell::render_layer(rsq, ro)
+                            == pz_iso_render::cell::Layer::None
+                    {
+                        continue;
+                    }
+                    let Some(slot) = cell_sq.objects.iter().find(|s| {
+                        s.ref_handle().try_borrow().is_ok_and(|o| o.id == ro.id)
+                    }) else {
+                        continue;
+                    };
+                    let handle = slot.ref_handle();
+                    let Ok(obj) = handle.try_borrow() else {
+                        continue;
+                    };
+                    if !obj.outline.is_on(player, render_hl) || obj.sprite_model_name.is_some() {
+                        continue;
+                    }
+                    let mut textures = Vec::new();
+                    if let Some(tex) = ro.sprite.as_ref().and_then(|s| s.texture.clone()) {
+                        textures.push(tex);
+                    }
+                    if obj.outline.is_attached(player) {
+                        if let Some(tex) = ro.overlay.as_ref().and_then(|ov| ov.sprite.texture.clone()) {
+                            textures.push(tex);
+                        }
+                        for att in &ro.attached {
+                            if let Some(tex) = att.sprite.texture.clone() {
+                                textures.push(tex);
+                            }
+                        }
+                    }
+                    if !textures.is_empty() {
+                        let color = pz_iso_render::object_outline::outline_color(
+                            obj.outline.col[player],
+                            obj.outline.is_blink(player).then_some(blink_alpha),
+                        );
+                        out.push(pz_iso_render::object_outline::ObjectOutline::sprites(
+                            &textures,
+                            cam,
+                            [rsq.x as f32, rsq.y as f32, rsq.z as f32],
+                            [ro.offset_x, ro.offset_y],
+                            ro.render_y_offset,
+                            color,
+                        ));
+                    }
+                    // A static object keeps its outline: only
+                    // `IsoMovingObject.renderlast` clears one (`IsoObject`
+                    // inherits the empty `GameEntity.renderlast`), and
+                    // `FBORenderObjectOutline` keeps the object registered
+                    // until Lua unsets it.
+                }
+            }
+        }
+    }
+}
 
 impl SurfaceTextures for GroundTextures {
     fn texture(&self, name: &str) -> Option<Texture> {

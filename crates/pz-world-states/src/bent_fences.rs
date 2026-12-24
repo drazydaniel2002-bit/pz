@@ -144,6 +144,15 @@ impl BentFences {
         })
     }
 
+    /// [`Self::is_unbent_sprite`] whichever way the fence faces.
+    pub fn is_unbent_tile(&self, sprite_name: &str) -> bool {
+        let Some(indices) = self.fence_map.get(sprite_name) else {
+            return false;
+        };
+        indices.iter().any(|&idx| self.is_unbent_sprite(sprite_name, self.entries[idx].facing()))
+    }
+
+
     /// `addFenceTiles(version, tiles)`.
     pub fn add_fence_tiles(&mut self, _version: i32, tiles: &[FenceTileDef]) {
         for d in tiles {

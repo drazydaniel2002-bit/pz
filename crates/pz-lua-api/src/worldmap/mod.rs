@@ -153,6 +153,12 @@ pub fn reset() {
     host::reset_current_map_files();
 }
 
+/// `WorldMapImages.Reset()`: clears cached world map image pyramids when
+/// entering a new game load.
+pub fn reset_images() {
+    pz_worldmap::pyramid::reset();
+}
+
 /// Install the file system the map resolves `media/...` names with.
 pub fn install_fs(fs: Rc<std::cell::RefCell<pz_fs::GameFs>>) {
     FS.with(|f| *f.borrow_mut() = Some(fs));

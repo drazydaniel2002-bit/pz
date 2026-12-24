@@ -141,6 +141,7 @@ fn frame_extras_emits_fog_and_vision_polygon_commands_in_world_frame() {
             players: [PlayerRenderInput::default(); 4],
         },
         screen: ScreenParams::default(),
+        right_click_pan: (0.0, 0.0),
         tick: 0,
         multiplier: 1.0,
     };
@@ -237,6 +238,7 @@ fn area_highlights_from_lua_emit_floor_quad_and_outline_commands() {
             players: [PlayerRenderInput::default(); 4],
         },
         screen: ScreenParams::default(),
+        right_click_pan: (0.0, 0.0),
         tick: 0,
         multiplier: 1.0,
     };

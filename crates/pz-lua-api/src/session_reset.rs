@@ -23,12 +23,18 @@ pub fn reset_session_bindings() {
     crate::bind_players::reset();
     crate::bind_tutorial_manager::reset_session_handles();
     crate::bind_line_drawer::reset_session_handles();
+    crate::bind_global_extra::reset_session_handles();
+    crate::bind_global_gameplay::reset_session_handles();
+    crate::bind_spawn_debugger::reset_session_handles();
+    crate::bind_ambient_audio::reset_session_handles();
+    crate::bind_type_util::reset_session_handles();
     crate::bind_character_sim::reset_session_handles();
     crate::bind_states::reset_session_handles();
     crate::bind_body::reset_session_handles();
     crate::bind_nutrition::reset_session_handles();
     crate::bind_characters::reset_session_handles();
     crate::bind_animals::reset();
+    crate::bind_animal_migration::reset();
     crate::bind_scripts::reset_session_handles();
     crate::bind_registry::reset_session_handles();
     crate::bind_item_visual::reset_session_handles();
@@ -37,9 +43,13 @@ pub fn reset_session_bindings() {
     crate::bind_puddles::reset_session_handles();
     crate::bind_template_text::reset();
     crate::bind_spawn_points::reset();
+    crate::bind_nonpvp_faction_rand::reset();
+    crate::bind_fluidutil_mapsettings::reset();
+    crate::bind_object_render_effects::reset();
 
     crate::bind_tile_overlays::shared_tile_overlays().borrow_mut().reset();
     crate::bind_tile_overlays::shared_container_overlays().borrow_mut().reset();
+    crate::bind_tile_depth_assign::reset();
     // The binding's BentFences.Reset clears these definition collections;
     // per-world sandbox values are populated when the next world loads.
     {
@@ -50,11 +60,17 @@ pub fn reset_session_bindings() {
     }
     crate::bind_broken_fences::shared_broken_fences().borrow_mut().reset();
     crate::bind_basements::before_on_load_map_zones();
+    crate::bind_building_rooms_editor::reset();
     crate::bind_sprites::install_sprite_manager(None);
     crate::bind_sprite_models::reset();
     crate::bind_erosion::set_instance(None);
     crate::bind_fbo_anim_debug::reset_session_handles();
+    crate::bind_global_sp_sync::reset_session_handles();
+    crate::bind_fluid_barricade_regions::reset_session_handles();
+    crate::bind_editor_states::reset_session_handles();
+    crate::bind_vehicle_manager::reset_session_handles();
     crate::bind_world::set_cell(None);
+    crate::bind_world_object::butcher_tracks::reset();
     crate::bind_world::set_meta_grid(None);
     crate::worldmap::map_definitions::reset();
 }
