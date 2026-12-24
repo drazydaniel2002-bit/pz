@@ -37,6 +37,7 @@ mod corpses;
 pub use corpses::{CorpseDraw, CorpseSquare};
 mod mannequins;
 pub use mannequins::{MannequinDraw, MannequinId, MannequinSquare};
+mod world_items;
 
 /// Camera-dependent character state. Lighting comes from the actual
 /// square's lighting result, rather than a fixed white model light.
@@ -101,6 +102,7 @@ pub struct WorldModels {
     mannequins: mannequins::Mannequins,
     animal_defs: HashMap<String, pz_animals::AnimalDefinitions>,
     animal_defs_loaded: bool,
+    world_items: world_items::WorldItems,
     retired_textures: Vec<Texture>,
 }
 
@@ -116,6 +118,7 @@ impl WorldModels {
             mannequins: mannequins::Mannequins::default(),
             animal_defs: HashMap::new(),
             animal_defs_loaded: false,
+            world_items: world_items::WorldItems::default(),
             retired_textures: Vec::new(),
         }
     }
@@ -530,6 +533,8 @@ impl WorldModels {
                 &mut tm,
             );
         }
+        self.world_items
+            .prepare(&fs, combiner, &mut tm, &mut self.retired_textures);
     }
 
     /// Append the existing pose to the iso object's pass, with that
@@ -605,6 +610,7 @@ impl WorldModels {
         }
         self.corpses.retire(&mut self.retired_textures);
         self.mannequins.retire(&mut self.retired_textures);
+        self.world_items.clear();
     }
 
     /// Release the world's composites while its GPU still exists.
