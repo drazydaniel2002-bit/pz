@@ -99,6 +99,7 @@ pub mod bind_map_groups;
 pub mod bind_world;
 pub mod bind_basements;
 pub mod bind_area_highlights;
+pub mod bind_blood_enums;
 pub mod bind_bent_fences;
 pub mod bind_map_objects;
 pub mod farm_definitions;
@@ -334,6 +335,7 @@ pub fn register_all(mgr: &mut LuaManager) {
     bind_game_sounds_visited::register(&mut mgr.thread);
     bind_iso_enums::register(mgr);
     bind_animal_parts::register(&mut mgr.thread);
+    bind_blood_enums::register(&mut mgr.thread);
     bind_global_objects::register(mgr);
     bind_popman::register(&mut mgr.thread);
     bind_zombie::register_shared(&mut mgr.thread);
