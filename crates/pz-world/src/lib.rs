@@ -38,6 +38,7 @@ pub mod object_render_effects;
 pub mod object_mod_data;
 pub mod object_ids;
 pub mod object_slot;
+pub mod object_update;
 pub mod objects;
 pub mod process_items;
 pub mod process_objects;
