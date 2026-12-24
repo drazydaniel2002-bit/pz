@@ -7,7 +7,7 @@ use crate::partidas::{self, Partida};
 use crate::{rutas, steam};
 use gpui::{
     canvas, div, img, linear_color_stop, linear_gradient, prelude::*, px, Bounds, ClipboardItem, Context, Div,
-    ElementInputHandler, EntityInputHandler, FocusHandle, FontWeight, KeyDownEvent, MouseButton, ObjectFit,
+    ElementInputHandler, EntityInputHandler, FocusHandle, FontWeight, KeyDownEvent, ObjectFit,
     PathPromptOptions, Pixels, Point, ScrollHandle, SharedString, Stateful, UTF16Selection, Window,
     WindowControlArea,
 };
@@ -479,7 +479,7 @@ impl Launcher {
         #[cfg(target_os = "windows")]
         let arrastre = arrastre.window_control_area(WindowControlArea::Drag);
         #[cfg(not(target_os = "windows"))]
-        let arrastre = arrastre.on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move());
+        let arrastre = arrastre.on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.start_window_move());
         let pestanas = Pagina::TODAS.into_iter().map(|(p, nombre)| {
             let aqui = self.pagina == p;
             div()
