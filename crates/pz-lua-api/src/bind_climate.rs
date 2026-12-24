@@ -2346,6 +2346,8 @@ fn register_misc(thread: &mut Thread) {
             _ => Err(npe()),
         })
     }
+    // The seasons `ErosionMain` hands out keep the methods of `bind_erosion`.
+    use crate::bind_erosion::LuaErosionSeason;
     type EG = fn(&ErosionSeason) -> Value;
     let gets: [(&str, EG); 30] = [
         ("getLat", |s| Value::from(s.get_lat())),
@@ -2380,32 +2382,32 @@ fn register_misc(thread: &mut Thread) {
         ("isSunnyDay", |s| Value::Bool(s.is_sunny_day())),
     ];
     for (name, f) in gets {
-        b.method(name, move |c| {
+        b.method_unless::<LuaErosionSeason>(name, move |c| {
             let v = with_season(c, |s| f(s))?;
             Ok(c.push(v))
         });
     }
-    b.method("getSeasonNameTranslated", |c| {
+    b.method_unless::<LuaErosionSeason>("getSeasonNameTranslated", |c| {
         let k = with_season(c, |s| s.get_season_name_key())?;
         Ok(c.push(k.map_or(Value::Nil, |k| Value::from(crate::bind_text::translate(k)))))
     });
-    b.method("isSeason", |c| {
+    b.method_unless::<LuaErosionSeason>("isSeason", |c| {
         let v = int_arg(c, 1);
         let r = with_season(c, |s| s.is_season(v))?;
         Ok(c.push(r))
     });
-    b.method("setDay", |c| {
+    b.method_unless::<LuaErosionSeason>("setDay", |c| {
         let (d, m, y) = (int_arg(c, 1), int_arg(c, 2), int_arg(c, 3));
         with_season(c, |s| s.set_day(d, m, y))?;
         Ok(0)
     });
-    b.method("setCurSeason", |c| {
+    b.method_unless::<LuaErosionSeason>("setCurSeason", |c| {
         let v = int_arg(c, 1);
         with_season(c, |s| s.set_cur_season(v))?;
         Ok(0)
     });
-    b.method("isEndlessDay", |c| Ok(c.push(climate_settings().day_night_cycle == 2)));
-    b.method("isEndlessNight", |c| Ok(c.push(climate_settings().day_night_cycle == 3)));
+    b.method_unless::<LuaErosionSeason>("isEndlessDay", |c| Ok(c.push(climate_settings().day_night_cycle == 2)));
+    b.method_unless::<LuaErosionSeason>("isEndlessNight", |c| Ok(c.push(climate_settings().day_night_cycle == 3)));
     b.method("getWinterStartDay", |c| {
         let (d, m, y) = (int_arg(c, 1), int_arg(c, 2), int_arg(c, 3));
         let ms = with_season(c, |s| s.get_winter_start_day(d, m, y).time_in_millis())?;

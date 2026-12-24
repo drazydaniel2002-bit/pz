@@ -555,6 +555,21 @@ fn stash_arg(c: &NativeCall<'_>, idx: usize) -> LuaResult<Rc<Stash>> {
     }
 }
 
+/// The bounds of the `BuildingDef` in argument 0, through its own getters.
+fn building_bounds(c: &mut NativeCall<'_>) -> LuaResult<Option<[i32; 4]>> {
+    let def = c.arg(0);
+    if def.is_nil() {
+        return Ok(None);
+    }
+    let mut bounds = [0; 4];
+    for (to, getter) in bounds.iter_mut().zip(["getX", "getY", "getX2", "getY2"]) {
+        let f = c.thread.table_get(&def, &Value::str(getter))?;
+        let got = c.thread.call(&f, std::slice::from_ref(&def))?;
+        *to = got.first().and_then(Value::as_num).unwrap_or(0.0) as i32;
+    }
+    Ok(Some(bounds))
+}
+
 fn opt_str_val(s: Option<&str>) -> Value {
     s.map(Value::str).unwrap_or(Value::Nil)
 }
@@ -705,6 +720,16 @@ pub fn register(thread: &mut Thread) {
         }
         Ok(0)
     });
+    sys.static_fn("isStashBuilding", |c| {
+        let inside = building_bounds(c)?.is_some_and(|[x1, y1, x2, y2]| is_stash_building(x1, y1, x2, y2));
+        Ok(c.push(inside))
+    });
+    sys.static_fn("visitedBuilding", |c| {
+        if let Some([x1, y1, x2, y2]) = building_bounds(c)? {
+            visited_building(x1, y1, x2, y2);
+        }
+        Ok(0)
+    });
     sys.static_fn("checkStashItem", |c| {
         let item = item_arg(c, 0)?;
         let in_corpse = item_in_corpse(&item);
@@ -731,6 +756,30 @@ mod tests {
         let mut tpl = ItemTemplate::new(ItemClass::Map, "Base", "MuldraughMap");
         tpl.display_name = "Muldraugh Map".into();
         Rc::new(RefCell::new(InventoryItem::create(Rc::new(tpl), 1)))
+    }
+
+    #[test]
+    fn a_visited_building_can_no_longer_hold_a_stash() {
+        reset();
+        let mut t = Thread::new(TableRef::new());
+        pz_kahlua::stdlib::install(&mut t, None).unwrap();
+        crate::bind_java_util::register(&mut t);
+        crate::bind_items::register(&mut t);
+        register(&mut t);
+        let got = run(
+            &mut t,
+            r#"
+            StashDescriptions = { { name = "S", type = "Map", item = "Base.MuldraughMap", buildingX = 105, buildingY = 95 } }
+            StashSystem.init()
+            local function at(v) return function() return v end end
+            local def = { getX = at(100), getY = at(90), getX2 = at(110), getY2 = at(99) }
+            local before = StashSystem.isStashBuilding(def)
+            StashSystem.visitedBuilding(def)
+            return before, StashSystem.isStashBuilding(def), StashSystem.isStashBuilding(nil)
+            "#,
+        );
+        assert!(matches!(got[..], [Value::Bool(true), Value::Bool(false), Value::Bool(false)]), "{got:?}");
+        reset();
     }
 
     #[test]

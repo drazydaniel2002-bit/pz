@@ -19,7 +19,10 @@ const FLUID_UTIL_CLASS: &str = "zombie.entity.components.fluids.FluidUtil";
 const TRADING_STATE_CLASS: &str = "zombie.core.TradingState";
 const RECIPE_MONITOR_CLASS: &str = "zombie.inventory.recipemanager.RecipeMonitor";
 const WORLD_MAP_SETTINGS_CLASS: &str = "zombie.worldMap.WorldMapSettings";
-const MAP_CONFIG_OPT_CLASS: &str = "zombie.config.ConfigOption";
+/// Lua finds methods by class name, so these options keep a name of their
+/// own: under `zombie.config.ConfigOption` they would take `getName`,
+/// `getType` and `resetToDefault` away from the game options.
+const MAP_CONFIG_OPT_CLASS: &str = "zombie.worldMap.WorldMapSettings$Option";
 
 const UNIT_L: f32 = 1.0;
 const UNIT_DL: f32 = 0.1;
@@ -562,7 +565,7 @@ pub fn register(thread: &mut Thread) {
     rm.static_fn("GetSaveDir", |c| Ok(c.push(Value::str(""))));
     rm.static_fn("SaveToFile", |_| Ok(0));
 
-    // zombie.config.ConfigOption methods (for WorldMapSettings options)
+    // `zombie.config.ConfigOption` methods of the WorldMapSettings options.
     let opt = expose_class(thread, MAP_CONFIG_OPT_CLASS, Some("java.lang.Object"));
     opt.method("getName", |c| {
         let s = match c.arg(0) {

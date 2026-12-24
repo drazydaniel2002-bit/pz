@@ -43,7 +43,6 @@ pub fn reset_session_bindings() {
     crate::bind_puddles::reset_session_handles();
     crate::bind_template_text::reset();
     crate::bind_spawn_points::reset();
-    crate::bind_firemanager_stash::reset();
     crate::bind_nonpvp_faction_rand::reset();
     crate::bind_fluidutil_mapsettings::reset();
     crate::bind_object_render_effects::reset();
