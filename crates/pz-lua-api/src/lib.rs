@@ -24,6 +24,7 @@ pub mod bind_erosion;
 pub mod bind_fbo_anim_debug;
 pub mod bind_fire;
 pub mod bind_firemanager_stash;
+pub mod bind_fluidutil_mapsettings;
 pub mod bind_colors;
 pub mod bind_core;
 pub mod bind_craft_recipe_manager;
@@ -311,6 +312,7 @@ pub fn register_all(mgr: &mut LuaManager) {
     bind_puddles::register(&mut mgr.thread);
     bind_mods::register(mgr);
     bind_map_symbols::register(mgr);
+    bind_fluidutil_mapsettings::register(&mut mgr.thread);
     bind_designation::register(&mut mgr.thread);
     bind_world::register_with_events(&mut mgr.thread, mgr.events.clone());
     bind_seating::register(&mut mgr.thread, Some(&mgr.fs));

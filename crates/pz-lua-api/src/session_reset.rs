@@ -41,6 +41,7 @@ pub fn reset_session_bindings() {
     crate::bind_spawn_points::reset();
     crate::bind_firemanager_stash::reset();
     crate::bind_nonpvp_faction_rand::reset();
+    crate::bind_fluidutil_mapsettings::reset();
 
     crate::bind_tile_overlays::shared_tile_overlays().borrow_mut().reset();
     crate::bind_tile_overlays::shared_container_overlays().borrow_mut().reset();
