@@ -135,6 +135,7 @@ pub mod bind_randomized_world;
 pub mod bind_sprite_models;
 pub mod bind_sprites;
 pub mod bind_vehicles;
+pub mod bind_vehicle_manager;
 pub mod bind_radio;
 pub mod bind_video;
 pub mod events;
@@ -378,6 +379,7 @@ pub fn register_all(mgr: &mut LuaManager) {
     bind_spawn_debugger::register(&mut mgr.thread);
     bind_zombie::register_shared(&mut mgr.thread);
     bind_vehicles::register(&mut mgr.thread);
+    bind_vehicle_manager::register(&mut mgr.thread);
     bind_radio::register(&mut mgr.thread);
     bind_monitors::set_recipe_monitor_save_dir(mgr.fs.borrow().cache_dir().join("RecipeMonitor"));
     bind_monitors::register(&mut mgr.thread);
