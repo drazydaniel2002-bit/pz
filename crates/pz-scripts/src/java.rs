@@ -193,6 +193,20 @@ impl<V> JHashMap<V> {
         self.find(key).map(|i| &self.entries[i].as_ref().unwrap().2)
     }
 
+    /// [`Self::get`] for a key not at hand as one string: its hash by the
+    /// map's hasher, and whether a key is it.
+    pub fn get_hashed(&self, hash: i32, is: impl Fn(&str) -> bool) -> Option<&V> {
+        if self.table.is_empty() {
+            return None;
+        }
+        let h = hash ^ ((hash as u32) >> 16) as i32;
+        self.table[(h as u32 as usize) & (self.table.len() - 1)]
+            .iter()
+            .filter_map(|&i| self.entries[i].as_ref())
+            .find(|(eh, ek, _)| *eh == h && is(ek))
+            .map(|(_, _, v)| v)
+    }
+
     pub fn get_mut(&mut self, key: &str) -> Option<&mut V> {
         self.find(key).map(|i| &mut self.entries[i].as_mut().unwrap().2)
     }

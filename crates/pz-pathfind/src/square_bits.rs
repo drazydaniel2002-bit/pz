@@ -320,13 +320,18 @@ impl<'a, G: GetSquare> SquareBits<'a, G> {
         squares: &'a G,
         hooks: &'a dyn SquareBitsHooks,
     ) -> Result<Self, String> {
-        Ok(SquareBits {
-            sprites,
-            meta,
-            squares,
-            hooks,
-            t: BitsTables::resolve(&sprites.tables)?,
-        })
+        Ok(Self::with_tables(sprites, meta, squares, hooks, BitsTables::resolve(&sprites.tables)?))
+    }
+
+    /// [`Self::new`] with the constants of `sprites` already resolved.
+    pub fn with_tables(
+        sprites: &'a IsoSpriteManager,
+        meta: &'a IsoMetaGrid,
+        squares: &'a G,
+        hooks: &'a dyn SquareBitsHooks,
+        t: BitsTables,
+    ) -> Self {
+        SquareBits { sprites, meta, squares, hooks, t }
     }
 
     fn obj_has(&self, o: &IsoObject, f: IsoFlagType) -> bool {

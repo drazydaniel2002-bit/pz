@@ -258,38 +258,59 @@ fn for_each_vehicle(cell: &IsoCell, f: &mut dyn FnMut(&BaseVehicle) -> bool) {
     }
 }
 
+/// A vehicle [`for_each_vehicle`] gives, with a script.
+pub(crate) struct ParkedVehicle {
+    id: i16,
+    geometry: VehicleGeometry,
+}
+
+/// Every one of them.
+pub(crate) fn parked(cell: &IsoCell, engine: &dyn StatesEngine) -> Vec<ParkedVehicle> {
+    let mut all = Vec::new();
+    for_each_vehicle(cell, &mut |v| {
+        if let Some(b) = engine.vehicle_box(&v.script_name) {
+            all.push(ParkedVehicle { id: v.vehicle_id, geometry: VehicleGeometry::of(v, b) });
+        }
+        false
+    });
+    all
+}
+
+/// Whether the segment passes too far from a vehicle at `origin` for its
+/// box to reach it, whichever way it faces.
+fn too_far(origin: (f32, f32), axis: [f32; 3], script: &VehicleBox, from: (f32, f32, f32), to: (f32, f32, f32)) -> bool {
+    let half = |i: usize| script.extents[i] * 0.5 + script.center_of_mass_offset[i];
+    // A rotation that is not of length 1 stretches the box.
+    let scale = axis.iter().map(|v| v * v).sum::<f32>().sqrt();
+    let reach = (half(0).powi(2) + half(1).powi(2) + half(2).powi(2)).sqrt() / scale.min(1.0 / scale) + 0.1;
+    from.0.min(to.0) - origin.0 > reach
+        || origin.0 - from.0.max(to.0) > reach
+        || from.1.min(to.1) - origin.1 > reach
+        || origin.1 - from.1.max(to.1) > reach
+}
+
 /// `IsoZombie.isVehicleBetween`: any live cell vehicle or loaded chunk vehicle
-/// with a script crossed by the segment.
-pub fn vehicle_between(
-    cell: &IsoCell,
+/// ([`parked`]) with a script crossed by the segment.
+pub(crate) fn vehicle_between(
+    parked: &[ParkedVehicle],
     engine: &dyn StatesEngine,
     from: (f32, f32, f32),
     to: (f32, f32, f32),
 ) -> bool {
-    let live = pz_vehicles::manager::cell_vehicles();
-    let mut seen_ids = Vec::with_capacity(live.len());
-    for v in &live {
-        let vid = v.st().vehicle_id;
-        if vid >= 0 {
-            seen_ids.push(vid);
-        }
-        if let Some(b) = runtime_vehicle_box(v, engine) {
-            if runtime_vehicle_intersects(v, &b, from, to) {
-                return true;
-            }
-        }
-    }
-    let mut hit = false;
-    for_each_vehicle(cell, &mut |v| {
-        if v.vehicle_id >= 0 && seen_ids.contains(&v.vehicle_id) {
-            return false;
-        }
-        if let Some(b) = engine.vehicle_box(&v.script_name) {
-            hit = VehicleGeometry::of(v, b).intersects(from, to);
-        }
-        hit
-    });
-    hit
+    pz_vehicles::manager::with_cell_vehicles(|live| {
+        let offset = pz_vehicles::env::offset();
+        live.iter().any(|v| {
+            let Some(b) = runtime_vehicle_box(v, engine) else { return false };
+            let t = v.world_transform();
+            let origin = (t.origin.x + offset.0, t.origin.z + offset.1);
+            !too_far(origin, [t.basis.m00, t.basis.m01, t.basis.m02], &b, from, to) && runtime_vehicle_intersects(v, &b, from, to)
+        }) || parked.iter().any(|p| {
+            let g = &p.geometry;
+            !too_far((g.origin[0], g.origin[2]), g.basis[0], &g.script, from, to)
+                && !(p.id >= 0 && live.iter().any(|v| v.st().vehicle_id == p.id))
+                && g.intersects(from, to)
+        })
+    })
 }
 
 /// `DistToSquared(vehicle)` from `(x, y)`: the closest point of its
@@ -378,14 +399,14 @@ mod tests {
 
         // Ray crossing x=50, y=60 hits the live runtime vehicle.
         assert!(vehicle_between(
-            &cell,
+            &parked(&cell, &engine),
             &engine,
             (45.0, 60.0, 0.1),
             (55.0, 60.0, 0.1)
         ));
         // Ray far away misses it.
         assert!(!vehicle_between(
-            &cell,
+            &parked(&cell, &engine),
             &engine,
             (10.0, 10.0, 0.1),
             (20.0, 10.0, 0.1)
@@ -397,5 +418,29 @@ mod tests {
         assert_eq!(vehicle_dist_squared(&cell, &engine, 999, 53.0, 60.0), f32::MAX);
 
         pz_vehicles::manager::reset();
+    }
+
+    #[test]
+    fn far_vehicles_are_left_out_only_when_nothing_could_touch_them() {
+        let r = pz_core::random::Rand::new(5);
+        let next = |lo: f32, hi: f32| lo + (hi - lo) * r.next(1_000_000) as f32 / 1.0e6;
+        let (mut hits, mut skipped) = (0, 0);
+        for _ in 0..200_000 {
+            let script = VehicleBox { extents: std::array::from_fn(|_| next(0.5, 6.0)), center_of_mass_offset: std::array::from_fn(|_| next(-0.6, 0.6)) };
+            let mut q: [f32; 4] = std::array::from_fn(|_| next(-1.0, 1.0));
+            // Saved rotations are of length 1, or nearly.
+            let l = q.iter().map(|v| v * v).sum::<f32>().sqrt() / next(0.9, 1.1);
+            q = q.map(|v| v / l);
+            let at = (next(9_990.0, 10_010.0), next(9_990.0, 10_010.0));
+            let g = VehicleGeometry::from_parts((at.0, at.1, 0.0), next(-0.5, 0.5), q, script);
+            let p = || (next(9_990.0, 10_010.0), next(9_990.0, 10_010.0), 0.0);
+            let (from, to) = (p(), p());
+            let far = too_far(at, g.basis[0], &script, from, to);
+            let hit = g.intersects(from, to);
+            assert!(!(far && hit), "{g:?} {from:?} {to:?}");
+            hits += usize::from(hit);
+            skipped += usize::from(far);
+        }
+        assert!(hits > 10_000 && skipped > 10_000, "{hits} {skipped}");
     }
 }

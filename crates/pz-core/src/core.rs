@@ -466,8 +466,8 @@ enum CoreGameMode {
 pub struct Core {
     options: Vec<ConfigOption>,
     fake_options: Vec<ConfigOption>,
-    option_by_name: HashMap<String, usize>,
-    fake_option_by_name: HashMap<String, usize>,
+    option_by_name: rustc_hash::FxHashMap<String, usize>,
+    fake_option_by_name: rustc_hash::FxHashMap<String, usize>,
 
     // ---- file locations (ZomboidFileSystem stand-ins) ----
     cache_dir: Option<PathBuf>,
@@ -947,8 +947,8 @@ impl Core {
         let mut core = Core {
             options: Vec::new(),
             fake_options: Vec::new(),
-            option_by_name: HashMap::new(),
-            fake_option_by_name: HashMap::new(),
+            option_by_name: Default::default(),
+            fake_option_by_name: Default::default(),
             cache_dir: None,
             options_path: None,
             game_dir: None,

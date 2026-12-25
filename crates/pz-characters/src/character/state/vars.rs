@@ -761,7 +761,7 @@ char_vars! {
 /// Per handle index: the slot for (non-living characters, living
 /// non-players, players). Later registrations replace earlier ones, as
 /// `setVariable(slot)` does.
-type SlotTable = HashMap<i32, [Option<CharVar>; 3]>;
+type SlotTable = rustc_hash::FxHashMap<i32, [Option<CharVar>; 3]>;
 
 thread_local! {
     static TABLE: RefCell<Option<SlotTable>> = const { RefCell::new(None) };
@@ -781,7 +781,7 @@ impl CharVar {
         TABLE.with(|t| {
             let mut t = t.borrow_mut();
             let table = t.get_or_insert_with(|| {
-                let mut m: SlotTable = HashMap::new();
+                let mut m = SlotTable::default();
                 for &(name, var, scope, _) in DEFS {
                     let h = AnimationVariableHandle::alloc(name).expect("named");
                     let e = m.entry(h.index()).or_default();

@@ -122,6 +122,11 @@ pub fn cell_vehicles() -> Vec<VehicleRef> {
     CELL.with(|c| c.borrow().vehicles.clone())
 }
 
+/// `f` with [`cell_vehicles`], which it must not change.
+pub fn with_cell_vehicles<R>(f: impl FnOnce(&[VehicleRef]) -> R) -> R {
+    CELL.with(|c| f(&c.borrow().vehicles))
+}
+
 /// `getCell().vehicles.contains(v)`.
 pub fn cell_contains(v: &BaseVehicle) -> bool {
     CELL.with(|c| {

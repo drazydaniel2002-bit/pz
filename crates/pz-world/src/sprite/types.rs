@@ -154,6 +154,8 @@ pub struct SpriteTables {
     fascia_edge_by_name: FxHashMap<String, FasciaEdge>,
     pub flag: Flags,
     pub ty: ObjectTypes,
+    /// `WallN`, `WallW` and `WallNW`, if the game has them.
+    pub walls: [Option<IsoFlagType>; 3],
 }
 
 fn index_map<T>(names: &[String], mk: impl Fn(u8) -> T) -> FxHashMap<String, T> {
@@ -184,6 +186,7 @@ impl SpriteTables {
         let fascia_edge_by_name = index_map(&fascia_edge_names, FasciaEdge);
         Ok(SpriteTables {
             flag: Flags::resolve(&flag_by_name)?,
+            walls: ["WallN", "WallW", "WallNW"].map(|n| flag_by_name.get(n).copied()),
             ty: ObjectTypes::resolve(&object_type_by_name)?,
             flag_names,
             object_type_names,

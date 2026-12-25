@@ -3,7 +3,7 @@
 //! and the pipelines of the outline shaders (outline_solid.wgsl,
 //! outline_pass.wgsl).
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 use bytemuck::{Pod, Zeroable};
 use pz_render::model::MeshKind;
@@ -74,9 +74,9 @@ pub struct OutlinePipelines {
     pub pass_uniform_layout: wgpu::BindGroupLayout,
     solid_layout: wgpu::PipelineLayout,
     pass_layout: wgpu::PipelineLayout,
-    pub solid: HashMap<(MeshKind, bool), wgpu::RenderPipeline>,
+    pub solid: FxHashMap<(MeshKind, bool), wgpu::RenderPipeline>,
     pub thicken: Option<[wgpu::RenderPipeline; 2]>,
-    pub blit: HashMap<(TargetKind, wgpu::TextureFormat), wgpu::RenderPipeline>,
+    pub blit: FxHashMap<(TargetKind, wgpu::TextureFormat), wgpu::RenderPipeline>,
     pub targets: Option<OutlineTargets>,
     /// `vboRenderer_SpriteOutline` into the mask.
     pub sprite: wgpu::RenderPipeline,
@@ -178,9 +178,9 @@ impl OutlinePipelines {
             pass_uniform_layout,
             solid_layout,
             pass_layout,
-            solid: HashMap::new(),
+            solid: Default::default(),
             thicken: None,
-            blit: HashMap::new(),
+            blit: Default::default(),
             targets: None,
         }
     }

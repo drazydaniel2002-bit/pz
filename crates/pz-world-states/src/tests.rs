@@ -2192,7 +2192,7 @@ fn the_states_find_paths_through_the_host() {
     {
         let mut a = w.adapter().with_characters(&mut list);
         let mut z = StateWorld::<()>::take_character(&mut a, 10).unwrap();
-        StateWorld::<()>::path_to_character(&mut a, &mut z, target);
+        StateWorld::<()>::path_to_character(&mut a, &mut *z, target);
         assert!(StateWorld::<()>::path_behavior(&a, 10).is_none());
         StateWorld::<()>::put_character(&mut a, z);
     }
@@ -2202,18 +2202,18 @@ fn the_states_find_paths_through_the_host() {
     // The zombie is out of the list while it updates; its target is found
     // in the list by mover id.
     let mut z = StateWorld::<()>::take_character(&mut a, 10).unwrap();
-    StateWorld::<()>::path_to_character(&mut a, &mut z, target);
+    StateWorld::<()>::path_to_character(&mut a, &mut *z, target);
     let b = StateWorld::<()>::path_behavior(&a, 10).expect("no PathFindBehavior2 for the zombie");
     assert!(b.is_goal_character());
     assert_eq!(b.target_char(), Some(target));
     assert_eq!((b.target_x(), b.target_y()), (14.5, 12.5));
     // A location goal replaces it.
-    StateWorld::<()>::path_to_location(&mut a, &mut z, 3, 4, 0);
+    StateWorld::<()>::path_to_location(&mut a, &mut *z, 3, 4, 0);
     let b = StateWorld::<()>::path_behavior(&a, 10).unwrap();
     assert!(b.is_goal_location());
     assert_eq!((b.target_x(), b.target_y()), (3.5, 4.5));
     // `path_reset` resets the character's `PathFindBehavior2` target to its current position.
-    StateWorld::<()>::path_reset(&mut a, &mut z);
+    StateWorld::<()>::path_reset(&mut a, &mut *z);
     let b = StateWorld::<()>::path_behavior(&a, 10).unwrap();
     assert_eq!((b.target_x(), b.target_y()), (z.vars.x, z.vars.y));
     assert_eq!(z.path.progress, pz_pathfind::mover::PathFindProgress::NotRunning);

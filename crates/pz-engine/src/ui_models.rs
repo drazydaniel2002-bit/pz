@@ -115,7 +115,7 @@ pub(crate) struct Assets {
     rigs: HashMap<*const SkinningData, Rc<pz_anim::SharedRig>>,
     /// Arbitrary skinned mesh skeletons (animals, etc.) with an anim set's clips.
     mesh_skeletons: HashMap<(String, String), Rc<SkinningData>>,
-    clothing: HashMap<String, Option<Rc<ClothingItem>>>,
+    clothing: rustc_hash::FxHashMap<String, Option<Rc<ClothingItem>>>,
 }
 
 /// Own the index and file cache together without a self-referential
@@ -252,7 +252,7 @@ impl Assets {
             skeletons: HashMap::new(),
             rigs: HashMap::new(),
             mesh_skeletons: HashMap::new(),
-            clothing: HashMap::new(),
+            clothing: Default::default(),
         })
     }
 

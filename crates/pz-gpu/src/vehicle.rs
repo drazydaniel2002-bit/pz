@@ -2,7 +2,7 @@
 //! one pipeline per shader variant, mesh layout and target, a uniform
 //! block per draw and a bind group of the ten textures the shaders sample.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 use bytemuck::{Pod, Zeroable};
 use pz_render::model::{MeshKind, VehicleDraw, VehicleShader, MAX_BONES};
@@ -87,16 +87,16 @@ pub struct VehicleKey {
 
 /// Vehicle shader modules, layouts and pipelines.
 pub struct VehiclePipelines {
-    pub modules: HashMap<(VehicleShader, bool), wgpu::ShaderModule>,
+    pub modules: FxHashMap<(VehicleShader, bool), wgpu::ShaderModule>,
     pub uniform_layout: wgpu::BindGroupLayout,
     pub texture_layout: wgpu::BindGroupLayout,
     pub layout: wgpu::PipelineLayout,
-    pub pipelines: HashMap<VehicleKey, wgpu::RenderPipeline>,
+    pub pipelines: FxHashMap<VehicleKey, wgpu::RenderPipeline>,
     /// Texture bind groups by the texture ids they sample (`u32::MAX` =
     /// none).
-    pub bind_groups: HashMap<[u32; 10], wgpu::BindGroup>,
+    pub bind_groups: FxHashMap<[u32; 10], wgpu::BindGroup>,
     /// Meshes in the vehicle layouts, by mesh id.
-    pub meshes: HashMap<u64, crate::model::GpuMesh>,
+    pub meshes: FxHashMap<u64, crate::model::GpuMesh>,
 }
 
 fn shader_index(s: VehicleShader) -> u32 {
@@ -156,13 +156,13 @@ impl VehiclePipelines {
             immediate_size: 0,
         });
         VehiclePipelines {
-            modules: HashMap::new(),
+            modules: Default::default(),
             uniform_layout,
             texture_layout,
             layout,
-            pipelines: HashMap::new(),
-            bind_groups: HashMap::new(),
-            meshes: HashMap::new(),
+            pipelines: Default::default(),
+            bind_groups: Default::default(),
+            meshes: Default::default(),
         }
     }
 

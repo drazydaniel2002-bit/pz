@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+rustc-hash.workspace = true
 pz-kahlua.workspace = true
 pz-scripts.workspace = true
 jiff.workspace = true

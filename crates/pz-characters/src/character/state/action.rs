@@ -56,12 +56,12 @@ pub enum Condition {
 
 /// `CharacterVariableCondition.parseValue(value, parseForCharacterVariableLookup)`.
 pub fn parse_value(value: &str, lookup: bool) -> CondValue {
-    let chars: Vec<char> = value.chars().collect();
-    if chars.is_empty() {
+    let Some(first) = value.chars().next() else {
         return CondValue::Str(value.to_string());
-    }
-    let first = chars[0];
+    };
     if first == '-' || first == '+' || first.is_ascii_digit() {
+        // Whatever is not ASCII is no part of a number either.
+        let chars = value.as_bytes();
         let mut int_val: i32 = 0;
         if first.is_ascii_digit() {
             int_val = first as i32 - 48;
@@ -74,11 +74,11 @@ pub fn parse_value(value: &str, lookup: bool) -> CondValue {
                 read_pos += 1;
                 continue;
             }
-            if chr == ',' {
+            if chr == b',' {
                 read_pos += 1;
                 continue;
             }
-            if chr == '.' {
+            if chr == b'.' {
                 read_pos += 1;
                 break;
             }
@@ -94,7 +94,7 @@ pub fn parse_value(value: &str, lookup: bool) -> CondValue {
             if chr.is_ascii_digit() {
                 float_val += (chr as i32 - 48) as f32 / divisor;
                 divisor *= 10.0;
-            } else if chr != ',' {
+            } else if chr != b',' {
                 return CondValue::Str(value.to_string());
             }
             read_pos += 1;
@@ -112,6 +112,7 @@ pub fn parse_value(value: &str, lookup: bool) -> CondValue {
     }
     if lookup {
         if first == '\'' || first == '"' {
+            let chars: Vec<char> = value.chars().collect();
             let mut sb = String::new();
             let mut read_pos = 1;
             while read_pos < chars.len() {
@@ -191,7 +192,11 @@ impl Condition {
 
     fn resolve(v: &CondValue, owner: &dyn AnimationVariableSource) -> Option<CondValue> {
         match v {
-            CondValue::Lookup(r) => r.get_variable(owner).map(|s| parse_value(&s.as_string(), false)),
+            CondValue::Lookup(r) => r.get_variable(owner).map(|s| match s {
+                // What its text reads as.
+                pz_anim::vars::VariableValue::Bool(b) => CondValue::Bool(b),
+                s => parse_value(&s.as_string(), false),
+            }),
             other => Some(other.clone()),
         }
     }

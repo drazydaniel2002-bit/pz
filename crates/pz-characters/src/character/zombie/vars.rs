@@ -179,8 +179,17 @@ pub fn set<I: 'static>(var: CharVar, c: &mut GameCharacter<I>, value: &VariableV
 
 /// Whether a zombie slot has no setter; `None` for other slots.
 pub fn is_read_only(var: CharVar) -> Option<bool> {
-    let name = format!("{var:?}");
-    if !name.starts_with('Z') {
+    /// Whether the text written begins with a `Z`; the rest is not wanted.
+    struct StartsWithZ(bool);
+    impl std::fmt::Write for StartsWithZ {
+        fn write_str(&mut self, s: &str) -> std::fmt::Result {
+            self.0 = s.starts_with('Z');
+            Err(std::fmt::Error)
+        }
+    }
+    let mut name = StartsWithZ(false);
+    let _ = std::fmt::Write::write_fmt(&mut name, format_args!("{var:?}"));
+    if !name.0 {
         return None;
     }
     Some(!matches!(

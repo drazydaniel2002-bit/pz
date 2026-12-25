@@ -1175,7 +1175,8 @@ impl AnimationSet {
 
     /// `GetState`: a fresh empty state when missing (like the original).
     pub fn get_state(&self, name: &str) -> Rc<AnimState> {
-        self.states.get(&name.to_lowercase()).cloned().unwrap_or_else(|| Rc::new(AnimState::new("")))
+        // The keys are lower case, as most names asked for already are.
+        self.states.get(name).or_else(|| self.states.get(&name.to_lowercase())).cloned().unwrap_or_else(|| Rc::new(AnimState::new("")))
     }
 
     pub fn contains_state(&self, name: &str) -> bool {

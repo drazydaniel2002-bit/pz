@@ -178,7 +178,8 @@ impl Registry {
     }
 
     pub fn get(&self, location: &ResourceLocation) -> Option<Rc<RegistryKey>> {
-        self.by_location.get(&location.id()).cloned()
+        let is = |id: &str| id.split_once(':').is_some_and(|(ns, path)| ns == location.namespace && path == location.path);
+        self.by_location.get_hashed(location.java_hash(), is).cloned()
     }
 
     /// `X.get(ResourceLocation.of(id))`, the form script loaders use.

@@ -1991,6 +1991,7 @@ dependencies = [
  "pz-classfile",
  "pz-kahlua",
  "pz-scripts",
+ "rustc-hash 2.1.3",
 ]
 
 [[package]]
@@ -2039,6 +2040,7 @@ dependencies = [
  "pz-world-states",
  "pz-world3d",
  "pz-worldgen",
+ "rustc-hash 2.1.3",
  "sha2",
  "winit",
 ]

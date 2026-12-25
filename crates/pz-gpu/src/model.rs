@@ -1,7 +1,7 @@
 //! The 3D model pass: `basicEffect` pipelines, uploaded meshes and the
 //! per-draw uniform block.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 use std::rc::Rc;
 
 use bytemuck::{Pod, Zeroable};
@@ -135,8 +135,8 @@ pub struct ModelPipelines {
     pub module: wgpu::ShaderModule,
     pub uniform_layout: wgpu::BindGroupLayout,
     pub layout: wgpu::PipelineLayout,
-    pub pipelines: HashMap<ModelKey, wgpu::RenderPipeline>,
-    pub meshes: HashMap<u64, GpuMesh>,
+    pub pipelines: FxHashMap<ModelKey, wgpu::RenderPipeline>,
+    pub meshes: FxHashMap<u64, GpuMesh>,
 }
 
 impl ModelPipelines {
@@ -158,7 +158,7 @@ impl ModelPipelines {
             }),
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("model"), bind_group_layouts: &[Some(&uniform_layout), Some(texture_layout)], immediate_size: 0 });
-        ModelPipelines { module, uniform_layout, layout, pipelines: HashMap::new(), meshes: HashMap::new() }
+        ModelPipelines { module, uniform_layout, layout, pipelines: Default::default(), meshes: Default::default() }
     }
 
     pub fn ensure(&mut self, device: &wgpu::Device, main_format: wgpu::TextureFormat, key: ModelKey) {

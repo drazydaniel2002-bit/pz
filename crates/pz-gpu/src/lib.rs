@@ -35,7 +35,7 @@ mod world3d;
 mod state;
 mod thumbnail;
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 use std::sync::{Arc, Mutex};
 
 use bytemuck::{Pod, Zeroable};
@@ -352,8 +352,8 @@ pub struct Gpu {
     globals_layout: wgpu::BindGroupLayout,
     texture_layout: wgpu::BindGroupLayout,
     chunk_depth_layout: wgpu::BindGroupLayout,
-    pipelines: HashMap<PipeKey, wgpu::RenderPipeline>,
-    chunks: HashMap<u64, ChunkTarget>,
+    pipelines: FxHashMap<PipeKey, wgpu::RenderPipeline>,
+    chunks: FxHashMap<u64, ChunkTarget>,
     models: model::ModelPipelines,
     vehicles: vehicle::VehiclePipelines,
     /// `ModelOutlines`' textures and shaders.
@@ -362,7 +362,7 @@ pub struct Gpu {
     vision: vispoly::VisPipelines,
     world3d: world3d::World3dPipelines,
     /// Each uploaded texture's sampler state.
-    filters: HashMap<u32, Filter>,
+    filters: FxHashMap<u32, Filter>,
     /// glGenerateMipmap's downsampling pipeline and its source layout.
     mip_pipeline: wgpu::RenderPipeline,
     mip_layout: wgpu::BindGroupLayout,
@@ -371,22 +371,22 @@ pub struct Gpu {
     /// render textures' views by id.
     sky_pipeline: wgpu::RenderPipeline,
     sky_layout: wgpu::BindGroupLayout,
-    sky_targets: HashMap<u32, wgpu::TextureView>,
+    sky_targets: FxHashMap<u32, wgpu::TextureView>,
     /// Texture views by id, and bind groups sampling them GL_NEAREST.
-    views: HashMap<u32, wgpu::TextureView>,
-    nearest: HashMap<u32, wgpu::BindGroup>,
+    views: FxHashMap<u32, wgpu::TextureView>,
+    nearest: FxHashMap<u32, wgpu::BindGroup>,
     /// Derived samplers over the same uploaded image, keyed by effective
     /// state. Entries are retired with that texture's upload/version.
-    sampled: HashMap<(u32, Filter), wgpu::BindGroup>,
+    sampled: FxHashMap<(u32, Filter), wgpu::BindGroup>,
     offscreen: Option<OffscreenTarget>,
     /// Pixels a side drawn of the world for each one of the screen.
     world_scale: f32,
     /// `WeatherFxMask.fboMask` and `fboParticles`.
     weather: [Option<OffscreenTarget>; 2],
-    textures: HashMap<u32, wgpu::BindGroup>,
+    textures: FxHashMap<u32, wgpu::BindGroup>,
     /// `TextureData::version` of each uploaded texture.
-    versions: HashMap<u32, u32>,
-    samplers: HashMap<Filter, wgpu::Sampler>,
+    versions: FxHashMap<u32, u32>,
+    samplers: FxHashMap<Filter, wgpu::Sampler>,
     /// Bound for untextured quads; samples as 1.0 like `useTexture = 0`.
     white: Option<wgpu::BindGroup>,
     /// GL state carried across frames, like `GLState`.
@@ -653,29 +653,29 @@ impl Gpu {
             globals_layout,
             texture_layout,
             chunk_depth_layout,
-            pipelines: HashMap::new(),
-            chunks: HashMap::new(),
+            pipelines: Default::default(),
+            chunks: Default::default(),
             models,
             vehicles,
             outlines,
             vision,
             world3d,
-            filters: HashMap::new(),
+            filters: Default::default(),
             mip_pipeline,
             mip_layout,
             mip_sampler,
             sky_pipeline,
             sky_layout,
-            sky_targets: HashMap::new(),
-            views: HashMap::new(),
-            nearest: HashMap::new(),
-            sampled: HashMap::new(),
+            sky_targets: Default::default(),
+            views: Default::default(),
+            nearest: Default::default(),
+            sampled: Default::default(),
             offscreen: None,
             world_scale: 1.0,
             weather: [None, None],
-            textures: HashMap::new(),
-            versions: HashMap::new(),
-            samplers: HashMap::new(),
+            textures: Default::default(),
+            versions: Default::default(),
+            samplers: Default::default(),
             white: None,
             state: GlState::default(),
             state_stack: Vec::new(),
@@ -1343,9 +1343,11 @@ impl Gpu {
             pass.set_vertex_buffer(0, vbuf.slice(..));
             pass.set_index_buffer(ibuf.slice(..), wgpu::IndexFormat::Uint32);
             let white = self.white.as_ref().expect("white texture");
-            // The quads drawn last, if nothing else changed the pass since:
-            // what the next ones share with them stays set.
+            // The quads or the model drawn last, if nothing else changed the
+            // pass since: what the next ones share with them stays set.
             let mut last: Option<(&Batch, &wgpu::BindGroup, [u32; 4])> = None;
+            // The model whose vertices are bound in place of the quads'.
+            let mut bound: Option<u64> = None;
             for b in &batches[pass_desc.batches.clone()] {
                 let prev = last.take();
                 let [sx, sy, sw, sh] = match b.scissor {
@@ -1354,6 +1356,39 @@ impl Gpu {
                 };
                 if sw == 0 || sh == 0 {
                     continue;
+                }
+                let scissor = [sx, sy, sw, sh];
+                let same_viewport = prev.is_some_and(|(p, _, _)| (p.viewport, p.origin) == (b.viewport, b.origin));
+                let same_scissor = prev.is_some_and(|(_, _, s)| s == scissor);
+                if let Some((key, mesh, u)) = b.model {
+                    let (Some(p), Some(m)) = (self.models.pipelines.get(&key), self.models.meshes.get(&mesh)) else { continue };
+                    let tex = b.texture.and_then(|id| self.textures.get(&id)).unwrap_or(white);
+                    if !same_viewport {
+                        set_viewport(&mut pass, b, tw, th, scale, pass_desc.target != PassTarget::Main);
+                    }
+                    if !same_scissor {
+                        set_scissor(&mut pass, scissor, scale);
+                    }
+                    let model = prev.and_then(|(p, t, _)| Some((p.model?.0, t)));
+                    if model.is_none_or(|(k, _)| k != key) {
+                        pass.set_pipeline(p);
+                    }
+                    pass.set_bind_group(0, &mbind, &u.offsets());
+                    if !model.is_some_and(|(_, t)| std::ptr::eq(t, tex)) {
+                        pass.set_bind_group(1, tex, &[]);
+                    }
+                    if bound != Some(mesh) {
+                        pass.set_vertex_buffer(0, m.vertices.slice(..));
+                        pass.set_index_buffer(m.indices.slice(..), wgpu::IndexFormat::Uint32);
+                        bound = Some(mesh);
+                    }
+                    pass.draw_indexed(0..m.count, 0, 0..1);
+                    last = Some((b, tex, scissor));
+                    continue;
+                }
+                if bound.take().is_some() {
+                    pass.set_vertex_buffer(0, vbuf.slice(..));
+                    pass.set_index_buffer(ibuf.slice(..), wgpu::IndexFormat::Uint32);
                 }
                 if let Some(op) = b.vision {
                     let vispoly::Op::Blur { uniform, target, viewport } = op else { continue };
@@ -1426,21 +1461,6 @@ impl Gpu {
                     pass.set_index_buffer(ibuf.slice(..), wgpu::IndexFormat::Uint32);
                     continue;
                 }
-                if let Some((key, mesh, u)) = b.model {
-                    let (Some(p), Some(m)) = (self.models.pipelines.get(&key), self.models.meshes.get(&mesh)) else { continue };
-                    let tex = b.texture.and_then(|id| self.textures.get(&id)).unwrap_or(white);
-                    set_viewport(&mut pass, b, tw, th, scale, pass_desc.target != PassTarget::Main);
-                    set_scissor(&mut pass, [sx, sy, sw, sh], scale);
-                    pass.set_pipeline(p);
-                    pass.set_bind_group(0, &mbind, &u.offsets());
-                    pass.set_bind_group(1, tex, &[]);
-                    pass.set_vertex_buffer(0, m.vertices.slice(..));
-                    pass.set_index_buffer(m.indices.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..m.count, 0, 0..1);
-                    pass.set_vertex_buffer(0, vbuf.slice(..));
-                    pass.set_index_buffer(ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                    continue;
-                }
                 let tex = match b.tex2 {
                     Tex2::Chunk(id, linear) => match self.chunks.get(&id) {
                         Some(c) => {
@@ -1480,25 +1500,24 @@ impl Gpu {
                     let Some(t3) = self.textures.get(&id) else { continue };
                     pass.set_bind_group(3, t3, &[]);
                 }
-                let scissor = [sx, sy, sw, sh];
-                let same = |f: &dyn Fn(&Batch, &wgpu::BindGroup, [u32; 4]) -> bool| prev.is_some_and(|(p, t, s)| f(p, t, s));
-                if !same(&|p, _, _| (p.viewport, p.origin) == (b.viewport, b.origin)) {
+                let same = |f: &dyn Fn(&Batch, &wgpu::BindGroup) -> bool| prev.is_some_and(|(p, t, _)| p.model.is_none() && f(p, t));
+                if !same_viewport {
                     set_viewport(&mut pass, b, tw, th, scale, pass_desc.target != PassTarget::Main);
                 }
-                if !same(&|p, _, _| p.key == b.key) {
+                if !same(&|p, _| p.key == b.key) {
                     pass.set_pipeline(&self.pipelines[&b.key]);
                 }
-                if !same(&|p, _, _| p.globals == b.globals) {
+                if !same(&|p, _| p.globals == b.globals) {
                     pass.set_bind_group(0, &gbind, &[b.globals * GLOBALS_STRIDE as u32]);
                 }
-                if !same(&|_, t, _| std::ptr::eq(t, tex)) {
+                if !same(&|_, t| std::ptr::eq(t, tex)) {
                     pass.set_bind_group(1, tex, &[]);
                 }
-                if !same(&|p, _, _| p.stencil_ref == b.stencil_ref) {
+                if !same(&|p, _| p.stencil_ref == b.stencil_ref) {
                     pass.set_stencil_reference(b.stencil_ref);
                 }
-                if !same(&|_, _, s| s == scissor) {
-                    set_scissor(&mut pass, [sx, sy, sw, sh], scale);
+                if !same_scissor {
+                    set_scissor(&mut pass, scissor, scale);
                 }
                 pass.draw_indexed(b.indices.clone(), 0, 0..1);
                 last = Some((b, tex, scissor));
@@ -3053,6 +3072,9 @@ pub fn quad_indices(base: u32, c0: u32, c2: u32) -> [u32; 6] {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod model_tests;
 
 #[cfg(test)]
 mod sampled_sprite_tests;

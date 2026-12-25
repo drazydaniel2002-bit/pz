@@ -15,6 +15,11 @@ use pz_world::{IsoDirections, IsoGridSquare, SquareOwnerQueries, SquareRef};
 
 use crate::{StatesWorldAdapter, Thumper};
 
+/// Indices of `SpriteTables::walls`.
+const N: usize = 0;
+const W: usize = 1;
+const NW: usize = 2;
+
 fn oref(sq: &IsoGridSquare, o: &IsoObject) -> ObjectRef {
     ObjectRef {
         x: sq.x,
@@ -46,40 +51,39 @@ impl StatesWorldAdapter<'_> {
                 bn: sq.has_type(ty.stairsBN),
                 bw: sq.has_type(ty.stairsBW),
             },
-            wall_n: self.sq_flag(sq, "WallN"),
-            wall_w: self.sq_flag(sq, "WallW"),
+            wall_n: self.sq_wall(sq, N),
+            wall_w: self.sq_wall(sq, W),
             sloped_surface: sq.has_sloped_surface(),
             sloped_surface_height_max: sq.get_sloped_surface_height_max(),
         }
     }
 
-    /// `square.has(flag)` for a flag the tables may lack.
-    fn sq_flag(&self, sq: &IsoGridSquare, name: &str) -> bool {
-        self.sprites
-            .tables
-            .flag_from_string(name)
-            .is_some_and(|f| sq.has(f))
+    /// `square.has(flag)` for one of [`SpriteTables::walls`].
+    ///
+    /// [`SpriteTables::walls`]: pz_world::sprite::types::SpriteTables::walls
+    fn sq_wall(&self, sq: &IsoGridSquare, wall: usize) -> bool {
+        self.sprites.tables.walls[wall].is_some_and(|f| sq.has(f))
     }
 
     /// `square.getWallType()`.
     pub fn wall_type_of(&self, sq: &IsoGridSquare) -> i32 {
         let mut t = 0;
-        if self.sq_flag(sq, "WallN") {
+        if self.sq_wall(sq, N) {
             t |= 1;
         }
-        if self.sq_flag(sq, "WallW") {
+        if self.sq_wall(sq, W) {
             t |= 4;
         }
-        if self.sq_flag(sq, "WallNW") {
+        if self.sq_wall(sq, NW) {
             t |= 5;
         }
         if let Some(e) = sq.get_adjacent_square(IsoDirections::E, self.cell) {
-            if self.sq_flag(&e.borrow(), "WallW") || self.sq_flag(&e.borrow(), "WallNW") {
+            if self.sq_wall(&e.borrow(), W) || self.sq_wall(&e.borrow(), NW) {
                 t |= 8;
             }
         }
         if let Some(s) = sq.get_adjacent_square(IsoDirections::S, self.cell) {
-            if self.sq_flag(&s.borrow(), "WallN") || self.sq_flag(&s.borrow(), "WallNW") {
+            if self.sq_wall(&s.borrow(), N) || self.sq_wall(&s.borrow(), NW) {
                 t |= 2;
             }
         }

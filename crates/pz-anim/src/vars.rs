@@ -11,6 +11,7 @@
 //! code implements [`AnimationVariableSource`] over its own state; the
 //! callback slots of the original become computed values there.
 
+use rustc_hash::FxHashMap;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -30,15 +31,20 @@ impl AnimationVariableHandle {
             return None;
         }
         let key = java_trim(name);
-        static POOL: OnceLock<Mutex<(HashMap<String, AnimationVariableHandle>, i32)>> = OnceLock::new();
-        let mut pool = POOL.get_or_init(|| Mutex::new((HashMap::new(), 0))).lock().unwrap();
-        let lc = key.to_lowercase();
-        if let Some(h) = pool.0.get(&lc) {
+        /// The handles by lower-case name, and by each spelling asked for.
+        #[derive(Default)]
+        struct Pool {
+            handles: FxHashMap<String, AnimationVariableHandle>,
+            spelled: FxHashMap<String, AnimationVariableHandle>,
+        }
+        static POOL: OnceLock<Mutex<Pool>> = OnceLock::new();
+        let mut pool = POOL.get_or_init(Default::default).lock().unwrap();
+        if let Some(h) = pool.spelled.get(key) {
             return Some(h.clone());
         }
-        pool.1 += 1;
-        let h = AnimationVariableHandle { name: Arc::from(key), index: pool.1 };
-        pool.0.insert(lc, h.clone());
+        let next = pool.handles.len() as i32 + 1;
+        let h = pool.handles.entry(key.to_lowercase()).or_insert_with(|| AnimationVariableHandle { name: Arc::from(key), index: next }).clone();
+        pool.spelled.insert(key.to_string(), h.clone());
         Some(h)
     }
 

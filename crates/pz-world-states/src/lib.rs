@@ -641,6 +641,11 @@ pub struct StatesWorldAdapter<'a> {
     /// character's `PathFindBehavior2`), set with [`Self::with_path`];
     /// `None`: the path calls do nothing.
     path: Option<(&'a mut PathHost, &'a dyn PathWorldHooks)>,
+    /// The sprite constants path finding reads, from the first path on.
+    bits_tables: Option<pz_pathfind::square_bits::BitsTables>,
+    /// The chunks' saved vehicles, from the first question on: none is
+    /// added or moved while characters update.
+    parked: std::cell::OnceCell<Vec<vehicles::ParkedVehicle>>,
 }
 
 /// The characters a `pathToCharacter` goal is looked up in: the list the
@@ -688,7 +693,11 @@ impl<'a> StatesWorldAdapter<'a> {
         self.character_index::<I>();
         let (host, hooks) = self.path.as_mut()?;
         let bits_hooks = pz_pathfind::square_bits::DefaultBitsHooks;
-        let bits = pz_pathfind::square_bits::SquareBits::new(&*self.sprites, self.meta, &*self.cell, &bits_hooks).ok()?;
+        let tables = match self.bits_tables {
+            Some(t) => t,
+            None => *self.bits_tables.insert(pz_pathfind::square_bits::BitsTables::resolve(&self.sprites.tables).ok()?),
+        };
+        let bits = pz_pathfind::square_bits::SquareBits::with_tables(&*self.sprites, self.meta, &*self.cell, &bits_hooks, tables);
         let map = pz_pathfind::main_thread::MainThreadMap::new(&bits, &pz_pathfind::game_vehicle::NoVehicles);
         let list: &[Box<GameCharacter<I>>] = self
             .characters
@@ -732,6 +741,8 @@ impl<'a> StatesWorldAdapter<'a> {
             index: None,
             taken: Vec::new(),
             path: None,
+            bits_tables: None,
+            parked: Default::default(),
         }
     }
 
@@ -1292,7 +1303,8 @@ impl<I: 'static> StateWorld<I> for StatesWorldAdapter<'_> {
     }
 
     fn vehicle_between(&self, from: (f32, f32, f32), to: (f32, f32, f32)) -> bool {
-        vehicles::vehicle_between(self.cell, &*self.engine, from, to)
+        let parked = self.parked.get_or_init(|| vehicles::parked(self.cell, &*self.engine));
+        vehicles::vehicle_between(parked, &*self.engine, from, to)
     }
 
     fn vehicle_dist_squared(&self, vehicle: i16, x: f32, y: f32) -> f32 {
