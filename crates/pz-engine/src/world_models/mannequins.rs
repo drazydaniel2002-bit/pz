@@ -410,7 +410,7 @@ impl WorldModels {
                     desc.anim_set, man.female
                 )
             })?;
-            let mut player = AnimationPlayer::new(sd);
+            let mut player = a.animation_player(sd);
             pose(&mut player, set, &desc);
             let chars = pz_lua_api::bind_characters::shared_characters();
             let (group, hair_colors) = {

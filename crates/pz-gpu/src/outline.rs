@@ -28,12 +28,12 @@ pub const PASS_STRIDE: u64 = 256;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Op {
     /// A mesh into the mask: its layout, whether faces are culled, the
-    /// mesh, its `ModelUniforms` block and texture.
+    /// mesh, its blocks and texture.
     Solid {
         kind: MeshKind,
         cull: bool,
         mesh: u64,
-        uniform: u32,
+        uniform: crate::model::ModelBlock,
         texture: Option<u32>,
     },
     /// `aim_outline_h` (false) or `aim_outline_v` (true).

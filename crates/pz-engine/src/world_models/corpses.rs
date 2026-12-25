@@ -368,7 +368,7 @@ impl WorldModels {
                             spec.skeleton_mesh
                         )
                     })?;
-                let mut player = AnimationPlayer::new(sd);
+                let mut player = a.animation_player(sd);
                 pose(&mut player, set, &spec.dead);
                 let slot = ModelSlot::single_body(
                     &spec.mesh_name,
@@ -508,7 +508,7 @@ impl WorldModels {
                     let sd = a.skeleton(female, &set).ok_or_else(|| {
                         format!("corpse body skeleton is unavailable ({set_name}, female={female})")
                     })?;
-                    let mut player = AnimationPlayer::new(sd);
+                    let mut player = a.animation_player(sd);
                     pose(&mut player, set, &dead);
                     let bone_index = |n: &str| player.skinning_bone_index(n, -1);
                     let simple_clothing = pz_lua_api::bind_core::shared_core()

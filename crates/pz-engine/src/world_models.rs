@@ -60,6 +60,10 @@ struct Appearance {
     // models and initialise their textures. Keep the full values, so a
     // visual change does not disappear through a lossy hash.
     equipment: String,
+    /// `equipment` is that of a character with nothing in its hands,
+    /// attached or overridden by an action.
+    empty_handed: bool,
+    hide_weapon_model: bool,
     simple_clothing: bool,
     simple_weapon: bool,
 }
@@ -214,7 +218,9 @@ impl WorldModels {
             let sd = assets.skeleton(female, &set).ok_or_else(|| {
                 format!("character body skeleton is unavailable ({set_name}, female={female})")
             })?;
-            let mut player = AnimationPlayer::new(sd);
+            let mut player = assets.animation_player(sd);
+            // Players are read by their own simulation (hands, muzzle).
+            player.pose_on_demand = zombie;
             player.set_target_and_current_direction(chr.vars.forward_x, chr.vars.forward_y);
             let mut animator = AdvancedAnimator::new();
             animator.set_anim_set(Some(set));
@@ -340,21 +346,23 @@ impl WorldModels {
 
     /// Packed animation skeleton for `StateWorld::ballistics_skeleton`.
     pub fn ballistics_skeleton(
-        &self,
+        &mut self,
         id: i32,
     ) -> Option<pz_characters::character::firearm::TargetSkeleton> {
-        let model = self.characters.get(&id)?;
+        let model = self.characters.get_mut(&id)?;
+        model.player.ensure_pose();
         Some(crate::world_ragdolls::pack_target_skeleton(&model.player))
     }
 
     /// Primary hand model's `MUZZLE` attachment world position/direction for
     /// `StateWorld::muzzle_attachment`.
     pub fn muzzle_attachment(
-        &self,
+        &mut self,
         id: i32,
         chr_pos: [f32; 3],
     ) -> Option<pz_characters::character::firearm::MuzzleAttachment> {
-        let model = self.characters.get(&id)?;
+        let model = self.characters.get_mut(&id)?;
+        model.player.ensure_pose();
         let slot = model.slot.as_ref()?;
         let hand_idx = slot.primary_hand?;
         let inst = slot.instance(hand_idx);
@@ -394,11 +402,12 @@ impl WorldModels {
 
     /// Freezes a dying character's ragdoll pose into `IsoDeadBody.ragdoll`.
     pub fn corpse_ragdoll_bones(
-        &self,
+        &mut self,
         id: i32,
         ragdoll_fall: bool,
     ) -> Option<Vec<pz_world::save::visual::BoneTransform>> {
-        let model = self.characters.get(&id)?;
+        let model = self.characters.get_mut(&id)?;
+        model.player.ensure_pose();
         crate::world_ragdolls::freeze_corpse_ragdoll(&model.player, ragdoll_fall)
     }
 
@@ -553,6 +562,7 @@ impl WorldModels {
         if view.hidden {
             return None;
         }
+        model.player.ensure_pose();
         let lights = model.lights.entry(view.camera_index).or_default();
         lights.update(view.lighting);
         let frame = pz_character_model::render::CharacterFrame {
@@ -622,6 +632,14 @@ impl WorldModels {
     #[cfg(test)]
     pub(crate) fn test_assets(&mut self) -> &mut Assets {
         self.assets.get_or_insert_with(|| Assets::load(&self.game_dir, &self.fs, &self.tm).expect("a media folder"))
+    }
+
+    /// Draws without waiting for the textures nobody combines.
+    #[cfg(test)]
+    pub(crate) fn skip_test_textures(&mut self) {
+        for m in self.characters.values_mut() {
+            m.jobs = None;
+        }
     }
 
     #[cfg(test)]
@@ -953,6 +971,40 @@ fn equipment_key(
     ))
 }
 
+/// Whether an empty-handed zombie still looks like its model, without
+/// copying its clothes to find out: with a horde this is asked thousands of
+/// times a frame and the answer is nearly always yes. `false` only means
+/// that [`rebuild_if_changed`] has to compare everything.
+fn dressed_the_same(a: &mut Assets, model: &CharacterModel, chr: &LuaGameCharacter) -> bool {
+    let (Some(old), Some(human)) = (&model.appearance, &chr.human_visual) else {
+        return false;
+    };
+    let acting = || chr.character_actions.borrow().first().is_some_and(|x| x.borrow().override_hand_models);
+    if !model.zombie
+        || !old.empty_handed
+        || chr.items.primary_hand_item().is_some()
+        || chr.items.secondary_hand_item().is_some()
+        || !chr.zombie.attached_items.is_empty()
+        || chr.vars.hide_weapon_model != old.hide_weapon_model
+        || acting()
+    {
+        return false;
+    }
+    let core = pz_lua_api::bind_core::shared_core();
+    let core = core.borrow();
+    old.simple_clothing == core.is_option_simple_clothing_textures(true)
+        && old.simple_weapon == core.get_option_simple_weapon_textures()
+        && old.human == *human
+        && old.worn.len() == chr.zombie.item_visuals.len()
+        && old.worn.iter().zip(&chr.zombie.item_visuals).all(|(was, now)| {
+            let same_item = match (&was.clothing_item, &a.clothing_item(&now.clothing_item_name)) {
+                (Some(was), Some(now)) => Rc::ptr_eq(was, now) || was == now,
+                (was, now) => was.is_none() && now.is_none(),
+            };
+            same_item && was.visual == *now && was.body_location.is_none()
+        })
+}
+
 fn rebuild_if_changed(
     a: &mut Assets,
     model: &mut CharacterModel,
@@ -961,6 +1013,9 @@ fn rebuild_if_changed(
     fs: &Rc<RefCell<GameFs>>,
     retired: &mut Vec<Texture>,
 ) -> Result<(), String> {
+    if dressed_the_same(a, model, chr) {
+        return Ok(());
+    }
     let mut hv = chr
         .human_visual
         .clone()
@@ -1129,6 +1184,11 @@ fn rebuild_if_changed(
         human: hv.clone(),
         worn: visuals,
         equipment: equipment_key(&equipped, &*sm).map_err(|error| error.to_string())?,
+        empty_handed: equipped.primary.is_none()
+            && equipped.secondary.is_none()
+            && equipped.action.is_none()
+            && equipped.attached.is_empty(),
+        hide_weapon_model: equipped.hide_weapon_model,
         simple_clothing,
         simple_weapon,
     };

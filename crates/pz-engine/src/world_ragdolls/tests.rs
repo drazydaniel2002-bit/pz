@@ -242,7 +242,7 @@ fn shared_bullet_drives_ragdoll_builder_and_ballistics_through_states_world() {
             closing_windows: Vec::new(),
             rand: StandardRand,
             movers: Vec::new(),
-            models: RefCell::new(Some(&mut models)),
+            models: crate::world_update::LentModels::lend(Some(&mut models)),
             animation_time_delta: 0.016,
             floor_world: None,
             bullet: Some(bullet.clone()),

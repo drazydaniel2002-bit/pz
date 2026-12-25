@@ -613,6 +613,11 @@ impl AnimationTrack {
     /// `get(bone, pos, rot, scale)`: the sampled local transform.
     pub fn get(&mut self, bone: usize) -> (Vector3f, Quaternion, Vector3f) {
         let time = self.current_animation_time();
+        if !self.is_ragdoll() {
+            if let (Some(clip), Some(span)) = (&self.current_clip, self.pose.get_mut(bone)) {
+                Self::get_keyframe_span(clip, bone, time, span);
+            }
+        }
         let (mut pos, mut rot, mut scale) = match (&self.current_clip, self.pose.get(bone)) {
             (Some(clip), Some(span)) => span.lerp(clip.bone_frames(bone), time, self.interpolate),
             _ => (Vector3f::ZERO, Quaternion::IDENTITY, Vector3f::ONE),
@@ -688,7 +693,14 @@ impl AnimationTrack {
         self.update_pose();
     }
 
+    /// Finds the keyframes around the current time for every bone. Only the
+    /// ragdoll clip, whose keyframes change under the track, needs it here:
+    /// the others look theirs up when a bone is read ([`Self::get`]), so a
+    /// zombie nobody looks at does not pay for its sixty bones.
     fn update_pose(&mut self) {
+        if !self.is_ragdoll() {
+            return;
+        }
         let t = self.current_animation_time();
         let clip = self.current_clip.clone().unwrap();
         for n in 0..MAX_BONES {

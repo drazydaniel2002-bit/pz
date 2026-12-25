@@ -290,7 +290,7 @@ struct Batch {
     /// The seam mask (group 3).
     tex3: Option<u32>,
     /// A model draw: its pipeline, mesh and uniform block.
-    model: Option<(model::ModelKey, u64, u32)>,
+    model: Option<(model::ModelKey, u64, model::ModelBlock)>,
     /// A vehicle draw: its pipeline, mesh, uniform block and textures.
     vehicle: Option<(vehicle::VehicleKey, u64, u32, [u32; 10])>,
     /// An outline draw (`ModelOutlines`).
@@ -419,6 +419,7 @@ enum FrameBuffer {
     Outlines,
     Vehicles,
     Models,
+    Palettes,
     World3d,
     World3dVertices,
     Vertices,
@@ -1068,7 +1069,7 @@ impl Gpu {
             }
         }
         let world = f.world_end.zip(f.world_view);
-        let FrameBuilder { mut vertices, mut indices, mut globals, mut batches, passes, freed, model_uniforms, vehicle_uniforms, outline_uniforms, sky, mut vis_vertices, vis_uniforms, mut w3d_vertices, w3d_uniforms, .. } = f;
+        let FrameBuilder { mut vertices, mut indices, mut globals, mut batches, passes, freed, mut model_blocks, vehicle_uniforms, outline_uniforms, sky, mut vis_vertices, vis_uniforms, mut w3d_vertices, w3d_uniforms, .. } = f;
         let mut visbytes = vec![0u8; vis_uniforms.len().max(1) * vispoly::STRIDE as usize];
         for (i, u) in vis_uniforms.iter().enumerate() {
             let at = i * vispoly::STRIDE as usize;
@@ -1115,19 +1116,21 @@ impl Gpu {
                 resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &vehbuf, offset: 0, size: wgpu::BufferSize::new(std::mem::size_of::<vehicle::VehicleUniforms>() as u64) }),
             }],
         });
-        let mut mbytes = vec![0u8; model_uniforms.len().max(1) * model::MODEL_STRIDE as usize];
-        for (i, u) in model_uniforms.iter().enumerate() {
-            let at = i * model::MODEL_STRIDE as usize;
-            mbytes[at..at + std::mem::size_of::<model::ModelUniforms>()].copy_from_slice(bytemuck::bytes_of(u));
+        if model_blocks.uniforms.is_empty() {
+            model_blocks.uniforms.push(model::ModelUniforms::zeroed());
         }
-        let mbuf = self.frame_buffer(FrameBuffer::Models, &mbytes, wgpu::BufferUsages::UNIFORM);
+        if model_blocks.palettes.is_empty() {
+            model_blocks.palettes.push(model::Palette::zeroed());
+        }
+        let mbuf = self.frame_buffer(FrameBuffer::Models, bytemuck::cast_slice(&model_blocks.uniforms), wgpu::BufferUsages::UNIFORM);
+        let pbuf = self.frame_buffer(FrameBuffer::Palettes, bytemuck::cast_slice(&model_blocks.palettes), wgpu::BufferUsages::UNIFORM);
         let mbind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("models"),
             layout: &self.models.uniform_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &mbuf, offset: 0, size: wgpu::BufferSize::new(std::mem::size_of::<model::ModelUniforms>() as u64) }),
-            }],
+            entries: &[(0, &mbuf, model::MODEL_STRIDE), (1, &pbuf, model::PALETTE_STRIDE)].map(|(binding, buffer, size)| wgpu::BindGroupEntry {
+                binding,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer, offset: 0, size: wgpu::BufferSize::new(size) }),
+            }),
         });
         let mut w3bytes = vec![0u8; w3d_uniforms.len().max(1) * world3d::STRIDE as usize];
         for (i, u) in w3d_uniforms.iter().enumerate() {
@@ -1214,7 +1217,7 @@ impl Gpu {
                             let (Some(p), Some(m)) = (self.outlines.solid.get(&(kind, cull)), self.models.meshes.get(&mesh)) else { continue };
                             let tex = texture.and_then(|id| self.textures.get(&id)).unwrap_or(white);
                             pass.set_pipeline(p);
-                            pass.set_bind_group(0, &mbind, &[uniform * model::MODEL_STRIDE as u32]);
+                            pass.set_bind_group(0, &mbind, &uniform.offsets());
                             pass.set_bind_group(1, tex, &[]);
                             pass.set_vertex_buffer(0, m.vertices.slice(..));
                             pass.set_index_buffer(m.indices.slice(..), wgpu::IndexFormat::Uint32);
@@ -1429,7 +1432,7 @@ impl Gpu {
                     set_viewport(&mut pass, b, tw, th, scale, pass_desc.target != PassTarget::Main);
                     set_scissor(&mut pass, [sx, sy, sw, sh], scale);
                     pass.set_pipeline(p);
-                    pass.set_bind_group(0, &mbind, &[u * model::MODEL_STRIDE as u32]);
+                    pass.set_bind_group(0, &mbind, &u.offsets());
                     pass.set_bind_group(1, tex, &[]);
                     pass.set_vertex_buffer(0, m.vertices.slice(..));
                     pass.set_index_buffer(m.indices.slice(..), wgpu::IndexFormat::Uint32);
@@ -1762,8 +1765,7 @@ impl Gpu {
                     self.models.meshes.insert(d.mesh.id, m);
                 }
                 let flip = f.target != PassTarget::Main;
-                f.model_uniforms.push(model::ModelUniforms::new(d, flip));
-                let u = (f.model_uniforms.len() - 1) as u32;
+                let u = f.model_blocks.push(d, model::ModelUniforms::new(d, flip));
                 let key = model::ModelKey { kind: d.mesh.kind, pass: d.pass, target: f.target.kind() };
                 f.push_model(key, d.mesh.id, u, d.texture.as_ref().and_then(|t| t.id), &self.state);
             }
@@ -1923,8 +1925,7 @@ impl Gpu {
                 }
                 let mut u = model::ModelUniforms::new(draw, true);
                 u.tint = [color[0], color[1], color[2], 1.0];
-                f.model_uniforms.push(u);
-                let uniform = (f.model_uniforms.len() - 1) as u32;
+                let uniform = f.model_blocks.push(draw, u);
                 let cull = match draw.pass {
                     pz_render::model::ModelPass::Character { cull } | pz_render::model::ModelPass::AnimatedModel { cull } | pz_render::model::ModelPass::Item { cull } => cull,
                     // The mask pipeline culls GL_FRONT only.
@@ -2636,7 +2637,7 @@ struct FrameBuilder {
     world_scale: f32,
     /// The seam mask of the quad being pushed.
     tex3: Option<u32>,
-    model_uniforms: Vec<model::ModelUniforms>,
+    model_blocks: model::ModelBlocks,
     /// The frame's sky renders' uniforms.
     sky: Vec<SkyUniforms>,
     vehicle_uniforms: Vec<vehicle::VehicleUniforms>,
@@ -2679,7 +2680,7 @@ impl Default for FrameBuilder {
             world_scale: 1.0,
             world_view: None,
             tex3: None,
-            model_uniforms: Vec::new(),
+            model_blocks: Default::default(),
             sky: Vec::new(),
             vehicle_uniforms: Vec::new(),
             mvp: IDENTITY,
@@ -2868,7 +2869,7 @@ impl FrameBuilder {
     }
 
     /// A model draw as its own batch.
-    fn push_model(&mut self, key: model::ModelKey, mesh: u64, uniform: u32, texture: Option<u32>, st: &GlState) {
+    fn push_model(&mut self, key: model::ModelKey, mesh: u64, uniform: model::ModelBlock, texture: Option<u32>, st: &GlState) {
         if self.passes.last().is_none_or(|p| p.target != self.target) {
             let at = self.batches.len();
             self.passes.push(PassDesc { target: self.target, clear: false, mipmaps: false, scene: None, batches: at..at });

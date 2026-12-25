@@ -132,7 +132,7 @@ mod animation_bridge_tests {
                 closing_windows: Vec::new(),
                 rand: StandardRand,
                 movers: Vec::new(),
-                models: RefCell::new(Some(&mut models)),
+                models: LentModels::lend(Some(&mut models)),
                 animation_time_delta: 0.5,
                 floor_world: None,
                 bullet: None,
@@ -217,6 +217,43 @@ impl PlayerFirearmSnapshot {
 /// visibility from the renderer's lighting. The rest of
 /// `StatesEngine` (other characters by id, corpses, sounds, the path
 /// host) keeps its defaults: TODO(port): those owners.
+/// The animation players the states read and steer, while their owner is not
+/// updating them itself.
+pub(crate) enum LentModels<'a> {
+    None,
+    Lent(RefCell<&'a mut WorldModels>),
+    /// The owner updates a character and lets the states have the players in
+    /// between: while it is at it there are none.
+    Shared(&'a RefCell<WorldModels>),
+}
+
+impl<'a> LentModels<'a> {
+    pub(crate) fn lend(models: Option<&'a mut WorldModels>) -> Self {
+        models.map_or(LentModels::None, |m| LentModels::Lent(RefCell::new(m)))
+    }
+
+    /// The same loan for a shorter time (the `RefCell` keeps the compiler
+    /// from doing it by itself).
+    fn shorten<'b>(self) -> LentModels<'b>
+    where
+        'a: 'b,
+    {
+        match self {
+            LentModels::None => LentModels::None,
+            LentModels::Lent(m) => LentModels::Lent(RefCell::new(m.into_inner())),
+            LentModels::Shared(m) => LentModels::Shared(m),
+        }
+    }
+
+    fn with<R>(&self, f: impl FnOnce(&mut WorldModels) -> Option<R>) -> Option<R> {
+        match self {
+            LentModels::None => None,
+            LentModels::Lent(m) => f(&mut m.borrow_mut()),
+            LentModels::Shared(m) => f(&mut *m.try_borrow_mut().ok()?),
+        }
+    }
+}
+
 pub(crate) struct EngineStates<'a> {
     pub(crate) geometry: Option<&'a pz_lua_api::bind_world::GeometryChanges>,
     pub(crate) sim: Option<&'a FrameSim>,
@@ -228,7 +265,7 @@ pub(crate) struct EngineStates<'a> {
     /// The same animation players that the world draws, lent for this
     /// states-world call. Interior borrowing permits a non-consuming
     /// root-motion query through StateWorld's immutable query method.
-    pub(crate) models: RefCell<Option<&'a mut WorldModels>>,
+    pub(crate) models: LentModels<'a>,
     pub(crate) animation_time_delta: f32,
     pub(crate) floor_world: Option<Rc<RefCell<crate::floor_world::LiveFloorWorld>>>,
     pub(crate) bullet: Option<crate::world_vehicles::SharedBullet>,
@@ -444,64 +481,56 @@ impl StatesEngine for EngineStates<'_> {
     }
 
     fn thumps_this_frame(&mut self, chr: i32) -> i32 {
-        let mut models = self.models.borrow_mut();
-        let Some((player, animator)) = models.as_deref_mut().and_then(|m| m.animation_mut(chr))
-        else {
-            return 0;
-        };
-        pz_anim::CharacterAnim { player, animator }
-            .thumps_this_frame(true, self.animation_time_delta)
+        let dt = self.animation_time_delta;
+        self.models
+            .with(|m| {
+                let (player, animator) = m.animation_mut(chr)?;
+                Some(pz_anim::CharacterAnim { player, animator }.thumps_this_frame(true, dt))
+            })
+            .unwrap_or(0)
     }
     fn turn_alerted_enter(&mut self, chr: i32, target_angle: f32) {
-        let mut models = self.models.borrow_mut();
-        if let Some((player, animator)) = models.as_deref_mut().and_then(|m| m.animation_mut(chr)) {
+        self.models.with(|m| {
+            let (player, animator) = m.animation_mut(chr)?;
             pz_anim::CharacterAnim { player, animator }.turn_alerted_enter(target_angle);
-        }
+            Some(())
+        });
     }
     fn deferred_movement_step(
         &mut self,
         chr: i32,
         input: &pz_anim::DeferredMovementInput,
     ) -> Option<(f32, f32)> {
-        let mut models = self.models.borrow_mut();
-        let (player, animator) = models.as_deref_mut()?.animation_mut(chr)?;
-        pz_anim::CharacterAnim { player, animator }.deferred_movement_step(input)
+        self.models.with(|m| {
+            let (player, animator) = m.animation_mut(chr)?;
+            pz_anim::CharacterAnim { player, animator }.deferred_movement_step(input)
+        })
     }
     fn deferred_movement_length_sq(&self, chr: i32) -> f32 {
-        let mut models = self.models.borrow_mut();
-        models
-            .as_deref_mut()
-            .and_then(|m| m.animation_mut(chr))
-            .map_or(0.0, |(p, _)| p.deferred_movement(false).length_squared())
+        self.models
+            .with(|m| m.animation_mut(chr).map(|(p, _)| p.deferred_movement(false).length_squared()))
+            .unwrap_or(0.0)
     }
     fn contains_any_idle_nodes(&self, chr: i32) -> bool {
         self.models
-            .borrow()
-            .as_deref()
-            .and_then(|m| m.animation(chr))
-            .is_some_and(|(_, a)| a.contains_any_idle_nodes())
+            .with(|m| m.animation(chr).map(|(_, a)| a.contains_any_idle_nodes()))
+            .unwrap_or(false)
     }
     fn animation_player_ready(&self, chr: i32) -> bool {
         // A rig is inserted only after loading the actual body mesh's
         // skinning data. Texture preparation is a separate readiness.
         self.models
-            .borrow()
-            .as_deref()
-            .and_then(|m| m.animation(chr))
+            .with(|m| m.animation(chr).map(|_| ()))
             .is_some()
     }
     fn rendered_angle(&self, chr: i32) -> Option<f32> {
         self.models
-            .borrow()
-            .as_deref()
-            .and_then(|m| m.animation(chr))
-            .map(|(p, _)| p.rendered_angle())
+            .with(|m| m.animation(chr).map(|(p, _)| p.rendered_angle()))
     }
     fn primary_hand_model_ready(&self, chr: i32) -> bool {
         self.models
-            .borrow()
-            .as_deref()
-            .is_some_and(|m| m.primary_hand_model_ready(chr))
+            .with(|m| Some(m.primary_hand_model_ready(chr)))
+            .unwrap_or(false)
     }
     fn physics(&mut self) -> Option<&mut dyn pz_characters::character::firearm::PhysicsWorld> {
         self.bullet
@@ -527,9 +556,7 @@ impl StatesEngine for EngineStates<'_> {
             })
             .unwrap_or([0.0; 3]);
         self.models
-            .borrow()
-            .as_deref()
-            .and_then(|m| m.muzzle_attachment(chr, pos))
+            .with(|m| m.muzzle_attachment(chr, pos))
     }
     fn aim_reticle_iso(&self, chr: i32) -> (f32, f32) {
         use pz_characters::character::player::PlayerInput;
@@ -559,15 +586,11 @@ impl StatesEngine for EngineStates<'_> {
         chr: i32,
     ) -> Option<pz_characters::character::firearm::TargetSkeleton> {
         self.models
-            .borrow()
-            .as_deref()
-            .and_then(|m| m.ballistics_skeleton(chr))
+            .with(|m| m.ballistics_skeleton(chr))
     }
     fn ragdoll_pelvis(&self, chr: i32) -> Option<[f32; 3]> {
         self.models
-            .borrow()
-            .as_deref()
-            .and_then(|m| m.ragdoll_pelvis(chr))
+            .with(|m| m.ragdoll_pelvis(chr))
     }
 
     fn do_tree_noises(&mut self, _chr: i32, sq: (i32, i32, i32)) {
@@ -653,7 +676,7 @@ pub(crate) fn with_states_and_characters<R>(
     characters: Option<&mut Vec<LuaGameCharacter>>,
     f: impl FnOnce(&mut StatesWorldAdapter<'_>) -> R,
 ) -> Option<R> {
-    with_states_characters_and_path(sprites, runtime, models, sim, floor_world, characters, None, None, f)
+    with_states_characters_and_path(sprites, runtime, LentModels::lend(models), sim, floor_world, characters, None, None, f)
 }
 
 /// [`with_states_and_characters`] carrying a pre-borrow snapshot of the
@@ -673,7 +696,7 @@ fn with_states_for_player<R>(
     with_states_characters_and_path(
         sprites,
         runtime,
-        models,
+        LentModels::lend(models),
         sim,
         floor_world,
         characters,
@@ -735,7 +758,7 @@ impl pz_pathfind::mover::PathWorldHooks for EnginePathHooks<'_> {
 fn with_states_characters_and_path<R>(
     sprites: &Rc<RefCell<IsoSpriteManager>>,
     runtime: &mut StatesRuntime,
-    models: Option<&mut WorldModels>,
+    models: LentModels<'_>,
     sim: &FrameSim,
     floor_world: Option<&Rc<RefCell<crate::floor_world::LiveFloorWorld>>>,
     characters: Option<&mut Vec<LuaGameCharacter>>,
@@ -785,7 +808,7 @@ fn with_states_characters_and_path<R>(
             closing_windows,
             rand: StandardRand,
             movers,
-            models: RefCell::new(models),
+            models: models.shorten(),
             animation_time_delta,
             floor_world: floor_world.cloned(),
             bullet: crate::world_vehicles::shared_bullet(),
@@ -1375,7 +1398,7 @@ impl IsoWorld {
         let errors = sprites.as_mut().and_then(|sprites| with_states_characters_and_path(
             sprites,
             states_runtime,
-            models.as_mut(),
+            LentModels::lend(models.as_mut()),
             sim,
             floor_world.as_ref(),
             Some(zombies),
@@ -2274,7 +2297,7 @@ impl IsoWorld {
                     },
                 };
                 let ragdoll_bones = models
-                    .as_ref()
+                    .as_mut()
                     .and_then(|m| m.corpse_ragdoll_bones(*id, z.vars.ragdoll_fall));
                 if let Some(mut bullet) = crate::world_vehicles::shared_bullet() {
                     if let Some(mut target) = z.ballistics_target.take() {
@@ -2494,9 +2517,7 @@ impl IsoWorld {
         let players: Vec<LuaGameCharacterRef> = local_players().into_iter().flatten().collect();
         let lent = self.lend_players(&players);
         let mut dying = Vec::new();
-        for id in zombie_ids {
-            ids.push(id);
-            let Some(chr) = self.zombies.iter_mut().find(|z| z.id == id) else { continue };
+        for chr in self.zombies.iter_mut().filter(|c| !c.is_player()) {
             // `ModelManager.Add`: the zombie dresses before its body model
             // is built.
             if !models.contains_character(chr.id) {
@@ -2504,61 +2525,41 @@ impl IsoWorld {
                     errors.push(format!("ModelManager.dressInRandomOutfit: {e}"));
                 }
             }
-            let prepared = models.update_character_before_action_modifiers(chr, dt, days);
-            let update_res = prepared.and_then(|()| {
-                if let (Some(sprites), Some(wr)) =
-                    (self.sprites.as_ref(), self.ragdolls.as_mut())
-                {
-                    let mut out = None;
-                    let ran = with_states_and_characters(
-                        sprites,
-                        &mut self.states_runtime,
-                        None,
-                        sim,
-                        self.floor_world.as_ref(),
-                        Some(&mut self.zombies),
-                        |w| {
-                            let Some(mut z) = StateWorld::<LuaItem>::take_character(w, id) else {
-                                return;
-                            };
-                            let chars = chars.borrow();
-                            let cx = StateCx::new(&sm, &chars, sim, w);
-                            out = Some(models.finish_character_update_with_ragdoll(
-                                &mut z,
-                                dt,
-                                None,
-                                Some((wr, cx, sim.multiplier)),
-                            ));
-                            StateWorld::<LuaItem>::put_character(w, z);
-                        },
-                    );
-                    if let (Some(()), Some(res)) = (ran, out) {
-                        return res;
-                    }
-                }
-                let Some(chr) = self.zombies.iter_mut().find(|z| z.id == id) else {
-                    return Ok(Vec::new());
-                };
-                models.finish_character_update(chr, dt, None)
-            });
-            match update_res {
-                Ok(events) if !events.is_empty() => {
-                    if let Some(sprites) = self.sprites.as_ref() {
-                        let result = with_states_and_characters(
-                            sprites,
-                            &mut self.states_runtime,
-                            Some(&mut models),
-                            sim,
-                            self.floor_world.as_ref(),
-                            Some(&mut self.zombies),
-                            |w| {
-                                let Some(mut chr) = StateWorld::<LuaItem>::take_character(w, id) else {
-                                    return Ok(());
-                                };
+        }
+        ids.extend(&zombie_ids);
+        // One view of the world for the whole horde: it finds a character by
+        // its id, and making it costs a walk over all of them.
+        let shared_models = RefCell::new(models);
+        let IsoWorld { sprites, states_runtime, zombies, floor_world, ragdolls, .. } = self;
+        let ran = sprites.as_ref().and_then(|sprites| {
+            with_states_characters_and_path(
+                sprites,
+                states_runtime,
+                LentModels::Shared(&shared_models),
+                sim,
+                floor_world.as_ref(),
+                Some(&mut *zombies),
+                None,
+                None,
+                |w| {
+                    for &id in &zombie_ids {
+                        let Some(mut chr) = StateWorld::<LuaItem>::take_character(w, id) else { continue };
+                        let updated = {
+                            let mut models = shared_models.borrow_mut();
+                            models.update_character_before_action_modifiers(&mut chr, dt, days).and_then(|()| {
+                                let chars = chars.borrow();
+                                let ragdoll = ragdolls
+                                    .as_mut()
+                                    .map(|wr| (wr, StateCx::new(&sm, &chars, sim, &mut *w), sim.multiplier));
+                                models.finish_character_update_with_ragdoll(&mut chr, dt, None, ragdoll)
+                            })
+                        };
+                        let mut state = Ok(());
+                        match updated {
+                            Ok(events) if !events.is_empty() => {
                                 let chars = chars.borrow();
                                 let from = sim.events.borrow().len();
                                 let mut cx = StateCx::new(&sm, &chars, sim, &mut *w);
-                                let mut state = Ok(());
                                 for event in events {
                                     chr.on_anim_event(&event, &mut cx);
                                     state = cx.state_result();
@@ -2569,19 +2570,28 @@ impl IsoWorld {
                                 if died_since(sim, from) {
                                     dying.push(chr.id);
                                 }
-                                StateWorld::<LuaItem>::put_character(w, chr);
-                                state?;
-                                Ok::<_, pz_characters::character::state::StateFailure>(())
-                            },
-                        );
-                        if let Some(Err(error)) = result {
-                            host_error = Some(error);
-                            break;
+                            }
+                            Err(e) => errors.push(e),
+                            _ => {}
                         }
+                        StateWorld::<LuaItem>::put_character(w, chr);
+                        state?;
+                    }
+                    Ok::<_, pz_characters::character::state::StateFailure>(())
+                },
+            )
+        });
+        let mut models = shared_models.into_inner();
+        match ran {
+            Some(Ok(())) => {}
+            Some(Err(error)) => host_error = Some(error),
+            // No cell loaded: the animations still advance.
+            None => {
+                for chr in zombies.iter_mut().filter(|c| !c.is_player()) {
+                    if let Err(e) = models.update_character(chr, dt, days) {
+                        errors.push(e);
                     }
                 }
-                Err(e) => errors.push(e),
-                _ => {}
             }
         }
         self.return_players(&players, lent);
@@ -2665,7 +2675,7 @@ impl IsoWorld {
                 closing_windows,
                 rand: StandardRand,
                 movers,
-                models: RefCell::new(models.as_mut()),
+                models: LentModels::lend(models.as_mut()),
                 animation_time_delta,
                 floor_world: floor_world.clone(),
                 bullet: crate::world_vehicles::shared_bullet(),

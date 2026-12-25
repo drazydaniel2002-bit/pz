@@ -8,7 +8,6 @@
 struct Model {
     mvp: mat4x4<f32>,
     transform: mat4x4<f32>,
-    palette: array<mat4x4<f32>, 60>,
     light_dir: array<vec4<f32>, 5>,
     light_col: array<vec4<f32>, 5>,
     ambient: vec4<f32>,
@@ -18,9 +17,16 @@ struct Model {
     params: vec4<f32>,
     // UVScale, target y flip (-1 when drawing into a texture), unused.
     extra: vec4<f32>,
+    pad: array<vec4<f32>, 10>,
+};
+
+// The bones, shared by the draws of a character.
+struct Bones {
+    palette: array<mat4x4<f32>, 60>,
 };
 
 @group(0) @binding(0) var<uniform> m: Model;
+@group(0) @binding(1) var<uniform> bones: Bones;
 @group(1) @binding(0) var tex: texture_2d<f32>;
 @group(1) @binding(1) var tex_sampler: sampler;
 
@@ -47,10 +53,10 @@ fn vs_solid_static(@location(0) pos: vec3<f32>, @location(1) normal: vec3<f32>, 
 @vertex
 fn vs_solid_skinned(@location(0) pos: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) w: vec4<f32>, @location(3) idx: vec4<f32>, @location(4) uv: vec2<f32>) -> SolidOut {
     var bone = mat4x4<f32>(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0));
-    if (w.x > 0.0) { bone = bone + m.palette[i32(idx.x)] * w.x; }
-    if (w.y > 0.0) { bone = bone + m.palette[i32(idx.y)] * w.y; }
-    if (w.z > 0.0) { bone = bone + m.palette[i32(idx.z)] * w.z; }
-    if (w.w > 0.0) { bone = bone + m.palette[i32(idx.w)] * w.w; }
+    if (w.x > 0.0) { bone = bone + bones.palette[i32(idx.x)] * w.x; }
+    if (w.y > 0.0) { bone = bone + bones.palette[i32(idx.y)] * w.y; }
+    if (w.z > 0.0) { bone = bone + bones.palette[i32(idx.z)] * w.z; }
+    if (w.w > 0.0) { bone = bone + bones.palette[i32(idx.w)] * w.w; }
     var p = bone * vec4<f32>(pos, 1.0);
     p = vec4<f32>(p.xyz * m.params.y, p.w);
     return solid_finish(m.mvp * p, uv);

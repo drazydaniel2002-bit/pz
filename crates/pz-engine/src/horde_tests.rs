@@ -83,6 +83,8 @@ struct Phases {
     postupdate: Duration,
     models: Duration,
     paths: Duration,
+    draw: Duration,
+    draws: usize,
 }
 
 /// The registries a character's update reads (the original's field names;
@@ -340,9 +342,22 @@ impl Horde {
             pz_pathfind::service::PathfindService::new(0, 0, 1, 1, false),
         ));
         world.action_groups.insert(action_group());
+        for c in 0..5 {
+            let items = dir.join("media/clothing/clothingItems");
+            std::fs::create_dir_all(&items).unwrap();
+            let model = format!("<m_MaleModel>Skinned/Clothes_{c}</m_MaleModel><m_FemaleModel>Skinned/Clothes_{c}</m_FemaleModel>");
+            std::fs::write(
+                items.join(format!("Clothes_{c}.xml")),
+                format!("<clothingItem>{model}<textureChoices>Clothes_{c}</textureChoices></clothingItem>"),
+            )
+            .unwrap();
+        }
         let mut models = crate::world_models::WorldModels::new(&dir, fs, pz_lua_api::bind_render::textures());
         for set in ["zombie", "player"] {
             models.test_assets().insert_test_body(anim_set(set), skinning(), mesh());
+        }
+        for c in 0..5 {
+            models.test_assets().insert_test_mesh(&format!("skinned/clothes_{c}"), mesh());
         }
         world.models = Some(models);
 
@@ -408,8 +423,65 @@ impl Horde {
         phases.paths += t.elapsed();
     }
 
-    /// What every zombie did: place, facing, state, target and pose.
-    fn fingerprint(&self) -> u64 {
+    /// The world renderer's part of a character, for all of them.
+    fn draw(&mut self, phases: &mut Phases) {
+        let cam = pz_iso_render::Camera {
+            off_x: 0,
+            off_y: 0,
+            zoom: 1.0,
+            x: CENTRE,
+            y: CENTRE,
+            z: 0.0,
+            fix_jiggly_x: 0.0,
+            fix_jiggly_y: 0.0,
+            fix_jiggly_square_x: 0.0,
+            fix_jiggly_square_y: 0.0,
+        };
+        let camera = pz_iso_render::models::ModelCamera::new(&cam, 1920.0 * 2.0, 1080.0 * 2.0);
+        let models = self.world.models.as_mut().unwrap();
+        models.skip_test_textures();
+        let t = Instant::now();
+        for z in &self.world.zombies {
+            let lighting = pz_character_model::lights::LightContext {
+                x: z.vars.x,
+                y: z.vars.y,
+                z: z.vars.z,
+                result_lights: Vec::new(),
+                target_ambient: [1.0; 3],
+                outside: true,
+                in_room: false,
+                room_light_ids: Vec::new(),
+                player_index: None,
+                torch_strength: 0.0,
+                forward: [z.vars.forward_x, z.vars.forward_y],
+                multiplier: 1.0,
+            };
+            let view = crate::world_models::CharacterView {
+                camera: &camera,
+                camera_index: 0,
+                lighting: &lighting,
+                alpha: 1.0,
+                hidden: false,
+                height_above_floor: 0.0,
+                tick: 0,
+                thirty_fps_multiplier: 1.0,
+            };
+            phases.draws += models.render_character(z, &view).map_or(0, |o| o.draws.len());
+        }
+        phases.draw += t.elapsed();
+    }
+
+    /// Every zombie's bones at the last update, as drawing them needs.
+    fn pose(&mut self) {
+        let models = self.world.models.as_mut().unwrap();
+        for z in &self.world.zombies {
+            models.animation_mut(z.id).unwrap().0.ensure_pose();
+        }
+    }
+
+    /// What every zombie did: place, facing, state, target and, with
+    /// `poses`, its bones (after [`Self::pose`]).
+    fn fingerprint(&self, poses: bool) -> u64 {
         use std::hash::{Hash, Hasher};
         #[allow(deprecated)]
         let mut h = std::hash::SipHasher::new();
@@ -420,7 +492,7 @@ impl Horde {
             }
             z.vars.target.hash(&mut h);
             z.current_state_name().hash(&mut h);
-            if let Some((p, _)) = self.world.models.as_ref().and_then(|m| m.animation(z.id)) {
+            if let Some((p, _)) = self.world.models.as_ref().and_then(|m| m.animation(z.id)).filter(|_| poses) {
                 for m in p.model_transforms() {
                     for v in [m.m00, m.m01, m.m02, m.m10, m.m11, m.m12, m.m20, m.m21, m.m22, m.m30, m.m31, m.m32] {
                         v.to_bits().hash(&mut h);
@@ -472,7 +544,7 @@ fn mesh() -> pz_character_model::render::LoadedMesh {
             indices: vec![0, 1, 2],
         }),
         transform: None,
-        skeleton: None,
+        skeleton: Some(Rc::new(pz_anim::skeleton::Skeleton::from_skinning_data(&skinning()))),
         min_xyz: [0.0; 3],
         max_xyz: [1.0; 3],
     }
@@ -486,7 +558,7 @@ fn a_horde_chases_the_player() {
     for _ in 0..240 {
         h.frame(&mut p);
     }
-    println!("states {:?} errors {:?} fingerprint {:#x}", h.states(), h.world.errors, h.fingerprint());
+    println!("states {:?} errors {:?} fingerprint {:#x}", h.states(), h.world.errors, h.fingerprint(false));
     let moved = h
         .world
         .zombies
@@ -501,7 +573,12 @@ fn a_horde_chases_the_player() {
 #[test]
 #[ignore = "a measurement, not a check"]
 fn horde_cost_per_phase() {
-    for count in [100, 500, 1000, 2000] {
+    // `HORDE=300 …` measures one size (a profiler has no use for four).
+    let sizes = match std::env::var("HORDE") {
+        Ok(n) => vec![n.parse().unwrap()],
+        Err(_) => vec![100, 500, 1000, 2000],
+    };
+    for count in sizes {
         let mut h = Horde::new(count);
         let mut warm = Phases::default();
         for _ in 0..3 {
@@ -511,17 +588,20 @@ fn horde_cost_per_phase() {
         let mut p = Phases::default();
         for _ in 0..frames {
             h.frame(&mut p);
+            h.draw(&mut p);
         }
         let ms = |d: Duration| d.as_secs_f64() * 1000.0 / frames as f64;
         println!(
-            "{count:>5} zombies: update {:8.2} ms, postupdate {:8.2} ms, models {:8.2} ms, paths {:8.2} ms, total {:8.2} ms  {:?} {:#x}",
+            "{count:>5} zombies: update {:8.2} ms, postupdate {:8.2} ms, models {:8.2} ms, paths {:8.2} ms, draw {:8.2} ms ({} draws), total {:8.2} ms  {:?} {:#x}",
             ms(p.update),
             ms(p.postupdate),
             ms(p.models),
             ms(p.paths),
-            ms(p.update + p.postupdate + p.models + p.paths),
+            ms(p.draw),
+            p.draws / frames,
+            ms(p.update + p.postupdate + p.models + p.paths + p.draw),
             h.states(),
-            h.fingerprint(),
+            h.fingerprint(false),
         );
     }
 }
@@ -535,7 +615,26 @@ fn horde_fingerprints() {
     for second in 1..=10 {
         for _ in 0..60 {
             h.frame(&mut p);
+            h.pose();
         }
-        println!("print {second:>2} s {:#018x} {:?} {:?}", h.fingerprint(), h.states(), h.world.errors);
+        println!("print {second:>2} s {:#018x} {:?} {:?}", h.fingerprint(true), h.states(), h.world.errors);
     }
+}
+
+/// Not blending the bones of a zombie nobody sees changes nothing it does.
+#[test]
+fn a_horde_does_the_same_unseen() {
+    let mut p = Phases::default();
+    let mut seen = Horde::new(60);
+    for _ in 0..200 {
+        seen.frame(&mut p);
+        seen.pose();
+    }
+    let did = seen.fingerprint(false);
+    drop(seen);
+    let mut unseen = Horde::new(60);
+    for _ in 0..200 {
+        unseen.frame(&mut p);
+    }
+    assert_eq!(unseen.fingerprint(false), did);
 }

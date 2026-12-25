@@ -110,6 +110,9 @@ pub(crate) struct Assets {
     sets: HashMap<String, Rc<AnimationSet>>,
     /// Body skeleton with the clips, per sex.
     skeletons: HashMap<(bool, String), Rc<SkinningData>>,
+    /// What the animation players of each skeleton share, by its address
+    /// (the rig keeps the skeleton alive).
+    rigs: HashMap<*const SkinningData, Rc<pz_anim::SharedRig>>,
     /// Arbitrary skinned mesh skeletons (animals, etc.) with an anim set's clips.
     mesh_skeletons: HashMap<(String, String), Rc<SkinningData>>,
     clothing: HashMap<String, Option<Rc<ClothingItem>>>,
@@ -235,6 +238,7 @@ impl Assets {
             actions: ActionGroups::from_media(game_dir.join("media")),
             sets: HashMap::new(),
             skeletons: HashMap::new(),
+            rigs: HashMap::new(),
             mesh_skeletons: HashMap::new(),
             clothing: HashMap::new(),
         })
@@ -249,6 +253,11 @@ impl Assets {
             self.res.meshes.borrow_mut().insert((body.into(), false), Some(mesh.clone()));
         }
         self.sets.insert(name, Rc::new(set));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_test_mesh(&mut self, name: &str, mesh: LoadedMesh) {
+        self.res.meshes.borrow_mut().insert((name.into(), false), Some(mesh));
     }
 
     /// `AnimationSet.GetAnimationSet(name)`: `media/AnimSets/<name>`.
@@ -304,6 +313,17 @@ impl Assets {
         let sd = Rc::new(sd);
         self.skeletons.insert(key, sd.clone());
         Some(sd)
+    }
+
+    /// An animation player for `skeleton`, sharing its bones and clips with
+    /// the others.
+    pub(crate) fn animation_player(&mut self, skeleton: Rc<SkinningData>) -> pz_anim::AnimationPlayer {
+        let rig = self
+            .rigs
+            .entry(Rc::as_ptr(&skeleton))
+            .or_insert_with(|| pz_anim::SharedRig::new(skeleton))
+            .clone();
+        pz_anim::AnimationPlayer::with_rig(rig)
     }
 
     /// Loads the `Skinned/MaleBody` skeleton and `Bob/Bob_TPose` clip used by
@@ -390,6 +410,9 @@ impl Assets {
     pub(crate) fn clothing_item(&mut self, name: &str) -> Option<Rc<ClothingItem>> {
         if name.trim().is_empty() {
             return None;
+        }
+        if let Some(known) = self.clothing.get(name) {
+            return known.clone();
         }
         let path = self
             .media

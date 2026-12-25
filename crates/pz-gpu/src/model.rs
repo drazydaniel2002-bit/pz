@@ -2,38 +2,43 @@
 //! per-draw uniform block.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use bytemuck::{Pod, Zeroable};
 use pz_render::model::{MeshData, MeshKind, ModelDraw, ModelPass, MAX_BONES};
 
 use crate::state::{self, TargetKind};
 
-/// The `Model` uniform block of model.wgsl.
+/// The `Model` uniform block of model.wgsl, padded to the 256-byte
+/// alignment uniform blocks are bound at.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub struct ModelUniforms {
     pub mvp: [[f32; 4]; 4],
     pub transform: [[f32; 4]; 4],
-    pub palette: [[[f32; 4]; 4]; MAX_BONES],
     pub light_dir: [[f32; 4]; 5],
     pub light_col: [[f32; 4]; 5],
     pub ambient: [f32; 4],
     pub tint: [f32; 4],
     pub params: [f32; 4],
     pub extra: [f32; 4],
+    pad: [[f32; 4]; 10],
 }
 
-/// Uniform blocks are bound at 256-byte aligned offsets.
-pub const MODEL_STRIDE: u64 = (std::mem::size_of::<ModelUniforms>() as u64).div_ceil(256) * 256;
+/// The `Palette` uniform block. It has a block of its own because the body
+/// and every piece of clothing of a character move with the same bones:
+/// most of what a character needs on the GPU is this, once.
+pub type Palette = [[[f32; 4]; 4]; MAX_BONES];
+
+pub const MODEL_STRIDE: u64 = std::mem::size_of::<ModelUniforms>() as u64;
+pub const PALETTE_STRIDE: u64 = std::mem::size_of::<Palette>() as u64;
+const _: () = assert!(MODEL_STRIDE % 256 == 0 && PALETTE_STRIDE % 256 == 0);
 
 impl ModelUniforms {
     pub fn new(d: &ModelDraw, flip_y: bool) -> Self {
         let mut u = ModelUniforms::zeroed();
         u.mvp = d.mvp;
         u.transform = d.transform;
-        for (dst, src) in u.palette.iter_mut().zip(d.palette.iter()) {
-            *dst = *src;
-        }
         for i in 0..5 {
             let l = d.lights[i];
             u.light_dir[i] = [l.direction[0], l.direction[1], l.direction[2], 0.0];
@@ -44,6 +49,53 @@ impl ModelUniforms {
         u.params = [d.target_depth, d.final_scale, d.hue, d.alpha];
         u.extra = [d.uv_scale[0], d.uv_scale[1], if flip_y { -1.0 } else { 1.0 }, 0.0];
         u
+    }
+}
+
+/// The frame's model blocks and palettes.
+#[derive(Default)]
+pub struct ModelBlocks {
+    pub uniforms: Vec<ModelUniforms>,
+    pub palettes: Vec<Palette>,
+    /// The palette of the last skinned draw and where it is: a character's
+    /// draws come one after another and share it.
+    last: Option<(Rc<Vec<[[f32; 4]; 4]>>, u32)>,
+}
+
+/// Where a draw's blocks are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ModelBlock {
+    uniform: u32,
+    palette: u32,
+}
+
+impl ModelBlock {
+    /// The dynamic offsets of the `Model` and `Palette` bindings.
+    pub fn offsets(self) -> [u32; 2] {
+        [self.uniform * MODEL_STRIDE as u32, self.palette * PALETTE_STRIDE as u32]
+    }
+}
+
+impl ModelBlocks {
+    pub fn push(&mut self, d: &ModelDraw, u: ModelUniforms) -> ModelBlock {
+        self.uniforms.push(u);
+        let uniform = (self.uniforms.len() - 1) as u32;
+        let palette = match (&self.last, d.mesh.kind) {
+            // Nothing reads it.
+            (_, MeshKind::Static | MeshKind::StaticUv2) => 0,
+            (Some((p, at)), _) if Rc::ptr_eq(p, &d.palette) => *at,
+            _ => {
+                let mut palette = Palette::zeroed();
+                for (dst, src) in palette.iter_mut().zip(d.palette.iter()) {
+                    *dst = *src;
+                }
+                self.palettes.push(palette);
+                let at = (self.palettes.len() - 1) as u32;
+                self.last = Some((d.palette.clone(), at));
+                at
+            }
+        };
+        ModelBlock { uniform, palette }
     }
 }
 
@@ -92,16 +144,18 @@ impl ModelPipelines {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("basicEffect"), source: wgpu::ShaderSource::Wgsl(include_str!("model.wgsl").into()) });
         let uniform_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("model"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: true,
-                    min_binding_size: wgpu::BufferSize::new(std::mem::size_of::<ModelUniforms>() as u64),
-                },
-                count: None,
-            }],
+            entries: &[(0, wgpu::ShaderStages::VERTEX_FRAGMENT, MODEL_STRIDE), (1, wgpu::ShaderStages::VERTEX, PALETTE_STRIDE)].map(|(binding, visibility, size)| {
+                wgpu::BindGroupLayoutEntry {
+                    binding,
+                    visibility,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: true,
+                        min_binding_size: wgpu::BufferSize::new(size),
+                    },
+                    count: None,
+                }
+            }),
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("model"), bind_group_layouts: &[Some(&uniform_layout), Some(texture_layout)], immediate_size: 0 });
         ModelPipelines { module, uniform_layout, layout, pipelines: HashMap::new(), meshes: HashMap::new() }
