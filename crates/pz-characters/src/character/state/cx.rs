@@ -124,6 +124,24 @@ pub trait StateWorld<I> {
         Vec::new()
     }
 
+    /// The ids of the players among the world's characters (the ones out
+    /// with [`Self::take_character`] can be among them).
+    fn players(&mut self) -> Vec<i32>
+    where
+        I: 'static,
+    {
+        let ids = self.characters_near(0.0, 0.0, 0.0, f32::MAX);
+        let mut players = Vec::new();
+        for id in ids {
+            if let Some(c) = self.character_mut(id) {
+                if c.is_player() {
+                    players.push(id);
+                }
+            }
+        }
+        players
+    }
+
     /// `getCell().getGridSquare(x, y, z)`.
     fn square(&self, _x: i32, _y: i32, _z: i32) -> Option<SquareInfo> {
         None

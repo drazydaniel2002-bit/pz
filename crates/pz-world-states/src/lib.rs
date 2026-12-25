@@ -53,6 +53,8 @@ pub use population::{population_host, population_view, real_zombie_on_square};
 pub use query::Env;
 pub use vehicles::{VehicleBox, VehicleGeometry};
 
+mod character_index;
+
 use std::collections::HashMap;
 
 use pz_characters::character::state::{
@@ -62,6 +64,7 @@ use pz_characters::character::state::{
 use pz_characters::character::player::context::{ContextQuery, ContextSpecial};
 use pz_characters::character::player::ContextualAction;
 use pz_characters::GameCharacter;
+use character_index::CharacterIndex;
 use pz_pathfind::behavior::{BehaviorResult, CharacterLookup, PathFindBehavior2};
 use pz_pathfind::host::{PathEnv, PathHost};
 use pz_pathfind::mover::{CharacterView, MoverId, ObjectRef, PathMover, PathWorldHooks};
@@ -630,6 +633,8 @@ pub struct StatesWorldAdapter<'a> {
     /// `Vec<GameCharacter<I>>`, set with [`Self::with_characters`]); `None`:
     /// no other characters.
     characters: Option<&'a mut dyn std::any::Any>,
+    /// Where each of `characters` is, from the first question on.
+    index: Option<CharacterIndex>,
     /// The list index of each character out with `take_character`.
     taken: Vec<(i32, usize)>,
     /// The world's path finding (`PathfindNative.instance` and each
@@ -640,11 +645,16 @@ pub struct StatesWorldAdapter<'a> {
 
 /// The characters a `pathToCharacter` goal is looked up in: the list the
 /// adapter reaches by id. The character that asks is out of it.
-struct ListLookup<'l, I: 'static>(&'l [GameCharacter<I>]);
+struct ListLookup<'l, I: 'static>(&'l [GameCharacter<I>], Option<&'l CharacterIndex>);
 
 impl<I: 'static> CharacterLookup for ListLookup<'_, I> {
     fn character(&self, id: MoverId) -> Option<&dyn CharacterView> {
-        self.0.iter().find(|c| c.mover_id_of() == id).map(|c| c as &dyn CharacterView)
+        let c = match self.1 {
+            // A mover id carries the object id in its low half.
+            Some(index) => self.0.get(index.find(self.0, id.0 as u32 as i32)?).filter(|c| c.mover_id_of() == id),
+            None => self.0.iter().find(|c| c.mover_id_of() == id),
+        };
+        c.map(|c| c as &dyn CharacterView)
     }
 }
 
@@ -658,6 +668,7 @@ impl<'a> StatesWorldAdapter<'a> {
     /// `take_character`, `characters_near`).
     pub fn with_characters<I: 'static>(mut self, characters: &'a mut Vec<GameCharacter<I>>) -> Self {
         self.characters = Some(characters);
+        self.index = None;
         self
     }
 
@@ -674,6 +685,7 @@ impl<'a> StatesWorldAdapter<'a> {
         &mut self,
         f: impl FnOnce(&mut PathHost, &PathEnv<'_, '_, '_, IsoCell>) -> R,
     ) -> Option<R> {
+        self.character_index::<I>();
         let (host, hooks) = self.path.as_mut()?;
         let bits_hooks = pz_pathfind::square_bits::DefaultBitsHooks;
         let bits = pz_pathfind::square_bits::SquareBits::new(&*self.sprites, self.meta, &*self.cell, &bits_hooks).ok()?;
@@ -688,13 +700,16 @@ impl<'a> StatesWorldAdapter<'a> {
             world: *hooks,
             vehicles: &pz_pathfind::behavior::NoVehicleScripts,
             seating: &pz_pathfind::behavior::NoSeating,
-            characters: &ListLookup(list),
+            characters: &ListLookup(list, self.index.as_ref()),
         };
         Some(f(host, &env))
     }
 
-    fn character_list<I: 'static>(&mut self) -> Option<&mut Vec<GameCharacter<I>>> {
-        self.characters.as_deref_mut()?.downcast_mut()
+    /// The list with its index, made on the first question.
+    fn character_index<I: 'static>(&mut self) -> Option<(&mut Vec<GameCharacter<I>>, &mut CharacterIndex)> {
+        let list: &mut Vec<GameCharacter<I>> = self.characters.as_deref_mut()?.downcast_mut()?;
+        let index = self.index.get_or_insert_with(|| CharacterIndex::new(list));
+        Some((list, index))
     }
 
     pub fn new(
@@ -714,6 +729,7 @@ impl<'a> StatesWorldAdapter<'a> {
             engine,
             sounds: None,
             characters: None,
+            index: None,
             taken: Vec::new(),
             path: None,
         }
@@ -932,7 +948,10 @@ impl<I: 'static> StateWorld<I> for StatesWorldAdapter<'_> {
     }
 
     fn character_mut(&mut self, id: i32) -> Option<&mut GameCharacter<I>> {
-        self.character_list::<I>()?.iter_mut().find(|c| c.id == id)
+        let (list, index) = self.character_index::<I>()?;
+        let i = index.find(list, id)?;
+        index.lent(i);
+        list.get_mut(i)
     }
     fn path_to_location(&mut self, chr: &mut dyn PathMover, x: i32, y: i32, z: i32) {
         if let Some((host, _)) = self.path.as_mut() {
@@ -983,9 +1002,10 @@ impl<I: 'static> StateWorld<I> for StatesWorldAdapter<'_> {
     /// The last character fills the taken one's place, so a take and its
     /// put are O(1) (the zombie update takes every zombie each frame).
     fn take_character(&mut self, id: i32) -> Option<GameCharacter<I>> {
-        let list = self.character_list::<I>()?;
-        let i = list.iter().position(|c| c.id == id)?;
+        let (list, index) = self.character_index::<I>()?;
+        let i = index.find(list, id)?;
         let chr = list.swap_remove(i);
+        index.taken(list, id, i);
         self.taken.push((id, i));
         Some(chr)
     }
@@ -994,17 +1014,23 @@ impl<I: 'static> StateWorld<I> for StatesWorldAdapter<'_> {
     /// list order exactly.
     fn put_character(&mut self, chr: GameCharacter<I>) {
         let at = self.taken.iter().rposition(|t| t.0 == chr.id).map(|k| self.taken.remove(k).1);
-        let Some(list) = self.character_list::<I>() else { return };
+        let Some((list, index)) = self.character_index::<I>() else { return };
         list.push(chr);
         let last = list.len() - 1;
-        if let Some(i) = at.filter(|i| *i < last) {
-            list.swap(i, last);
-        }
+        let i = at.filter(|i| *i < last).unwrap_or(last);
+        list.swap(i, last);
+        index.put(list, i);
+    }
+    fn players(&mut self) -> Vec<i32> {
+        self.character_index::<I>().map_or(Vec::new(), |(_, index)| index.players().to_vec())
     }
     fn characters_near(&self, x: f32, y: f32, _z: f32, radius: f32) -> Vec<i32> {
         let Some(list) = self.characters.as_deref().and_then(|c| c.downcast_ref::<Vec<GameCharacter<I>>>()) else {
             return Vec::new();
         };
+        if let Some(index) = &self.index {
+            return index.near(list, x, y, radius);
+        }
         list.iter()
             .filter(|c| {
                 let (dx, dy) = (c.vars.x - x, c.vars.y - y);

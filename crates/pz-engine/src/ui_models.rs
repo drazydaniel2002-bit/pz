@@ -240,6 +240,17 @@ impl Assets {
         })
     }
 
+    /// Stands `sd` in for both bodies, posed by `set`, without game files.
+    #[cfg(test)]
+    pub(crate) fn insert_test_body(&mut self, set: AnimationSet, sd: SkinningData, mesh: LoadedMesh) {
+        let (sd, name) = (Rc::new(sd), set.name.to_lowercase());
+        for (female, body) in [(false, "skinned/malebody"), (true, "skinned/femalebody")] {
+            self.skeletons.insert((female, name.clone()), sd.clone());
+            self.res.meshes.borrow_mut().insert((body.into(), false), Some(mesh.clone()));
+        }
+        self.sets.insert(name, Rc::new(set));
+    }
+
     /// `AnimationSet.GetAnimationSet(name)`: `media/AnimSets/<name>`.
     pub(crate) fn anim_set(&mut self, name: &str) -> Rc<AnimationSet> {
         let dir = self.game_dir.join("media").join("AnimSets").join(name);

@@ -61,7 +61,7 @@ pub use animset::{
 };
 pub use clip::{AnimClip, Keyframe};
 pub use state_hooks::{CharacterAnim, DeferredMovementInput, StateAnimHooks};
-pub use player::{AnimDebugOptions, AnimationPlayer, LayerBinding, StartAnimTrackParameters};
+pub use player::{AnimDebugOptions, AnimationPlayer, LayerBinding, SharedRig, StartAnimTrackParameters};
 pub use track::{AnimationTrack, TrackEvent, TrackEventKind, TrackId, TrackListener};
 pub use vars::{AnimationVariableHandle, AnimationVariableReference, AnimationVariableSource, MapVariableSource, VariableValue};
 

@@ -9,6 +9,8 @@
 //! `getHeadSquare()` is only set while a zombie climbs through a window and
 //! is not ported, so `couldSeeHeadSquare` and `canSeeHeadSquare` are false.
 
+use std::collections::HashSet;
+
 use pz_scripts::{ScriptManager, ScriptResult};
 
 use crate::character::state::StateCx;
@@ -38,7 +40,7 @@ impl<I: 'static> GameCharacter<I> {
     /// players[i])` for each local player in the world's character list.
     pub fn update_seen_visibility(&mut self, cx: &mut StateCx<'_, I>) -> ScriptResult {
         let mut players = Vec::new();
-        for id in cx.world.characters_near(self.vars.x, self.vars.y, self.vars.z, f32::MAX) {
+        for id in cx.world.players() {
             if let Some(c) = cx.world.character_mut(id) {
                 if c.is_player() && !c.is_animal() && (0..4).contains(&c.player.player_index) {
                     players.push((id, c.player.player_index));
@@ -145,7 +147,8 @@ pub fn update_player_los<I: 'static>(id: i32, cx: &mut StateCx<'_, I>) -> Script
     let asleep = p.is_asleep();
     let ghost = p.is_ghost_mode(ctx);
     let range = p.detection_range(sm, chars)?;
-    let last_spotted = p.player.last_spotted.clone();
+    // Membership only: a horde makes the list long.
+    let mut last_spotted: HashSet<i32> = p.player.last_spotted.iter().copied().collect();
     let mut closest = p.player.closest_zombie;
     let player_room = cx.world.square_room(p_sq);
     let mut n = Counts::default();
@@ -258,7 +261,7 @@ pub fn update_player_los<I: 'static>(id: i32, cx: &mut StateCx<'_, I>) -> Script
     }
     let mut zombies = 0;
     for &(s, zombie) in &spotted {
-        if !p.player.last_spotted.contains(&s) {
+        if last_spotted.insert(s) {
             p.player.last_spotted.push(s);
         }
         if zombie {

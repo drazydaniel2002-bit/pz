@@ -203,10 +203,44 @@ impl LiveAnimationTrackEntries {
     }
 }
 
-/// `AnimationPlayer`.
-pub struct AnimationPlayer {
+/// What every player of one model reads and none of them changes: the
+/// skeleton and the model's clips, converted the first time one is played.
+/// Characters with the same body share one, so a horde does not hold a copy
+/// of every clip per zombie.
+pub struct SharedRig {
     skinning: Rc<SkinningData>,
     skeleton: Rc<Skeleton>,
+    clips: RefCell<HashMap<String, Rc<AnimClip>>>,
+}
+
+impl SharedRig {
+    pub fn new(skinning: Rc<SkinningData>) -> Rc<SharedRig> {
+        Rc::new(SharedRig {
+            skeleton: Rc::new(Skeleton::from_skinning_data(&skinning)),
+            skinning,
+            clips: RefCell::default(),
+        })
+    }
+
+    pub fn skinning_data(&self) -> &Rc<SkinningData> {
+        &self.skinning
+    }
+
+    fn clip(&self, name: &str) -> Option<Rc<AnimClip>> {
+        if let Some(c) = self.clips.borrow().get(name) {
+            return Some(c.clone());
+        }
+        let c = Rc::new(AnimClip::from_model(self.skinning.animation_clips.get(name)?));
+        self.clips.borrow_mut().insert(name.to_string(), c.clone());
+        Some(c)
+    }
+}
+
+/// `AnimationPlayer`.
+pub struct AnimationPlayer {
+    rig: Rc<SharedRig>,
+    skeleton: Rc<Skeleton>,
+    /// The clips given to this player alone ([`Self::add_clip`]).
     clip_cache: HashMap<String, Rc<AnimClip>>,
     bone_transforms_need_first_frame: bool,
     bone_transforms_time_delta: f32,
@@ -271,10 +305,16 @@ pub struct AnimationPlayer {
 impl AnimationPlayer {
     /// `AnimationPlayer.alloc(model)` for a model whose `tag` is `skinning`.
     pub fn new(skinning: Rc<SkinningData>) -> AnimationPlayer {
-        let skeleton = Rc::new(Skeleton::from_skinning_data(&skinning));
+        Self::with_rig(SharedRig::new(skinning))
+    }
+
+    /// [`Self::new`] sharing the skeleton and clips of the other players of
+    /// the model.
+    pub fn with_rig(rig: Rc<SharedRig>) -> AnimationPlayer {
+        let skeleton = rig.skeleton.clone();
         let n = skeleton.num_bones();
         AnimationPlayer {
-            skinning,
+            rig,
             skeleton,
             clip_cache: HashMap::new(),
             bone_transforms_need_first_frame: true,
@@ -329,12 +369,12 @@ impl AnimationPlayer {
 
     /// `setModel` with a different skinning data (`initSkinningData`).
     pub fn set_skinning_data(&mut self, skinning: Rc<SkinningData>) {
-        if Rc::ptr_eq(&skinning, &self.skinning) {
+        if Rc::ptr_eq(&skinning, &self.rig.skinning) {
             return;
         }
         self.reset();
-        self.skeleton = Rc::new(Skeleton::from_skinning_data(&skinning));
-        self.skinning = skinning;
+        self.rig = SharedRig::new(skinning);
+        self.skeleton = self.rig.skeleton.clone();
         self.clip_cache.clear();
         let n = self.skeleton.num_bones();
         self.model_transforms.resize(n, Matrix4f::IDENTITY);
@@ -346,7 +386,7 @@ impl AnimationPlayer {
     }
 
     pub fn skinning_data(&self) -> &Rc<SkinningData> {
-        &self.skinning
+        &self.rig.skinning
     }
 
     pub fn skeleton(&self) -> &Rc<Skeleton> {
@@ -359,7 +399,7 @@ impl AnimationPlayer {
 
     /// `getSkinningBoneIndex`.
     pub fn skinning_bone_index(&self, name: &str, default: i32) -> i32 {
-        self.skinning.bone_indices.get(name).copied().unwrap_or(default)
+        self.rig.skinning.bone_indices.get(name).copied().unwrap_or(default)
     }
 
     /// Adds (or replaces) a clip the player can play by name, alongside the
@@ -373,9 +413,7 @@ impl AnimationPlayer {
         if let Some(c) = self.clip_cache.get(name) {
             return Some(c.clone());
         }
-        let c = Rc::new(AnimClip::from_model(self.skinning.animation_clips.get(name)?));
-        self.clip_cache.insert(name.to_string(), c.clone());
-        Some(c)
+        self.rig.clip(name)
     }
 
     // ---- set-up ----

@@ -620,6 +620,11 @@ impl WorldModels {
     }
 
     #[cfg(test)]
+    pub(crate) fn test_assets(&mut self) -> &mut Assets {
+        self.assets.get_or_insert_with(|| Assets::load(&self.game_dir, &self.fs, &self.tm).expect("a media folder"))
+    }
+
+    #[cfg(test)]
     pub(crate) fn insert_test_animation(
         &mut self,
         id: i32,

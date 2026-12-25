@@ -1188,7 +1188,7 @@ impl IsoWorld {
     /// first, then the zombies, in list order. TODO(port): the simulation
     /// levels (`frameMod` buckets by distance); everything updates every
     /// frame.
-    fn update_characters(&mut self, lua: &mut LuaManager, sim: &FrameSim) -> pz_characters::character::state::StateResult<()> {
+    pub(crate) fn update_characters(&mut self, lua: &mut LuaManager, sim: &FrameSim) -> pz_characters::character::state::StateResult<()> {
         let input = sim.player_input();
         let sm = pz_lua_api::bind_registry::shared_script_manager();
         let chars = shared_characters();
@@ -1439,7 +1439,7 @@ impl IsoWorld {
     /// `MovingObjectUpdateScheduler.postupdate()`: `IsoPlayer.postupdate`
     /// and `IsoZombie.postupdate` (the move and its collisions, the action
     /// context).
-    fn postupdate_characters(&mut self, lua: &mut LuaManager, sim: &FrameSim) -> pz_characters::character::state::StateResult<()> {
+    pub(crate) fn postupdate_characters(&mut self, lua: &mut LuaManager, sim: &FrameSim) -> pz_characters::character::state::StateResult<()> {
         let sm = pz_lua_api::bind_registry::shared_script_manager();
         let chars = shared_characters();
         // Each player's events go to Lua with that player (its state
