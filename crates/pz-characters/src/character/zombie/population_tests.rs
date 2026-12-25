@@ -231,7 +231,7 @@ fn population_tick_creates_a_sitting_real_zombie() {
     let ctx = Ctx(pz_core::random::Rand::new(8));
     let desc = Rc::new(RefCell::new(SurvivorDesc::new(&mut chars, &sm).unwrap()));
     let chars = RefCell::new(chars);
-    let mut zombies: Vec<GameCharacter<()>> = Vec::new();
+    let mut zombies: crate::CharacterList<()> = Vec::new();
     let mut next_id = 100;
     let mut nw = NullWorld;
     let mut survivor = || Ok(desc.clone());
@@ -368,7 +368,7 @@ fn loaded_world_zpop_zombies_become_real() {
     let ctx = Ctx(pz_core::random::Rand::new(8));
     let desc = Rc::new(RefCell::new(SurvivorDesc::new(&mut chars, &sm).unwrap()));
     let chars = RefCell::new(chars);
-    let mut zombies: Vec<GameCharacter<()>> = Vec::new();
+    let mut zombies: crate::CharacterList<()> = Vec::new();
     let mut next_id = 100;
     let mut nw = NullWorld;
     let mut survivor = || Ok(desc.clone());

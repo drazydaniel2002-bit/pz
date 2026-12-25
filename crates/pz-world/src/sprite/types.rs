@@ -11,7 +11,7 @@
 //! it was given either way, and `isProperty` is a case-insensitive name
 //! comparison, so the loader uses the property names directly.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 /// An `IsoFlagType` ordinal (`index()`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -47,7 +47,7 @@ macro_rules! known {
         }
 
         impl $name {
-            fn resolve(map: &HashMap<String, $ty>) -> Result<Self, String> {
+            fn resolve(map: &FxHashMap<String, $ty>) -> Result<Self, String> {
                 Ok($name {
                     $($f: *map.get(stringify!($f)).ok_or_else(|| {
                         format!("{} table has no {}", stringify!($ty), stringify!($f))
@@ -149,15 +149,15 @@ pub struct SpriteTables {
     flag_names: Vec<String>,
     object_type_names: Vec<String>,
     fascia_edge_names: Vec<String>,
-    flag_by_name: HashMap<String, IsoFlagType>,
-    object_type_by_name: HashMap<String, IsoObjectType>,
-    fascia_edge_by_name: HashMap<String, FasciaEdge>,
+    flag_by_name: FxHashMap<String, IsoFlagType>,
+    object_type_by_name: FxHashMap<String, IsoObjectType>,
+    fascia_edge_by_name: FxHashMap<String, FasciaEdge>,
     pub flag: Flags,
     pub ty: ObjectTypes,
 }
 
-fn index_map<T>(names: &[String], mk: impl Fn(u8) -> T) -> HashMap<String, T> {
-    let mut m = HashMap::new();
+fn index_map<T>(names: &[String], mk: impl Fn(u8) -> T) -> FxHashMap<String, T> {
+    let mut m = FxHashMap::default();
     for (i, n) in names.iter().enumerate() {
         m.insert(n.clone(), mk(i as u8));
     }

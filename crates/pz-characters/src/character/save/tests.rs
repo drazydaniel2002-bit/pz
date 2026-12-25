@@ -491,7 +491,7 @@ fn reanimated_file_keeps_tracked_then_live_cell_zombies() {
     let ctx = Recorder::default();
     let (items, tables) = (Env, tables());
     let env = SaveEnv { items: &items, tables: &tables };
-    let mut tracked = vec![reanimated(&sm, &mut chars, &ctx, &locs)];
+    let mut tracked = vec![Box::new(reanimated(&sm, &mut chars, &ctx, &locs))];
     tracked[0].id = 1;
     let mut cell = Vec::new();
     for (id, reanimated_player, health) in [(2, true, 1.0), (3, false, 1.0), (4, true, 0.0), (5, true, 1.0)] {
@@ -500,7 +500,7 @@ fn reanimated_file_keeps_tracked_then_live_cell_zombies() {
         z.zombie.reanimated_player = reanimated_player;
         z.health = health;
         z.vars.x = id as f32;
-        cell.push(z);
+        cell.push(Box::new(z));
     }
     let saved = reanimated_players_to_save(&sm, &chars, &ctx, &env, &mut tracked, &mut cell, &|_| false).unwrap();
     assert_eq!(saved.len(), 3);
@@ -510,7 +510,7 @@ fn reanimated_file_keeps_tracked_then_live_cell_zombies() {
     for z in &saved {
         file.buf.extend_from_slice(z);
     }
-    let mut back: Vec<GameCharacter<()>> = Vec::new();
+    let mut back: crate::CharacterList<()> = Vec::new();
     let mut made = 0;
     load_reanimated_players(
         &sm,

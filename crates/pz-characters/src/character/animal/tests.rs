@@ -465,10 +465,10 @@ fn fertilize_fault_puts_actual_target_back_and_stops_action_reset() {
     impl StateWorld<i32> for FertWorld {
         fn animal_host(&mut self, _: i32) -> Option<AnimalHost<'_>> { Some(AnimalHost { defs: &self.defs, world: &mut self.rec }) }
         fn character_mut(&mut self, id: i32) -> Option<&mut Chr> { self.female.as_mut().filter(|c| c.id == id) }
-        fn take_character(&mut self, id: i32) -> Option<Chr> {
-            if self.female.as_ref().is_some_and(|c| c.id == id) { self.female.take() } else { None }
+        fn take_character(&mut self, id: i32) -> Option<Box<Chr>> {
+            if self.female.as_ref().is_some_and(|c| c.id == id) { self.female.take().map(Box::new) } else { None }
         }
-        fn put_character(&mut self, c: Chr) { assert!(self.female.is_none()); self.female = Some(c); }
+        fn put_character(&mut self, c: Box<Chr>) { assert!(self.female.is_none()); self.female = Some(*c); }
     }
     let (sm, mut chars, mut c) = animal(15); c.id = 1;
     c.animal_fields_mut().unwrap().def = Some(defs());

@@ -125,6 +125,8 @@ pub(crate) struct AssetResources {
     media: Rc<MediaIndex>,
     files: Files,
     meshes: RefCell<HashMap<(String, bool), Option<LoadedMesh>>>,
+    /// The different skeletons the meshes loaded so far are skinned to.
+    skeletons: RefCell<Vec<Rc<pz_anim::skeleton::Skeleton>>>,
 }
 
 impl ModelResources for AssetResources {
@@ -141,6 +143,15 @@ impl ModelResources for AssetResources {
                 std::sync::atomic::AtomicU64::new(1 << 60);
             if let Some(mesh) = Rc::get_mut(&mut m.mesh) {
                 mesh.id = NEXT_MESH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            // The clothes are skinned to the body's bones: with one skeleton
+            // for all, a character's bones go to the GPU once.
+            if let Some(s) = &mut m.skeleton {
+                let mut known = self.skeletons.borrow_mut();
+                match known.iter().find(|k| k.skins_like(s)) {
+                    Some(k) => *s = k.clone(),
+                    None => known.push(s.clone()),
+                }
             }
             m
         });
@@ -233,6 +244,7 @@ impl Assets {
                 media,
                 files,
                 meshes: RefCell::default(),
+                skeletons: RefCell::default(),
             },
             pop,
             actions: ActionGroups::from_media(game_dir.join("media")),

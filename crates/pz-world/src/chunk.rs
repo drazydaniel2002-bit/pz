@@ -7,6 +7,7 @@
 
 use crate::{RetiredWorldOwners, SquareRef, SquareSlot};
 use std::cell::RefCell;
+use rustc_hash::FxHashMap;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -1186,7 +1187,7 @@ pub fn load_cell_binary_chunk(
 pub struct IsoCell {
     /// IsoCell.snowFracTarget, set by ClimateManager.
     pub snow_target: i32,
-    pub chunks: HashMap<(i32, i32), IsoChunk>,
+    pub chunks: FxHashMap<(i32, i32), IsoChunk>,
     pub drag: crate::cell_drag::CellDrag,
     pub process_objects: std::rc::Rc<std::cell::RefCell<crate::process_objects::ProcessObjects>>,
     pub process_items: crate::process_items::ProcessItemQueues,

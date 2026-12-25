@@ -203,9 +203,10 @@ pub fn init_render_data(
     res: &dyn ModelResources,
 ) -> Vec<InstanceRenderData> {
     let mut out: Vec<InstanceRenderData> = Vec::new();
+    let palettes = &mut Palettes::default();
     let body = slot.instance(slot.model);
     let body_data = res.mesh(&body.mesh_name, body.is_static).map(|mesh| {
-        out.push(make_data(slot.model, None, IDENT, mesh, body, player));
+        out.push(make_data(slot.model, None, IDENT, mesh, body, player, palettes));
         out.len() - 1
     });
     fn walk(
@@ -214,6 +215,7 @@ pub fn init_render_data(
         parent: Option<usize>,
         player: &AnimationPlayer,
         res: &dyn ModelResources,
+        palettes: &mut Palettes,
         out: &mut Vec<InstanceRenderData>,
     ) {
         for &i in list {
@@ -223,14 +225,17 @@ pub fn init_render_data(
             };
             let pdata = parent.map(|p| (slot.instance(out[p].instance), &out[p].xfrm));
             let x = transform_to_parent(inst, Some(&mesh), pdata, player);
-            out.push(make_data(i, parent, x, mesh, inst, player));
+            out.push(make_data(i, parent, x, mesh, inst, player, palettes));
             let me = out.len() - 1;
-            walk(slot, &inst.sub, Some(me), player, res, out);
+            walk(slot, &inst.sub, Some(me), player, res, palettes, out);
         }
     }
-    walk(slot, &slot.sub, body_data, player, res, &mut out);
+    walk(slot, &slot.sub, body_data, player, res, palettes, &mut out);
     out
 }
+
+/// The palettes one character's meshes needed so far, by their skeleton.
+type Palettes = Vec<(Option<*const pz_anim::skeleton::Skeleton>, Rc<Vec<Mat4>>)>;
 
 fn make_data(
     instance: usize,
@@ -239,12 +244,19 @@ fn make_data(
     mesh: LoadedMesh,
     inst: &ModelInstance,
     player: &AnimationPlayer,
+    palettes: &mut Palettes,
 ) -> InstanceRenderData {
     let palette = (!inst.is_static).then(|| {
-        Rc::new(match &mesh.skeleton {
-            Some(s) => player.palette_for(s),
+        let skeleton = mesh.skeleton.as_ref().map(Rc::as_ptr);
+        if let Some((_, p)) = palettes.iter().find(|(s, _)| *s == skeleton) {
+            return p.clone();
+        }
+        let p = Rc::new(match &mesh.skeleton {
+            Some(s) => player.palette_for_mesh(s),
             None => player.palette(),
-        })
+        });
+        palettes.push((skeleton, p.clone()));
+        p
     });
     InstanceRenderData {
         instance,

@@ -102,12 +102,12 @@ impl StateWorld<()> for Plane {
     fn characters_near(&self, _x: f32, _y: f32, _z: f32, _r: f32) -> Vec<i32> {
         self.chars.iter().map(|c| c.id).collect()
     }
-    fn take_character(&mut self, id: i32) -> Option<GameCharacter<()>> {
+    fn take_character(&mut self, id: i32) -> Option<Box<GameCharacter<()>>> {
         let i = self.chars.iter().position(|c| c.id == id)?;
-        Some(self.chars.remove(i))
+        Some(Box::new(self.chars.remove(i)))
     }
-    fn put_character(&mut self, chr: GameCharacter<()>) {
-        self.chars.push(chr);
+    fn put_character(&mut self, chr: Box<GameCharacter<()>>) {
+        self.chars.push(*chr);
     }
     fn square_could_see(&self, _sq: (i32, i32, i32), _p: i32) -> bool {
         self.see

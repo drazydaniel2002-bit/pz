@@ -192,14 +192,14 @@ impl StateWorld<i32> for World<'_> {
     fn character_mut(&mut self, id: i32) -> Option<&mut Chr> {
         self.others.iter_mut().find(|c| c.id == id)
     }
-    fn take_character(&mut self, id: i32) -> Option<Chr> {
+    fn take_character(&mut self, id: i32) -> Option<Box<Chr>> {
         let i = self.others.iter().position(|c| c.id == id)?;
         self.taken.push(id);
-        Some(self.others.remove(i))
+        Some(Box::new(self.others.remove(i)))
     }
-    fn put_character(&mut self, chr: Chr) {
+    fn put_character(&mut self, chr: Box<Chr>) {
         self.taken.retain(|t| *t != chr.id);
-        self.others.push(chr);
+        self.others.push(*chr);
         self.others.sort_by_key(|c| c.id);
     }
     fn square(&self, x: i32, y: i32, z: i32) -> Option<SquareInfo> {

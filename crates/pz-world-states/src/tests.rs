@@ -1549,7 +1549,7 @@ fn population_host_reads_the_adapter_real_zombies_hold() {
     let sm = ScriptManager::new();
     let chars = std::cell::RefCell::new(pz_characters::Characters::default());
     let ctx = DefaultSimContext;
-    let mut zombies = vec![zombie(11.5, 9.5, 1)];
+    let mut zombies = vec![Box::new(zombie(11.5, 9.5, 1))];
     let mut next_id = 10;
     let mut survivor = || -> pz_scripts::ScriptResult<SurvivorDescRef<()>> {
         unreachable!("no zombie is created")
@@ -2104,7 +2104,7 @@ mod context {
 #[test]
 fn characters_by_id() {
     let mut w = World::new();
-    let mut list = vec![zombie(10.5, 10.5, 1), zombie(12.5, 10.5, 1), zombie(20.5, 10.5, 1)];
+    let mut list: Vec<_> = [10.5, 12.5, 20.5].into_iter().map(|x| Box::new(zombie(x, 10.5, 1))).collect();
     for (i, z) in list.iter_mut().enumerate() {
         z.id = 10 + i as i32;
     }
@@ -2184,7 +2184,7 @@ fn the_states_find_paths_through_the_host() {
     use pz_pathfind::host::PathHost;
     use pz_pathfind::service::PathfindService;
     let mut w = World::new();
-    let mut list = vec![zombie(10.5, 10.5, 1), zombie(14.5, 12.5, 1)];
+    let mut list = vec![Box::new(zombie(10.5, 10.5, 1)), Box::new(zombie(14.5, 12.5, 1))];
     list[0].id = 10;
     list[1].id = 20;
     let target = list[1].mover_id_of();

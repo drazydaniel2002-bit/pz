@@ -446,7 +446,7 @@ mod tests {
     struct MockClimbWorld {
         rope: HashMap<(i32, i32, i32), SheetRopeSquare>,
         wall_dir: Option<IsoDirections>,
-        zombies: Vec<LuaGameCharacter>,
+        zombies: pz_characters::CharacterList<LuaItem>,
     }
 
     impl StateWorld<LuaItem> for MockClimbWorld {
@@ -575,7 +575,7 @@ mod tests {
         let sm = shared_script_manager();
         let mut z = LuaGameCharacter::new(&sm, pz_characters::character::CharacterKind::Zombie);
         z.id = 99;
-        world.zombies.push(z);
+        world.zombies.push(Box::new(z));
         crate::bind_states::install_state_world(Rc::new(RefCell::new(world)));
 
         {

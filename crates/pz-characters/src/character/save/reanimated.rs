@@ -158,8 +158,8 @@ pub fn reanimated_players_to_save<I: ItemIdentity + 'static>(
     chars: &Characters,
     ctx: &dyn SimContext,
     env: &SaveEnv<'_>,
-    tracked: &mut [GameCharacter<I>],
-    cell_zombies: &mut [GameCharacter<I>],
+    tracked: &mut [Box<GameCharacter<I>>],
+    cell_zombies: &mut [Box<GameCharacter<I>>],
     on_stairs: &dyn Fn(&GameCharacter<I>) -> bool,
 ) -> ScriptResult<Vec<Vec<u8>>> {
     let mut out = Vec::new();
@@ -199,7 +199,7 @@ pub fn load_reanimated_players<I: ItemIdentity + 'static>(
     data: &[u8],
     new_zombie: &mut dyn FnMut(&mut Characters) -> ScriptResult<GameCharacter<I>>,
     set_on_fire: &mut dyn FnMut(&mut GameCharacter<I>),
-    out: &mut Vec<GameCharacter<I>>,
+    out: &mut crate::CharacterList<I>,
 ) -> ScriptResult {
     out.clear();
     let mut r = Reader::new(data);
@@ -221,7 +221,7 @@ pub fn load_reanimated_players<I: ItemIdentity + 'static>(
             .borrow_mut()
             .id = 0;
         z.zombie.reanimated_player = true;
-        out.push(z);
+        out.push(Box::new(z));
     }
     Ok(())
 }

@@ -261,12 +261,12 @@ impl<I: 'static> State<I> for OpaqueState {
 /// A lookup of the state singletons by class name (the jar's state
 /// classes): ported states first, then stand-ins.
 pub struct StateRegistry<I: 'static> {
-    states: std::collections::HashMap<&'static str, StateRef<I>>,
+    states: rustc_hash::FxHashMap<&'static str, StateRef<I>>,
 }
 
 impl<I: 'static> Default for StateRegistry<I> {
     fn default() -> Self {
-        StateRegistry { states: std::collections::HashMap::new() }
+        StateRegistry { states: Default::default() }
     }
 }
 

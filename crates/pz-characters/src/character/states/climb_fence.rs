@@ -433,12 +433,12 @@ mod tests {
     }
 
     impl StateWorld<()> for Fenced {
-        fn take_character(&mut self, id: i32) -> Option<GameCharacter<()>> {
+        fn take_character(&mut self, id: i32) -> Option<Box<GameCharacter<()>>> {
             let i = self.others.iter().position(|c| c.id == id)?;
-            Some(self.others.remove(i))
+            Some(Box::new(self.others.remove(i)))
         }
-        fn put_character(&mut self, c: GameCharacter<()>) {
-            self.others.push(c);
+        fn put_character(&mut self, c: Box<GameCharacter<()>>) {
+            self.others.push(*c);
         }
         fn square(&self, x: i32, y: i32, z: i32) -> Option<SquareInfo> {
             Some(SquareInfo { x, y, z, solid_floor: true, ..Default::default() })

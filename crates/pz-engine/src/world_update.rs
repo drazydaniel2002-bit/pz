@@ -673,7 +673,7 @@ pub(crate) fn with_states_and_characters<R>(
     models: Option<&mut WorldModels>,
     sim: &FrameSim,
     floor_world: Option<&Rc<RefCell<crate::floor_world::LiveFloorWorld>>>,
-    characters: Option<&mut Vec<LuaGameCharacter>>,
+    characters: Option<&mut pz_characters::CharacterList<LuaItem>>,
     f: impl FnOnce(&mut StatesWorldAdapter<'_>) -> R,
 ) -> Option<R> {
     with_states_characters_and_path(sprites, runtime, LentModels::lend(models), sim, floor_world, characters, None, None, f)
@@ -689,7 +689,7 @@ fn with_states_for_player<R>(
     models: Option<&mut WorldModels>,
     sim: &FrameSim,
     floor_world: Option<&Rc<RefCell<crate::floor_world::LiveFloorWorld>>>,
-    characters: Option<&mut Vec<LuaGameCharacter>>,
+    characters: Option<&mut pz_characters::CharacterList<LuaItem>>,
     active_player: PlayerFirearmSnapshot,
     f: impl FnOnce(&mut StatesWorldAdapter<'_>) -> R,
 ) -> Option<R> {
@@ -761,7 +761,7 @@ fn with_states_characters_and_path<R>(
     models: LentModels<'_>,
     sim: &FrameSim,
     floor_world: Option<&Rc<RefCell<crate::floor_world::LiveFloorWorld>>>,
-    characters: Option<&mut Vec<LuaGameCharacter>>,
+    characters: Option<&mut pz_characters::CharacterList<LuaItem>>,
     path: Option<&mut pz_pathfind::host::PathHost>,
     active_player: Option<PlayerFirearmSnapshot>,
     f: impl FnOnce(&mut StatesWorldAdapter<'_>) -> R,
@@ -1201,7 +1201,7 @@ impl IsoWorld {
                 z.zombie.persistent_outfit_id = body.persistent_outfit_id;
                 z.zombie.fake_dead = body.fake_dead;
                 z.zombie.reanimated_player = !body.was_zombie;
-                self.zombies.push(z);
+                self.zombies.push(Box::new(z));
             }
         }
     }
@@ -1540,9 +1540,9 @@ impl IsoWorld {
         let mut ids = Vec::with_capacity(players.len());
         for p in players {
             let mut c = self.player_stand_ins.pop().unwrap_or_else(|| {
-                LuaGameCharacter::new(&sm, pz_characters::character::CharacterKind::Zombie)
+                Box::new(LuaGameCharacter::new(&sm, pz_characters::character::CharacterKind::Zombie))
             });
-            std::mem::swap(&mut *p.borrow_mut(), &mut c);
+            std::mem::swap(&mut *p.borrow_mut(), &mut *c);
             ids.push(c.id);
             self.zombies.push(c);
         }
@@ -1557,7 +1557,7 @@ impl IsoWorld {
                 continue;
             };
             let mut c = self.zombies.remove(i);
-            std::mem::swap(&mut *p.borrow_mut(), &mut c);
+            std::mem::swap(&mut *p.borrow_mut(), &mut *c);
             self.player_stand_ins.push(c);
         }
     }
@@ -2729,7 +2729,7 @@ impl IsoWorld {
 fn spawn_building_keys_for_zombies(
     cell: &IsoCell,
     meta: &IsoMetaGrid,
-    zombies: &mut [LuaGameCharacter],
+    zombies: &mut [Box<LuaGameCharacter>],
     ids: &[i32],
     rand: &mut StandardRand,
 ) {
@@ -3883,7 +3883,7 @@ impl QueuedPathfind {
 
 /// The characters a finished path request goes to.
 struct Movers<'a> {
-    zombies: &'a mut Vec<LuaGameCharacter>,
+    zombies: &'a mut pz_characters::CharacterList<LuaItem>,
 }
 
 impl pz_pathfind::host::MoverAccess for Movers<'_> {
@@ -3893,7 +3893,7 @@ impl pz_pathfind::host::MoverAccess for Movers<'_> {
         f: &mut dyn FnMut(&mut dyn pz_pathfind::mover::PathMover),
     ) {
         if let Some(z) = self.zombies.iter_mut().find(|z| z.id == id) {
-            f(z);
+            f(&mut **z);
             return;
         }
         for p in local_players().into_iter().flatten() {
@@ -4782,7 +4782,7 @@ mod quit_save_tests {
         player.borrow_mut().id = 101;
         let mut z = LuaGameCharacter::new(&sm, pz_characters::character::CharacterKind::Zombie);
         z.id = 202;
-        world.zombies.push(z);
+        world.zombies.push(Box::new(z));
 
         let template =
             pz_inventory::ItemTemplate::new(pz_inventory::ItemClass::Normal, "Base", "Hat");
@@ -4836,7 +4836,7 @@ mod quit_save_tests {
         z.zombie.reanimated_player = true;
         z.vars.x = 18.5; // chunk (2, 3) for CHUNK_WIDTH = 8
         z.vars.y = 26.5;
-        world.reanimated_players.push(z);
+        world.reanimated_players.push(Box::new(z));
 
         // Unrelated chunk leaves it tracked.
         world.add_reanimated_players_to_chunk(0, 0);

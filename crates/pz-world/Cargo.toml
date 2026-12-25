@@ -9,6 +9,7 @@ license.workspace = true
 test-util = []
 
 [dependencies]
+rustc-hash.workspace = true
 pz-fs.workspace = true
 pz-core.workspace = true
 pz-inventory.workspace = true

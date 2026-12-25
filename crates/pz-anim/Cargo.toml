@@ -6,4 +6,5 @@ version.workspace = true
 publish.workspace = true
 
 [dependencies]
+rustc-hash.workspace = true
 pz-model = { path = "../pz-model" }

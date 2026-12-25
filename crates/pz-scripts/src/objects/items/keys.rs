@@ -9,9 +9,10 @@
 //! refer to a key by its Java field name without the repository carrying
 //! the game's ids.
 
-use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
+
+use rustc_hash::FxHashMap;
 
 use pz_classfile::{load_class, static_inits, Jar, Value};
 
@@ -24,7 +25,9 @@ use crate::registry::{create_location, RegistryKey, ResourceLocation};
 /// registry, as the key classes' static initializers declare them.
 #[derive(Clone, Debug, Default)]
 pub struct BuiltinConstants {
-    ids: HashMap<(String, String), String>,
+    /// By registry and field: the simulation asks for these by name for
+    /// every character of every frame.
+    ids: FxHashMap<String, FxHashMap<String, (String, Option<ResourceLocation>)>>,
     /// `(registry, field)` in declaration order.
     order: Vec<(String, String)>,
 }
@@ -54,9 +57,9 @@ impl BuiltinConstants {
 
     /// Adds one constant (for callers that build the table themselves).
     pub fn insert(&mut self, registry: &str, field: &str, id: &str) {
-        let key = (registry.to_string(), field.to_string());
-        if self.ids.insert(key.clone(), id.to_string()).is_none() {
-            self.order.push(key);
+        let value = (id.to_string(), ResourceLocation::of(id).ok());
+        if self.ids.entry(registry.to_string()).or_default().insert(field.to_string(), value).is_none() {
+            self.order.push((registry.to_string(), field.to_string()));
         }
     }
 
@@ -65,15 +68,19 @@ impl BuiltinConstants {
         self.order
             .iter()
             .filter(|(r, _)| r == registry)
-            .map(|k| (k.1.as_str(), self.ids[k].as_str()))
+            .map(|k| (k.1.as_str(), self.ids[&k.0][&k.1].0.as_str()))
             .collect()
     }
 
     /// The id the key class's static field `field` registers.
     pub fn id(&self, registry: &str, field: &str) -> Option<&str> {
-        self.ids
-            .get(&(registry.to_string(), field.to_string()))
-            .map(String::as_str)
+        Some(self.ids.get(registry)?.get(field)?.0.as_str())
+    }
+
+    /// [`Self::id`] as the registries look it up (`None` too when the id is
+    /// not a location).
+    fn location(&self, registry: &str, field: &str) -> Option<&ResourceLocation> {
+        self.ids.get(registry)?.get(field)?.1.as_ref()
     }
 }
 
@@ -108,14 +115,8 @@ pub fn registry_constant(sm: &ScriptManager, registry: &str, field: &str) -> Opt
             return keys.constant(registry, field).cloned();
         }
     }
-    let id = sm
-        .statics
-        .items
-        .borrow()
-        .constants
-        .id(registry, field)?
-        .to_string();
-    registry_get(sm, registry, &ResourceLocation::of(&id).ok()?)
+    let items = sm.statics.items.borrow();
+    registry_get(sm, registry, items.constants.location(registry, field)?)
 }
 
 fn registry_values(sm: &ScriptManager, registry: &str) -> Vec<Rc<RegistryKey>> {

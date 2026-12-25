@@ -217,13 +217,13 @@ pub struct IsoWorld {
     /// The sandbox preset `map_sand.bin` named.
     pub preset: String,
     /// `IsoCell.getZombieList()`: the real zombies.
-    pub zombies: Vec<LuaGameCharacter>,
+    pub zombies: pz_characters::CharacterList<pz_lua_api::bind_characters::LuaItem>,
     /// `ReanimatedPlayers.instance.zombies`: tracked reanimated former players
     /// waiting for their chunk to load (or stored after chunk unload).
-    pub reanimated_players: Vec<LuaGameCharacter>,
+    pub reanimated_players: pz_characters::CharacterList<pz_lua_api::bind_characters::LuaItem>,
     /// The stand-ins the local players' cells hold while their characters
     /// are lent to [`Self::zombies`] (`IsoWorld::lend_players`).
-    pub player_stand_ins: Vec<LuaGameCharacter>,
+    pub player_stand_ins: pz_characters::CharacterList<pz_lua_api::bind_characters::LuaItem>,
     /// The last `IsoMovingObject` id handed out (`IDMax`).
     pub next_object_id: i32,
     /// Object state the character states keep outside the objects.
@@ -1864,7 +1864,7 @@ end
         let chars_ref = pz_lua_api::bind_characters::shared_characters();
         let ctx = DefaultSimContext;
         let env = SaveEnv { items, tables };
-        let mut tracked: Vec<LuaGameCharacter> = Vec::new();
+        let mut tracked: pz_characters::CharacterList<pz_lua_api::bind_characters::LuaItem> = Vec::new();
         let mut next_id = self.next_object_id;
         let mut err_msg: Option<String> = None;
         {

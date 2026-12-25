@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use pz_model::{Mat4, SkinningData};
+use rustc_hash::FxHashMap;
 
 use crate::bone_transform::{AnimatorsBoneTransform, BoneTransform};
 use crate::clip::{AnimClip, Keyframe};
@@ -214,6 +215,15 @@ pub struct SharedRig {
     skinning: Rc<SkinningData>,
     skeleton: Rc<Skeleton>,
     clips: RefCell<HashMap<String, Rc<AnimClip>>>,
+    skins: RefCell<FxHashMap<*const Skeleton, Skin>>,
+}
+
+/// How a mesh's bones follow the rig's, matched by name once.
+struct Skin {
+    /// Keeps the address it is filed under.
+    _mesh: Rc<Skeleton>,
+    /// `(rig bone, mesh bone)`.
+    bones: Rc<Vec<(usize, usize)>>,
 }
 
 impl SharedRig {
@@ -222,11 +232,24 @@ impl SharedRig {
             skeleton: Rc::new(Skeleton::from_skinning_data(&skinning)),
             skinning,
             clips: RefCell::default(),
+            skins: RefCell::default(),
         })
     }
 
     pub fn skinning_data(&self) -> &Rc<SkinningData> {
         &self.skinning
+    }
+
+    fn skin(&self, mesh: &Rc<Skeleton>) -> Rc<Vec<(usize, usize)>> {
+        let mut skins = self.skins.borrow_mut();
+        let skin = skins.entry(Rc::as_ptr(mesh)).or_insert_with(|| {
+            let bones = self.skeleton.bones.iter().enumerate().filter_map(|(bone, b)| {
+                let to = *mesh.bone_indices.get(b.name.as_deref()?)? as usize;
+                (to < mesh.num_bones()).then_some((bone, to))
+            });
+            Skin { bones: Rc::new(bones.collect()), _mesh: mesh.clone() }
+        });
+        skin.bones.clone()
     }
 
     fn clip(&self, name: &str) -> Option<Rc<AnimClip>> {
@@ -1663,6 +1686,19 @@ impl AnimationPlayer {
     /// (column-major, `global × invBind`).
     pub fn palette(&self) -> Vec<Mat4> {
         self.skin_transforms(None).iter().map(Matrix4f::to_mat4).collect()
+    }
+
+    /// [`Self::palette_for`], keeping how the mesh's bones match for the
+    /// next character that wears it.
+    pub fn palette_for_mesh(&self, skinned_to: &Rc<Skeleton>) -> Vec<Mat4> {
+        debug_assert!(!self.pose_pending, "the bones are behind: call ensure_pose first");
+        let mut out = vec![Matrix4f::IDENTITY.to_mat4(); skinned_to.num_bones()];
+        for &(bone, to) in self.rig.skin(skinned_to).iter() {
+            if let Some(off) = skinned_to.bone_offset.get(to) {
+                out[to] = Matrix4f::mul(off, &self.model_transforms[bone]).to_mat4();
+            }
+        }
+        out
     }
 
     /// The palette for another mesh skinned to this skeleton's bone names.

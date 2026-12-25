@@ -83,6 +83,23 @@ impl ModelCamera {
             .translate(-(ox - self.cx), (oz - self.cz) * LEVEL_HEIGHT, -(oy - self.cy))
     }
 
+    /// What this camera shows.
+    pub fn frustum(&self) -> Frustum {
+        let view = match self.view3d {
+            Some(view) => view,
+            None => self.iso_model_view(self.cx, self.cy, self.cz, iso::TILE_SCALE as f32 / 2.0),
+        };
+        let m = self.projection.mul_mat(&view).0;
+        let row = |i: usize| -> [f32; 4] { std::array::from_fn(|c| m[c][i]) };
+        let (x, y, w) = (row(0), row(1), row(3));
+        let plane = |a: [f32; 4], sign: f32| -> [f32; 4] {
+            let p: [f32; 4] = std::array::from_fn(|c| w[c] + sign * a[c]);
+            let l = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
+            p.map(|v| v / l)
+        };
+        Frustum { planes: [plane(x, 1.0), plane(x, -1.0), plane(y, 1.0), plane(y, -1.0)], origin: [self.cx, self.cy, self.cz] }
+    }
+
     /// `ModelViewProjection` for a model-view.
     pub fn mvp(&self, model_view: &Mat4) -> Mat4 {
         self.projection.mul_mat(model_view)
@@ -101,6 +118,23 @@ impl ModelCamera {
         let square = iso::square_depth(fastfloor(self.cam.x), fastfloor(self.cam.y), x + self.cam.fix_jiggly_square_x, y + self.cam.fix_jiggly_square_y, z);
         let d0 = mvp.transform([0.0, 0.0, 0.0])[2];
         square - (d0 + 1.0) / 2.0 + 0.5 - bias
+    }
+}
+
+/// The four sides of what a [`ModelCamera`] shows, facing in, in squares.
+#[derive(Clone, Copy, Debug)]
+pub struct Frustum {
+    planes: [[f32; 4]; 4],
+    origin: [f32; 3],
+}
+
+impl Frustum {
+    /// Whether anything within `radius` squares of world `(x, y, z)` can be
+    /// in the picture.
+    pub fn sees(&self, x: f32, y: f32, z: f32, radius: f32) -> bool {
+        let p = [-(x - self.origin[0]), (z - self.origin[2]) * LEVEL_HEIGHT, -(y - self.origin[1])];
+        // Written so that a position that is not a number is drawn.
+        !self.planes.iter().any(|n| n[0] * p[0] + n[1] * p[1] + n[2] * p[2] + n[3] < -radius)
     }
 }
 
@@ -165,6 +199,43 @@ pub fn fill_lights(ambient: ColorInfo, pos: [f32; 3], angle: f32) -> ([ModelLigh
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The frustum agrees with where the GPU puts things, isometric (zoomed
+    /// out and panned) and in perspective.
+    #[test]
+    fn frustum_keeps_what_the_projection_shows() {
+        let mut cam = Camera::centred(100.0, 200.0, 1.0, 1920, 1080, 1.5);
+        let wide = ModelCamera::new(&cam, 1920.0 * 1.5, 1080.0 * 1.5);
+        cam.x += 7.0;
+        let panned = ModelCamera::new(&cam, 1920.0, 1080.0);
+        let (a, near, far) = (1.2f32, 0.1f32, 100.0f32);
+        let perspective = Mat4([
+            [a * 9.0 / 16.0, 0.0, 0.0, 0.0],
+            [0.0, a, 0.0, 0.0],
+            [0.0, 0.0, (far + near) / (near - far), -1.0],
+            [0.0, 0.0, 2.0 * far * near / (near - far), 0.0],
+        ]);
+        let walk = ModelCamera::perspective(&cam, Mat4::scaling(1.0).rotate_y(0.7), perspective);
+        for mc in [wide, panned, walk] {
+            let f = mc.frustum();
+            let (mut seen, mut unseen) = (0, 0);
+            for i in 0..80 * 80 * 3 {
+                let (x, y, z) = (60.0 + (i % 80) as f32, 160.0 + (i / 80 % 80) as f32, (i / 6400) as f32);
+                let view = match mc.view3d {
+                    Some(v) => v,
+                    None => mc.iso_model_view(mc.cx, mc.cy, mc.cz, iso::TILE_SCALE as f32 / 2.0),
+                };
+                let at = view.translate(-(x - mc.cx), (z - mc.cz) * LEVEL_HEIGHT, -(y - mc.cy));
+                let c = mc.mvp(&at).transform([0.0, 0.0, 0.0]);
+                let on_screen = c[3] > 0.0 && c[0].abs() < c[3] && c[1].abs() < c[3];
+                assert_eq!(f.sees(x, y, z, 0.0), on_screen, "{x} {y} {z}: {c:?}");
+                assert!(!on_screen || f.sees(x, y, z, 4.0));
+                if f.sees(x, y, z, 4.0) { seen += 1 } else { unseen += 1 }
+            }
+            assert!(seen > 100 && unseen > 1000, "{seen} {unseen}");
+            assert!(f.sees(f32::NAN, 0.0, 0.0, 4.0));
+        }
+    }
 
     /// A model one square east of the camera centre lands 64 pixels right
     /// and 32 down at zoom 1 (tile scale 2), as tiles do.

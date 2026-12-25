@@ -62,12 +62,12 @@ impl<I: 'static> GameCharacter<I> {
         let Some(p) = cx.world.character_mut(viewer) else { return Ok(false) };
         let p: &GameCharacter<I> = p;
         let dist = dist_to_proper(self.vars.x, self.vars.y, p.vars.x, p.vars.y);
-        let range = p.detection_range(sm, chars)?;
-        let p_sq = p.current_square_xyz();
-        let mut dot = p.dot_with_forward_direction(self.vars.x, self.vars.y);
         if dist > view_dist {
             return Ok(false);
         }
+        let range = p.detection_range(sm, chars)?;
+        let p_sq = p.current_square_xyz();
+        let mut dot = p.dot_with_forward_direction(self.vars.x, self.vars.y);
         let could_see = cx.world.square_could_see(my_sq, index);
         let mut can_see = cx.world.square_can_see(my_sq, index);
         if !can_see && could_see {

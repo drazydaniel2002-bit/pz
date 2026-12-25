@@ -31,6 +31,12 @@ pub use attached_items::{
     AttachedLocations,
 };
 pub use character::{CharacterKind, GameCharacter, SimContext, SimStatics};
+
+/// The world's characters. Each one leaves the list while it updates and
+/// comes back several times a frame, and it is some kilobytes of fields:
+/// the box makes that a pointer.
+#[allow(clippy::vec_box)]
+pub type CharacterList<I> = Vec<Box<GameCharacter<I>>>;
 pub use observation::{Observation, ObservationFactory, ObservationRef};
 pub use skills::{Perk, PerkFactory, PerkRef};
 pub use survivor::{CharacterGender, SurvivorDesc, SurvivorDescRef, SurvivorDescStatics, SurvivorFactory, SurvivorType};

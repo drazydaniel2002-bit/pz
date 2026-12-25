@@ -54,6 +54,9 @@ const VIEW3D_CHUNK_RADIUS: i32 = 6;
 /// Port extension: in third person, walls whose centre is closer than this
 /// (model units) to the camera are not drawn.
 const VIEW3D_NEAR_WALL: f32 = 0.9;
+/// How far from its position (squares) a character's body, what it carries,
+/// its shadow and its outline can reach.
+const CHARACTER_REACH: f32 = 4.0;
 /// Port extension: the lift between stacked flat faces on one square.
 const VIEW3D_FLOOR_LAYER_LIFT: f32 = 0.004;
 /// LWJGL key codes the 3D view reads.
@@ -925,7 +928,7 @@ impl WorldRender {
         view: &WorldView<'_>,
         v: &mut RenderView,
         models: Option<&mut WorldModels>,
-        zombies: &[LuaGameCharacter],
+        zombies: &[Box<LuaGameCharacter>],
         regions: &IsoRegions,
         weather_fx: Option<&RefCell<IsoWeatherFx>>,
         designation_registry: Option<&pz_world::designation::DesignationRegistryRef>,
@@ -940,7 +943,7 @@ impl WorldRender {
         view: &WorldView<'_>,
         v: &mut RenderView,
         mut models: Option<&mut WorldModels>,
-        zombies: &[LuaGameCharacter],
+        zombies: &[Box<LuaGameCharacter>],
         vehicles: Option<(
             &crate::world_vehicles::WorldVehicles,
             &GameFs,
@@ -1071,6 +1074,17 @@ impl WorldRender {
                 let sq_owner = view.cell.get_grid_square(x, y, z)?;
                 let sq = sq_owner.borrow();
                 let light = self.lighting.square_light(p as i32, x, y, z);
+                // Port extension: in first person the view is from inside
+                // the camera character's head.
+                let own_head = first_person
+                    && chr.is_player()
+                    && chr.player.player_index == v.player as i32;
+                let hidden = own_head
+                    || (chr.is_player() && !display_player)
+                    || (!chr.is_player() && light.is_some_and(|l| l.vis & 2 == 0));
+                if hidden {
+                    return None;
+                }
                 let ambient = light.map(|l| {
                     pz_iso_render::models::interpolate_light(
                         &l.vert_light,
@@ -1096,14 +1110,6 @@ impl WorldRender {
                     forward: [chr.vars.forward_x, chr.vars.forward_y],
                     multiplier: v.multiplier,
                 };
-                // Port extension: in first person the view is from inside
-                // the camera character's head.
-                let own_head = first_person
-                    && chr.is_player()
-                    && chr.player.player_index == v.player as i32;
-                let hidden = own_head
-                    || (chr.is_player() && !display_player)
-                    || (!chr.is_player() && light.is_some_and(|l| l.vis & 2 == 0));
                 let cv = CharacterView {
                     camera: &camera,
                     camera_index: p,
@@ -1141,7 +1147,12 @@ impl WorldRender {
                     }
                 }
             }
+            // The original draws the characters of the squares on screen.
+            let frustum = camera.frustum();
             for (i, zombie) in zombies.iter().enumerate() {
+                if !frustum.sees(zombie.vars.x, zombie.vars.y, zombie.vars.z, CHARACTER_REACH) {
+                    continue;
+                }
                 if let Some(object) = draw(zombie) {
                     objects.moving.push(object);
                     self.drawn_zombies.push(i);

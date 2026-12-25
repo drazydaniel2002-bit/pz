@@ -1878,6 +1878,7 @@ name = "pz-anim"
 version = "0.1.0"
 dependencies = [
  "pz-model",
+ "rustc-hash 2.1.3",
 ]
 
 [[package]]
@@ -1948,6 +1949,7 @@ dependencies = [
  "pz-world",
  "pz-world-popman",
  "quick-xml",
+ "rustc-hash 2.1.3",
 ]
 
 [[package]]
@@ -2278,6 +2280,7 @@ dependencies = [
  "pz-fs",
  "pz-render",
  "pz-script-parser",
+ "rustc-hash 2.1.3",
 ]
 
 [[package]]
@@ -2373,6 +2376,7 @@ dependencies = [
  "pz-scripts",
  "pz-sqlite",
  "quick-xml",
+ "rustc-hash 2.1.3",
 ]
 
 [[package]]
@@ -2429,6 +2433,7 @@ dependencies = [
  "pz-world",
  "pz-world-popman",
  "pz-world-sound",
+ "rustc-hash 2.1.3",
 ]
 
 [[package]]

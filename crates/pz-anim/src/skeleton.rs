@@ -32,6 +32,12 @@ pub struct Skeleton {
 }
 
 impl Skeleton {
+    /// Whether a mesh skinned to either moves the same: the same bones at
+    /// the same indices and offsets.
+    pub fn skins_like(&self, other: &Skeleton) -> bool {
+        self.bones.len() == other.bones.len() && self.bone_offset == other.bone_offset && self.bone_indices == other.bone_indices
+    }
+
     /// `SkinningBoneHierarchy.buildBoneHierarchy`.
     pub fn from_skinning_data(data: &SkinningData) -> Skeleton {
         let n = data.num_bones();

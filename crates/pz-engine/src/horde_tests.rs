@@ -356,8 +356,9 @@ impl Horde {
         for set in ["zombie", "player"] {
             models.test_assets().insert_test_body(anim_set(set), skinning(), mesh());
         }
+        let clothes = mesh();
         for c in 0..5 {
-            models.test_assets().insert_test_mesh(&format!("skinned/clothes_{c}"), mesh());
+            models.test_assets().insert_test_mesh(&format!("skinned/clothes_{c}"), clothes.clone());
         }
         world.models = Some(models);
 
@@ -401,7 +402,7 @@ impl Horde {
                 z.zombie.spotted_last = Some(1);
                 z.zombie.bonus_spot_time = 720.0;
             }
-            world.zombies.push(z);
+            world.zombies.push(Box::new(z));
         }
         world.next_object_id = 100 + count as i32;
         Horde { dir, old_core, old_time, old_world, world, lua }

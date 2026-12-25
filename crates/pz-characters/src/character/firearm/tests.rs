@@ -190,12 +190,12 @@ impl StateWorld<()> for Range {
     fn character_mut(&mut self, id: i32) -> Option<&mut GameCharacter<()>> {
         self.chars.iter_mut().find(|c| c.id == id)
     }
-    fn take_character(&mut self, id: i32) -> Option<GameCharacter<()>> {
+    fn take_character(&mut self, id: i32) -> Option<Box<GameCharacter<()>>> {
         let i = self.chars.iter().position(|c| c.id == id)?;
-        Some(self.chars.remove(i))
+        Some(Box::new(self.chars.remove(i)))
     }
-    fn put_character(&mut self, chr: GameCharacter<()>) {
-        self.chars.push(chr);
+    fn put_character(&mut self, chr: Box<GameCharacter<()>>) {
+        self.chars.push(*chr);
     }
     fn characters_near(&self, _x: f32, _y: f32, _z: f32, _r: f32) -> Vec<i32> {
         self.chars.iter().map(|c| c.id).collect()

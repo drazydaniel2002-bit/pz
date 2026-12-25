@@ -218,7 +218,7 @@ pub struct RealZombies<'a, I: 'static, W: crate::character::state::StateWorld<I>
     /// The rest of the world (path finding, corpses).
     pub world: &'a mut W,
     /// The real zombies (`IsoCell.getZombieList()`).
-    pub zombies: &'a mut Vec<GameCharacter<I>>,
+    pub zombies: &'a mut crate::CharacterList<I>,
     /// The next `IsoMovingObject` id.
     pub next_id: &'a mut i32,
     /// `SurvivorFactory.CreateSurvivor()` (`Err`: the exception it threw).
@@ -231,7 +231,7 @@ pub struct RealZombies<'a, I: 'static, W: crate::character::state::StateWorld<I>
     /// the key).
     pub building_keys: Vec<i32>,
     /// Zombies `removeFromWorld` took out.
-    pub removed: Vec<GameCharacter<I>>,
+    pub removed: crate::CharacterList<I>,
 }
 
 impl<I: 'static, W: crate::character::state::StateWorld<I>> RealZombies<'_, I, W> {
@@ -307,7 +307,7 @@ impl<I: 'static, W: crate::character::state::StateWorld<I>> pz_world_popman::Zom
             self.building_keys.push(z.id);
         }
         let id = z.id;
-        self.zombies.push(z);
+        self.zombies.push(Box::new(z));
         Ok(Some(id))
     }
     fn real_zombie_info(&self, z: i32) -> Option<RealZombieInfo<i32>> {
