@@ -2,6 +2,10 @@
 // `basicEffect.frag`: five directional lights plus ambient, optional hue
 // shift, and the depth remap that puts the model's origin on its square's
 // depth (`targetDepth`).
+//
+// `model.rs` puts one of two preambles before this: `model_one.wgsl` (the
+// blocks and the texture of one draw are bound) or `model_all.wgsl` (all the
+// frame's are, and a draw says which are its own).
 
 struct Model {
     mvp: mat4x4<f32>,
@@ -14,7 +18,9 @@ struct Model {
     params: vec4<f32>,
     // UVScale, target y flip (-1 when drawing into a texture), unused.
     extra: vec4<f32>,
-    pad: array<vec4<f32>, 10>,
+    // For `model_all.wgsl`: texture, sampler, palette, unused.
+    ids: vec4<u32>,
+    pad: array<vec4<f32>, 9>,
 };
 
 // The bones, shared by the draws of a character.
@@ -22,18 +28,15 @@ struct Bones {
     palette: array<mat4x4<f32>, 60>,
 };
 
-@group(0) @binding(0) var<uniform> m: Model;
-@group(0) @binding(1) var<uniform> bones: Bones;
-@group(1) @binding(0) var tex: texture_2d<f32>;
-@group(1) @binding(1) var tex_sampler: sampler;
-
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) normal: vec3<f32>,
     @location(1) uv: vec2<f32>,
+    @location(2) @interpolate(flat) draw: u32,
 };
 
-fn finish(local: vec4<f32>, normal: vec3<f32>, uv: vec2<f32>) -> VsOut {
+fn finish(draw: u32, local: vec4<f32>, normal: vec3<f32>, uv: vec2<f32>) -> VsOut {
+    let m = &MODEL(draw);
     var p = local;
     p = vec4<f32>(p.xyz * m.params.y, p.w);
     var o = m.mvp * p;
@@ -46,24 +49,25 @@ fn finish(local: vec4<f32>, normal: vec3<f32>, uv: vec2<f32>) -> VsOut {
     out.pos = vec4<f32>(o.x, o.y * m.extra.z, clip * o.w, o.w);
     out.normal = normal;
     out.uv = uv * m.extra.xy;
+    out.draw = draw;
     return out;
 }
 
-@vertex
-fn vs_static(@location(0) pos: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) uv: vec2<f32>) -> VsOut {
+fn static_vertex(draw: u32, pos: vec3<f32>, normal: vec3<f32>, uv: vec2<f32>) -> VsOut {
+    let m = &MODEL(draw);
     let n = (m.transform * vec4<f32>(normal, 0.0)).xyz;
-    return finish(m.transform * vec4<f32>(pos, 1.0), n, uv);
+    return finish(draw, m.transform * vec4<f32>(pos, 1.0), n, uv);
 }
 
-@vertex
-fn vs_skinned(@location(0) pos: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) w: vec4<f32>, @location(3) idx: vec4<f32>, @location(4) uv: vec2<f32>) -> VsOut {
+fn skinned_vertex(draw: u32, pos: vec3<f32>, normal: vec3<f32>, w: vec4<f32>, idx: vec4<f32>, uv: vec2<f32>) -> VsOut {
+    let bones = &BONES(draw);
     var bone = mat4x4<f32>(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0));
     if (w.x > 0.0) { bone = bone + bones.palette[i32(idx.x)] * w.x; }
     if (w.y > 0.0) { bone = bone + bones.palette[i32(idx.y)] * w.y; }
     if (w.z > 0.0) { bone = bone + bones.palette[i32(idx.z)] * w.z; }
     if (w.w > 0.0) { bone = bone + bones.palette[i32(idx.w)] * w.w; }
     let n = (bone * vec4<f32>(normal, 0.0)).xyz;
-    return finish(bone * vec4<f32>(pos, 1.0), n, uv);
+    return finish(draw, bone * vec4<f32>(pos, 1.0), n, uv);
 }
 
 fn rgb2hsv(c: vec3<f32>) -> vec3<f32> {
@@ -91,8 +95,9 @@ fn hue_shift(col: vec3<f32>, amount: f32) -> vec3<f32> {
 
 @fragment
 fn fs_model(in: VsOut) -> @location(0) vec4<f32> {
+    let m = &MODEL(in.draw);
     let n = normalize(in.normal);
-    let t = textureSample(tex, tex_sampler, in.uv);
+    let t = TEXEL(in.draw, in.uv);
     if (t.a < 0.01) {
         discard;
     }

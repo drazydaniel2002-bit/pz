@@ -428,6 +428,9 @@ impl Gpu {
         self.combiner.targets.remove(&id);
         self.textures.remove(&id);
         self.views.remove(&id);
+        if let Some(c) = &mut self.crowd {
+            c.drop_texture(id);
+        }
         self.filters.remove(&id);
         self.nearest.remove(&id);
         self.sampled.retain(|(texture, _), _| *texture != id);

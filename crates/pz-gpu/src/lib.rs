@@ -24,6 +24,7 @@
 
 mod atlas;
 mod combiner;
+mod crowd;
 mod frame_gen;
 mod gl;
 mod model;
@@ -291,6 +292,8 @@ struct Batch {
     tex3: Option<u32>,
     /// A model draw: its pipeline, mesh and uniform block.
     model: Option<(model::ModelKey, u64, model::ModelBlock)>,
+    /// Where the model's mesh is, if it is drawn with the crowd's.
+    crowd: Option<crowd::Span>,
     /// A vehicle draw: its pipeline, mesh, uniform block and textures.
     vehicle: Option<(vehicle::VehicleKey, u64, u32, [u32; 10])>,
     /// An outline draw (`ModelOutlines`).
@@ -389,6 +392,8 @@ pub struct Gpu {
     samplers: FxHashMap<Filter, wgpu::Sampler>,
     /// Bound for untextured quads; samples as 1.0 like `useTexture = 0`.
     white: Option<wgpu::BindGroup>,
+    /// The fast way to draw models, on cards that can.
+    crowd: Option<crowd::Crowd>,
     /// GL state carried across frames, like `GLState`.
     pub state: GlState,
     /// `glPushAttrib`'s saved states.
@@ -432,6 +437,7 @@ struct Scratch {
     vertices: Vec<Vertex>,
     indices: Vec<u32>,
     batches: Vec<Batch>,
+    model_blocks: model::ModelBlocks,
 }
 
 impl Gpu {
@@ -440,6 +446,9 @@ impl Gpu {
     /// textures remain available across the transition.
     pub fn clear_character_mesh_cache(&mut self) {
         self.models.meshes.clear();
+        if let Some(c) = &mut self.crowd {
+            c.clear_meshes();
+        }
     }
 
     /// Renders into `window`'s surface.
@@ -677,6 +686,7 @@ impl Gpu {
             versions: Default::default(),
             samplers: Default::default(),
             white: None,
+            crowd: None,
             state: GlState::default(),
             state_stack: Vec::new(),
             combiner,
@@ -689,7 +699,21 @@ impl Gpu {
             frame_buffers: Default::default(),
             scratch: Scratch::default(),
         };
-        gpu.white = Some(gpu.create_texture_bind_group(1, 1, &[vec![0xFF; 4]], (true, true, false, false)));
+        let (white, view) = gpu.create_texture(1, 1, &[vec![0xFF; 4]], (true, true, false, false));
+        gpu.white = Some(white);
+        if let Some(textures) = crowd::textures(gpu.device.features(), &gpu.device.limits()) {
+            // A driver that says it can and then does not draws one by one.
+            let device = gpu.device.clone();
+            let scopes = [wgpu::ErrorFilter::Validation, wgpu::ErrorFilter::Internal, wgpu::ErrorFilter::OutOfMemory].map(|f| device.push_error_scope(f));
+            let mut crowd = crowd::Crowd::new(&device, textures, &mut |filter| gpu.sampler(filter), view);
+            crowd.ensure(&device, format, pz_render::model::ModelPass::Character { cull: false }, TargetKind::Offscreen);
+            crowd.bind_textures(&device);
+            let error = scopes.into_iter().rev().fold(None, |e, scope| pollster::block_on(scope.pop()).or(e));
+            match error {
+                None => gpu.crowd = Some(crowd),
+                Some(e) => eprintln!("pz-gpu: models drawn one by one: {e}"),
+            }
+        }
         gpu
     }
 
@@ -991,8 +1015,8 @@ impl Gpu {
     /// in the frame that continues the last one, the images that go before
     /// it into `between`. Returns whether it filled `between`.
     fn draw(&mut self, segments: &[(FrameParams, &DrawList)], textures: &mut TextureManager, view: &wgpu::TextureView, between: &[wgpu::TextureView]) -> bool {
-        let Scratch { vertices, indices, batches } = std::mem::take(&mut self.scratch);
-        let mut f = FrameBuilder { viewport: (self.width, self.height), world_scale: self.world_scale, vertices, indices, batches, ..Default::default() };
+        let Scratch { vertices, indices, batches, model_blocks } = std::mem::take(&mut self.scratch);
+        let mut f = FrameBuilder { viewport: (self.width, self.height), world_scale: self.world_scale, vertices, indices, batches, model_blocks, ..Default::default() };
         let mut clear_first: Option<[f64; 4]> = None;
         for (i, (params, list)) in segments.iter().enumerate() {
             f.viewport = (params.width.min(self.width), params.height.min(self.height));
@@ -1064,7 +1088,22 @@ impl Gpu {
                 continue;
             }
             match f.batches[i].model {
-                Some((key, _, _)) => self.models.ensure(&self.device, self.format, key),
+                Some((key, _, block)) => {
+                    if let Some(c) = self.crowd.as_mut().filter(|_| f.batches[i].crowd.is_some()) {
+                        let shown = f.batches[i].texture.and_then(|id| Some((id, self.views.get(&id)?, *self.filters.get(&id)?)));
+                        let slot = match shown {
+                            Some((id, view, _)) => c.texture(id, view),
+                            None => Some(0),
+                        };
+                        if let Some(slot) = slot {
+                            c.ensure(&self.device, self.format, key.pass, key.target);
+                            f.model_blocks.uniforms[block.uniform as usize].ids = [slot, shown.map_or(0, |(.., filter)| crowd::sampler_number(filter)), block.palette, 0];
+                            continue;
+                        }
+                        f.batches[i].crowd = None;
+                    }
+                    self.models.ensure(&self.device, self.format, key);
+                }
                 None => self.ensure_pipeline(f.batches[i].key),
             }
         }
@@ -1122,8 +1161,10 @@ impl Gpu {
         if model_blocks.palettes.is_empty() {
             model_blocks.palettes.push(model::Palette::zeroed());
         }
-        let mbuf = self.frame_buffer(FrameBuffer::Models, bytemuck::cast_slice(&model_blocks.uniforms), wgpu::BufferUsages::UNIFORM);
-        let pbuf = self.frame_buffer(FrameBuffer::Palettes, bytemuck::cast_slice(&model_blocks.palettes), wgpu::BufferUsages::UNIFORM);
+        // Storage buffers are for the crowd's draws, which read them whole.
+        let blocks_usage = if self.crowd.is_some() { wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::STORAGE } else { wgpu::BufferUsages::UNIFORM };
+        let mbuf = self.frame_buffer(FrameBuffer::Models, bytemuck::cast_slice(&model_blocks.uniforms), blocks_usage);
+        let pbuf = self.frame_buffer(FrameBuffer::Palettes, bytemuck::cast_slice(&model_blocks.palettes), blocks_usage);
         let mbind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("models"),
             layout: &self.models.uniform_layout,
@@ -1131,6 +1172,10 @@ impl Gpu {
                 binding,
                 resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer, offset: 0, size: wgpu::BufferSize::new(size) }),
             }),
+        });
+        let crowd_blocks = self.crowd.as_mut().filter(|_| batches.iter().any(|b| b.crowd.is_some())).map(|c| {
+            c.bind_textures(&self.device);
+            c.bind_blocks(&self.device, &mbuf, &pbuf)
         });
         let mut w3bytes = vec![0u8; w3d_uniforms.len().max(1) * world3d::STRIDE as usize];
         for (i, u) in w3d_uniforms.iter().enumerate() {
@@ -1348,6 +1393,8 @@ impl Gpu {
             let mut last: Option<(&Batch, &wgpu::BindGroup, [u32; 4])> = None;
             // The model whose vertices are bound in place of the quads'.
             let mut bound: Option<u64> = None;
+            // The crowd's meshes are, and its blocks and textures.
+            let mut crowded = false;
             for b in &batches[pass_desc.batches.clone()] {
                 let prev = last.take();
                 let [sx, sy, sw, sh] = match b.scissor {
@@ -1360,7 +1407,30 @@ impl Gpu {
                 let scissor = [sx, sy, sw, sh];
                 let same_viewport = prev.is_some_and(|(p, _, _)| (p.viewport, p.origin) == (b.viewport, b.origin));
                 let same_scissor = prev.is_some_and(|(_, _, s)| s == scissor);
+                if let (Some((key, _, u)), Some(span), Some(c), Some(blocks)) = (b.model, b.crowd, &self.crowd, &crowd_blocks) {
+                    let Some(p) = c.pipelines.get(&(key.pass, key.target)) else { continue };
+                    if !same_viewport {
+                        set_viewport(&mut pass, b, tw, th, scale, pass_desc.target != PassTarget::Main);
+                    }
+                    if !same_scissor {
+                        set_scissor(&mut pass, scissor, scale);
+                    }
+                    let before = prev.and_then(|(p, ..)| p.crowd.and(p.model));
+                    if !before.is_some_and(|(k, ..)| (k.pass, k.target) == (key.pass, key.target)) {
+                        pass.set_pipeline(p);
+                    }
+                    if !crowded {
+                        c.bind(&mut pass, blocks);
+                        bound = None;
+                        crowded = true;
+                    }
+                    pass.draw_indexed(span.first..span.first + span.count, span.base, u.uniform..u.uniform + 1);
+                    last = Some((b, white, scissor));
+                    continue;
+                }
+                let prev = prev.filter(|(p, ..)| p.crowd.is_none());
                 if let Some((key, mesh, u)) = b.model {
+                    crowded = false;
                     let (Some(p), Some(m)) = (self.models.pipelines.get(&key), self.models.meshes.get(&mesh)) else { continue };
                     let tex = b.texture.and_then(|id| self.textures.get(&id)).unwrap_or(white);
                     if !same_viewport {
@@ -1386,7 +1456,7 @@ impl Gpu {
                     last = Some((b, tex, scissor));
                     continue;
                 }
-                if bound.take().is_some() {
+                if bound.take().is_some() | std::mem::take(&mut crowded) {
                     pass.set_vertex_buffer(0, vbuf.slice(..));
                     pass.set_index_buffer(ibuf.slice(..), wgpu::IndexFormat::Uint32);
                 }
@@ -1563,7 +1633,8 @@ impl Gpu {
         vertices.clear();
         indices.clear();
         batches.clear();
-        self.scratch = Scratch { vertices, indices, batches };
+        model_blocks.clear();
+        self.scratch = Scratch { vertices, indices, batches, model_blocks };
         generated
     }
 
@@ -1779,7 +1850,8 @@ impl Gpu {
                 if d.alpha < 0.01 {
                     return;
                 }
-                if !self.models.meshes.contains_key(&d.mesh.id) {
+                let span = self.crowd.as_mut().and_then(|c| c.mesh(&self.device, &self.queue, &d.mesh));
+                if span.is_none() && !self.models.meshes.contains_key(&d.mesh.id) {
                     let m = model::upload(&self.device, &self.queue, &d.mesh);
                     self.models.meshes.insert(d.mesh.id, m);
                 }
@@ -1787,6 +1859,7 @@ impl Gpu {
                 let u = f.model_blocks.push(d, model::ModelUniforms::new(d, flip));
                 let key = model::ModelKey { kind: d.mesh.kind, pass: d.pass, target: f.target.kind() };
                 f.push_model(key, d.mesh.id, u, d.texture.as_ref().and_then(|t| t.id), &self.state);
+                f.batches.last_mut().expect("batch").crowd = span;
             }
             DrawCmd::VisibilityPolygon(d) => {
                 if d.blur_size[0] == 0 || d.blur_size[1] == 0 {
@@ -2449,6 +2522,9 @@ impl Gpu {
             }
             self.textures.remove(&id);
             self.views.remove(&id);
+            if let Some(c) = &mut self.crowd {
+                c.drop_texture(id);
+            }
             self.filters.remove(&id);
             self.nearest.remove(&id);
             self.sampled.retain(|(texture, _), _| *texture != id);
@@ -2524,10 +2600,6 @@ impl Gpu {
                 })
             })
             .clone()
-    }
-
-    fn create_texture_bind_group(&mut self, width: u32, height: u32, levels: &[Vec<u8>], filter: Filter) -> wgpu::BindGroup {
-        self.create_texture(width, height, levels, filter).0
     }
 
     /// The bind group sampling texture `id` with `GL_NEAREST` both ways.
@@ -2771,6 +2843,7 @@ impl FrameBuilder {
             tex2: Tex2::None,
             tex3: None,
             model: None,
+            crowd: None,
             vehicle: Some((key, mesh, uniform, textures)),
             outline: None,
             vision: None,
@@ -2809,6 +2882,7 @@ impl FrameBuilder {
             tex2: Tex2::None,
             tex3: None,
             model: None,
+            crowd: None,
             vehicle: None,
             outline: Some(op),
             vision: None,
@@ -2836,6 +2910,7 @@ impl FrameBuilder {
             tex2: Tex2::None,
             tex3: None,
             model: None,
+            crowd: None,
             vehicle: None,
             outline: None,
             vision: Some(op),
@@ -2871,6 +2946,7 @@ impl FrameBuilder {
                     tex2: Tex2::None,
                     tex3: None,
                     model: None,
+                    crowd: None,
                     vehicle: None,
                     outline: None,
                     vision: None,
@@ -2900,6 +2976,7 @@ impl FrameBuilder {
             tex2: Tex2::None,
             tex3: None,
             model: Some((key, mesh, uniform)),
+            crowd: None,
             vehicle: None,
             outline: None,
             vision: None,
@@ -2966,7 +3043,7 @@ impl FrameBuilder {
                 b.indices.end = end
             }
             _ => {
-                self.batches.push(Batch { model: None, vehicle: None, outline: None, vision: None, world3d: None, key, texture, tex2, tex3, stencil_ref, scissor, globals, viewport, origin, indices: start..end });
+                self.batches.push(Batch { model: None, crowd: None, vehicle: None, outline: None, vision: None, world3d: None, key, texture, tex2, tex3, stencil_ref, scissor, globals, viewport, origin, indices: start..end });
                 pass.batches.end = self.batches.len();
             }
         }
@@ -3002,10 +3079,20 @@ fn split_passes(mut passes: Vec<PassDesc>, at: usize) -> (Vec<PassDesc>, Vec<Pas
 }
 
 fn request_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), GpuError> {
+    let has = adapter.limits();
+    let mut required_features = wgpu::Features::empty();
+    let mut required_limits = wgpu::Limits::downlevel_defaults().using_resolution(has.clone());
+    if let Some(textures) = crowd::textures(adapter.features(), &has) {
+        required_features |= crowd::features();
+        required_limits.max_binding_array_elements_per_shader_stage = textures + crowd::SAMPLERS;
+        required_limits.max_binding_array_sampler_elements_per_shader_stage = has.max_binding_array_sampler_elements_per_shader_stage;
+        required_limits.max_storage_buffer_binding_size = has.max_storage_buffer_binding_size;
+        required_limits.max_buffer_size = has.max_buffer_size;
+    }
     pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("pz-gpu"),
-        required_features: wgpu::Features::empty(),
-        required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+        required_features,
+        required_limits,
         ..Default::default()
     }))
     .map_err(|e| GpuError::Device(e.to_string()))

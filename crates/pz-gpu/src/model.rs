@@ -22,7 +22,10 @@ pub struct ModelUniforms {
     pub tint: [f32; 4],
     pub params: [f32; 4],
     pub extra: [f32; 4],
-    pad: [[f32; 4]; 10],
+    /// For the draws that find their textures and bones by number
+    /// ([`crate::crowd`]): texture, sampler, palette.
+    pub ids: [u32; 4],
+    pad: [[f32; 4]; 9],
 }
 
 /// The `Palette` uniform block. It has a block of its own because the body
@@ -65,8 +68,8 @@ pub struct ModelBlocks {
 /// Where a draw's blocks are.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ModelBlock {
-    uniform: u32,
-    palette: u32,
+    pub uniform: u32,
+    pub palette: u32,
 }
 
 impl ModelBlock {
@@ -77,6 +80,13 @@ impl ModelBlock {
 }
 
 impl ModelBlocks {
+    /// Forgets the frame's blocks, not their memory.
+    pub fn clear(&mut self) {
+        self.uniforms.clear();
+        self.palettes.clear();
+        self.last = None;
+    }
+
     pub fn push(&mut self, d: &ModelDraw, u: ModelUniforms) -> ModelBlock {
         self.uniforms.push(u);
         let uniform = (self.uniforms.len() - 1) as u32;
@@ -130,6 +140,17 @@ pub fn upload(device: &wgpu::Device, queue: &wgpu::Queue, mesh: &MeshData) -> Gp
     }
 }
 
+/// `model.wgsl` after `preamble`, where a draw's blocks are `model` and
+/// `bones`.
+pub fn shader(device: &wgpu::Device, label: &str, preamble: &str, model: &str, bones: &str) -> wgpu::ShaderModule {
+    let source = format!("{preamble}{}", include_str!("model.wgsl"))
+        .replace("MODEL(draw)", model)
+        .replace("MODEL(in.draw)", &model.replace("[draw]", "[in.draw]"))
+        .replace("BONES(draw)", bones)
+        .replace("TEXEL(", "texel(");
+    device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(source.into()) })
+}
+
 /// Model pipelines by key.
 pub struct ModelPipelines {
     pub module: wgpu::ShaderModule,
@@ -141,7 +162,7 @@ pub struct ModelPipelines {
 
 impl ModelPipelines {
     pub fn new(device: &wgpu::Device, texture_layout: &wgpu::BindGroupLayout) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("basicEffect"), source: wgpu::ShaderSource::Wgsl(include_str!("model.wgsl").into()) });
+        let module = shader(device, "basicEffect", include_str!("model_one.wgsl"), "model_block", "bones_block");
         let uniform_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("model"),
             entries: &[(0, wgpu::ShaderStages::VERTEX_FRAGMENT, MODEL_STRIDE), (1, wgpu::ShaderStages::VERTEX, PALETTE_STRIDE)].map(|(binding, visibility, size)| {
@@ -165,67 +186,86 @@ impl ModelPipelines {
         if self.pipelines.contains_key(&key) {
             return;
         }
-        let (blend, depth_compare, cull) = match key.pass {
-            ModelPass::Character { cull } => (
-                wgpu::BlendState { color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::SrcAlpha, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add }, alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::SrcAlpha, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add } },
-                wgpu::CompareFunction::Less,
-                cull,
-            ),
-            ModelPass::AnimatedModel { .. } | ModelPass::AnimatedModelCullBack => (
-                wgpu::BlendState { color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::SrcAlpha, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add }, alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add } },
-                wgpu::CompareFunction::Less,
-                !matches!(key.pass, ModelPass::AnimatedModel { cull: false }),
-            ),
-            ModelPass::Item { cull } => (
-                wgpu::BlendState { color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add }, alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::OneMinusDstAlpha, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add } },
-                wgpu::CompareFunction::LessEqual,
-                cull,
-            ),
-        };
-        // glCullFace(GL_FRONT) with counter-clockwise front faces; drawing
-        // into a texture flips y, which flips the winding.
-        let flipped = key.target != TargetKind::Main;
-        let back = key.pass == ModelPass::AnimatedModelCullBack;
-        let cull_mode = cull.then_some(if flipped != back { wgpu::Face::Back } else { wgpu::Face::Front });
         let (vs, attrs, stride): (&str, &[wgpu::VertexAttribute], u64) = match key.kind {
             MeshKind::Static => ("vs_static", &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2], 32),
-            MeshKind::Skinned => ("vs_skinned", &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Float32x4, 4 => Float32x2], 64),
+            MeshKind::Skinned => ("vs_skinned", &SKINNED_VERTEX, 64),
             // The vehicle layouts through basicEffect: the first UV set.
             MeshKind::StaticUv2 => ("vs_static", &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2], 40),
-            MeshKind::SkinnedUv2 => ("vs_skinned", &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Float32x4, 4 => Float32x2], 72),
+            MeshKind::SkinnedUv2 => ("vs_skinned", &SKINNED_VERTEX, 72),
         };
-        let (format, depth_format) = match key.target {
-            TargetKind::Main => (main_format, state::DEPTH_STENCIL_FORMAT),
-            TargetKind::Offscreen => (state::OFFSCREEN_COLOR_FORMAT, state::DEPTH_STENCIL_FORMAT),
-            TargetKind::Chunk => (state::CHUNK_COLOR_FORMAT, state::CHUNK_DEPTH_FORMAT),
-        };
-        let p = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("basicEffect"),
-            layout: Some(&self.layout),
-            vertex: wgpu::VertexState {
-                module: &self.module,
-                entry_point: Some(vs),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout { array_stride: stride, step_mode: wgpu::VertexStepMode::Vertex, attributes: attrs })],
-            },
-            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, front_face: wgpu::FrontFace::Ccw, cull_mode, ..Default::default() },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: depth_format,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(depth_compare),
-                stencil: wgpu::StencilState { front: wgpu::StencilFaceState::IGNORE, back: wgpu::StencilFaceState::IGNORE, read_mask: 0, write_mask: 0 },
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &self.module,
-                entry_point: Some("fs_model"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState { format, blend: Some(blend), write_mask: wgpu::ColorWrites::ALL })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let p = pipeline(device, main_format, &self.module, &self.layout, vs, attrs, stride, key.pass, key.target);
         self.pipelines.insert(key, p);
     }
+}
+
+/// A [`MeshKind::Skinned`] vertex.
+pub const SKINNED_VERTEX: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Float32x4, 4 => Float32x2];
+
+/// The pipeline of `pass` into `target`.
+#[allow(clippy::too_many_arguments)]
+pub fn pipeline(
+    device: &wgpu::Device,
+    main_format: wgpu::TextureFormat,
+    module: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    vs: &str,
+    attrs: &[wgpu::VertexAttribute],
+    stride: u64,
+    pass: ModelPass,
+    target: TargetKind,
+) -> wgpu::RenderPipeline {
+    let (blend, depth_compare, cull) = match pass {
+        ModelPass::Character { cull } => (
+            wgpu::BlendState { color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::SrcAlpha, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add }, alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::SrcAlpha, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add } },
+            wgpu::CompareFunction::Less,
+            cull,
+        ),
+        ModelPass::AnimatedModel { .. } | ModelPass::AnimatedModelCullBack => (
+            wgpu::BlendState { color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::SrcAlpha, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add }, alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add } },
+            wgpu::CompareFunction::Less,
+            !matches!(pass, ModelPass::AnimatedModel { cull: false }),
+        ),
+        ModelPass::Item { cull } => (
+            wgpu::BlendState { color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add }, alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::OneMinusDstAlpha, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add } },
+            wgpu::CompareFunction::LessEqual,
+            cull,
+        ),
+    };
+    // glCullFace(GL_FRONT) with counter-clockwise front faces; drawing
+    // into a texture flips y, which flips the winding.
+    let flipped = target != TargetKind::Main;
+    let back = pass == ModelPass::AnimatedModelCullBack;
+    let cull_mode = cull.then_some(if flipped != back { wgpu::Face::Back } else { wgpu::Face::Front });
+    let (format, depth_format) = match target {
+        TargetKind::Main => (main_format, state::DEPTH_STENCIL_FORMAT),
+        TargetKind::Offscreen => (state::OFFSCREEN_COLOR_FORMAT, state::DEPTH_STENCIL_FORMAT),
+        TargetKind::Chunk => (state::CHUNK_COLOR_FORMAT, state::CHUNK_DEPTH_FORMAT),
+    };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("basicEffect"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some(vs),
+            compilation_options: Default::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout { array_stride: stride, step_mode: wgpu::VertexStepMode::Vertex, attributes: attrs })],
+        },
+        primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, front_face: wgpu::FrontFace::Ccw, cull_mode, ..Default::default() },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: depth_format,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(depth_compare),
+            stencil: wgpu::StencilState { front: wgpu::StencilFaceState::IGNORE, back: wgpu::StencilFaceState::IGNORE, read_mask: 0, write_mask: 0 },
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some("fs_model"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState { format, blend: Some(blend), write_mask: wgpu::ColorWrites::ALL })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
 }
