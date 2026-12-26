@@ -148,6 +148,28 @@ fn lower_priority() {
     }
 }
 
+/// The most memory this program has had at once, in bytes, if the system
+/// tells.
+pub fn peak_memory() -> Option<u64> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        let size = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        let mut memory = PROCESS_MEMORY_COUNTERS { cb: size, ..Default::default() };
+        // SAFETY: this process's own pseudo handle, and a structure of the
+        // size it says.
+        let told = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut memory, size) };
+        (told != 0).then_some(memory.PeakWorkingSetSize as u64)
+    }
+    #[cfg(not(windows))]
+    {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        let line = status.lines().find_map(|l| l.strip_prefix("VmHWM:"))?;
+        line.trim().strip_suffix(" kB")?.parse::<u64>().ok().map(|kb| kb << 10)
+    }
+}
+
 // ---- within a frame -------------------------------------------------------
 
 /// A loop shared out: every thread takes the next piece until none is left.
@@ -301,6 +323,14 @@ mod tests {
     use super::*;
     use std::sync::atomic::AtomicBool;
     use std::time::Duration;
+
+    #[test]
+    fn the_memory_is_told_and_grows() {
+        let before = peak_memory().unwrap();
+        let block = std::hint::black_box(vec![1u8; 200 << 20]);
+        let after = peak_memory().unwrap();
+        assert!(after >= before.max(block.len() as u64 * 9 / 10), "{before} {after}");
+    }
 
     #[test]
     fn jobs_give_their_results_whoever_does_them() {

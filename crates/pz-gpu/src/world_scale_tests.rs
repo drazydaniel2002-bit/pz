@@ -242,3 +242,40 @@ fn the_enlarged_world_is_close_to_the_whole_one() {
         assert!(close > least, "{scale}: {close:.1} dB");
     }
 }
+
+/// A card that cannot keep the pace draws fewer pixels of the world, and
+/// only of the world; one that can, all of them.
+#[test]
+fn the_scale_follows_how_long_the_card_takes() {
+    let Some(mut g) = gpu() else { return };
+    let mut tm = TextureManager::new();
+    let dl = frame(Vec::new(), &[(10, 10, 80, 40, Rgba(1.0, 0.5, 0.0, 1.0))]);
+    let whole = draw(&mut g, &mut tm, 1.0, &dl);
+    let show = |g: &mut Gpu, tm: &mut TextureManager| {
+        g.render_frame(&[(FrameParams { clear: Some([0.0, 0.0, 0.0, 1.0]), ..FrameParams::ui(W, H) }, &dl)], tm);
+        g.read_pixels()
+    };
+    if !g.set_dynamic_scale(Duration::from_secs(10)) {
+        eprintln!("skipping: this card does not tell the time");
+        return;
+    }
+    for _ in 0..100 {
+        assert_eq!(show(&mut g, &mut tm), whole);
+    }
+    assert_eq!(g.world_scale, 1.0);
+    // Nothing is this fast.
+    assert!(g.set_dynamic_scale(Duration::from_nanos(1)));
+    for _ in 0..100 {
+        show(&mut g, &mut tm);
+    }
+    assert_eq!(g.world_scale, MIN_WORLD_SCALE);
+    let small = show(&mut g, &mut tm);
+    assert_eq!(small[(20 * W as usize + 20) * 4..][..4], whole[(20 * W as usize + 20) * 4..][..4]);
+    assert!(g.error().is_none(), "{:?}", g.error());
+    // A menu changes nothing.
+    let menu = DrawList::default();
+    g.render_frame(&[(FrameParams::ui(W, H), &menu)], &mut tm);
+    assert!(g.dynamic.is_some());
+    g.set_world_scale(1.0);
+    assert_eq!(show(&mut g, &mut tm), whole);
+}

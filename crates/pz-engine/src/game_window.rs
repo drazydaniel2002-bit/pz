@@ -41,10 +41,15 @@ pub const MAX_IMAGES_PER_FRAME: u32 = pz_gpu::MAX_MULTIPLIER;
 pub struct Display {
     /// Images on the screen for each frame of the world the engine draws;
     /// above 1 the ones between are generated ([`pz_gpu::Gpu::set_frame_generation`]).
-    pub images_per_frame: u32,
+    /// `None` leaves it to the card: 2, or 1 for the processor's own
+    /// graphics, which have nothing to spare for them.
+    pub images_per_frame: Option<u32>,
     /// The world's pixels a side for each one of the screen, below 1 drawn
     /// small and enlarged ([`pz_gpu::Gpu::set_world_scale`]).
     pub world_scale: f32,
+    /// Go below `world_scale` while the card cannot keep the frame rate
+    /// ([`pz_gpu::Gpu::set_dynamic_scale`]).
+    pub dynamic_scale: bool,
     /// Draw the world small and enlarge it with DLSS, instead of with
     /// `world_scale`, where there is an NVIDIA RTX card.
     pub dlss: Option<pz_gpu::UpscaleQuality>,
@@ -63,7 +68,7 @@ pub struct Display {
 
 impl Default for Display {
     fn default() -> Self {
-        Self { images_per_frame: 1, world_scale: 1.0, dlss: None, show_fps: false, fullscreen: false, size: None, vsync: None, max_fps: None }
+        Self { images_per_frame: Some(1), world_scale: 1.0, dynamic_scale: false, dlss: None, show_fps: false, fullscreen: false, size: None, vsync: None, max_fps: None }
     }
 }
 
@@ -174,6 +179,13 @@ fn launch_core(launch: &Launch) -> crate::failure::EngineResult<Rc<RefCell<Core>
     Ok(core)
 }
 
+/// How long a frame may take: what the option for the frame rate says, or 60
+/// per second without a limit.
+fn frame_budget(settings: &pz_core::core::PerformanceSettings) -> Duration {
+    let fps = if settings.uncapped_fps { 60 } else { settings.lock_fps.clamp(24, 240) };
+    Duration::from_secs(1) / fps as u32
+}
+
 /// Boot (`GameWindow.init`) and run the main menu until the window closes.
 pub fn run(launch: Launch, display: Display) -> crate::failure::EngineResult<()> {
     let _retirement_boundary = HostRetirementBoundary;
@@ -202,6 +214,9 @@ pub fn run(launch: Launch, display: Display) -> crate::failure::EngineResult<()>
     event_loop.run_app(&mut app).map_err(|e| e.to_string())?;
     if let Some(summary) = app.stats.summary() {
         println!("frame rate: {summary}");
+    }
+    if let Some(bytes) = pz_jobs::peak_memory() {
+        println!("memory: {} MB at most", bytes >> 20);
     }
     app.error.take().map_or(Ok(()), Err)
 }
@@ -431,6 +446,9 @@ impl App {
                     window.set_title(&format!("{WINDOW_TITLE} - {rates}"));
                 }
             }
+        }
+        if let (true, Some(gpu)) = (self.display.dynamic_scale, &mut self.gpu) {
+            gpu.set_dynamic_scale(frame_budget(&self.core.borrow().performance));
         }
         // GameTime multiplier at 30 FPS reference, clamped like the original.
         let multiplier = (dt * 30.0).clamp(0.0, 5.0);
@@ -727,7 +745,9 @@ impl ApplicationHandler for App {
                     None => {}
                 }
                 g.set_vsync(self.core.borrow().get_option_v_sync());
-                g.set_frame_generation(self.display.images_per_frame);
+                let images = self.display.images_per_frame.unwrap_or(if g.is_discrete() { 2 } else { 1 });
+                println!("images per frame: {images}");
+                g.set_frame_generation(images);
                 g.set_world_scale(self.display.world_scale);
                 // Those of the other times are built while the menu loads.
                 g.remember_pipelines(self.launch.cache_dir.join("pipelines.txt"));

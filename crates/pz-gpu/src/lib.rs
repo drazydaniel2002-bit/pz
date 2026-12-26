@@ -26,6 +26,7 @@ mod atlas;
 mod combiner;
 mod crowd;
 mod dlss;
+mod dynamic;
 mod frame_gen;
 mod gl;
 mod model;
@@ -41,6 +42,7 @@ mod thumbnail;
 
 use rustc_hash::FxHashMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use bytemuck::{Pod, Zeroable};
 use pz_render::{DrawCmd, DrawList, TextureData, TextureManager, Upload, WorldShader};
@@ -400,6 +402,8 @@ pub struct Gpu {
     offscreen: Option<OffscreenTarget>,
     /// Pixels a side drawn of the world for each one of the screen.
     world_scale: f32,
+    /// Changes `world_scale` by how long the card takes.
+    dynamic: Option<(dynamic::Clock, dynamic::Governor)>,
     /// `WeatherFxMask.fboMask` and `fboParticles`.
     weather: [Option<OffscreenTarget>; 2],
     textures: FxHashMap<u32, wgpu::BindGroup>,
@@ -738,6 +742,7 @@ impl Gpu {
             sampled: Default::default(),
             offscreen: None,
             world_scale: 1.0,
+            dynamic: None,
             weather: [None, None],
             textures: Default::default(),
             versions: Default::default(),
@@ -842,6 +847,37 @@ impl Gpu {
     /// The scale used is the nearest 64th, so that the buffer's sides (powers
     /// of two) stay whole.
     pub fn set_world_scale(&mut self, scale: f32) {
+        self.dynamic = None;
+        self.scale_world(scale);
+    }
+
+    /// Draws the world with fewer pixels than [`Self::set_world_scale`]'s
+    /// while the card takes longer than `budget` for a frame. Whether this
+    /// card can: it has to tell the time.
+    pub fn set_dynamic_scale(&mut self, budget: Duration) -> bool {
+        if let Some((_, governor)) = &mut self.dynamic {
+            governor.set_budget(budget);
+        } else if let Some(clock) = dynamic::Clock::new(&self.device, &self.queue) {
+            self.dynamic = Some((clock, dynamic::Governor::new(self.world_scale, budget)));
+        }
+        self.dynamic.is_some()
+    }
+
+    /// Follows the card's times, with a frame of the world about to be drawn.
+    fn follow_clock(&mut self) {
+        let Some((clock, governor)) = &mut self.dynamic else { return };
+        let mut changed = false;
+        while let Some(ms) = clock.read() {
+            changed |= governor.frame(ms);
+        }
+        if changed {
+            let scale = governor.scale();
+            println!("world scale: {:.0} %", scale * 100.0);
+            self.scale_world(scale);
+        }
+    }
+
+    fn scale_world(&mut self, scale: f32) {
         let scale = if scale.is_nan() { 1.0 } else { (scale.clamp(MIN_WORLD_SCALE, 1.0) * 64.0).round() / 64.0 };
         if scale != self.world_scale {
             self.world_scale = scale;
@@ -933,6 +969,11 @@ impl Gpu {
     pub fn adapter(&self) -> String {
         let info = self.device.adapter_info();
         format!("{} ({}, driver {} {})", info.name, info.backend, info.driver, info.driver_info)
+    }
+
+    /// Whether the card is one of its own, not part of the processor.
+    pub fn is_discrete(&self) -> bool {
+        self.device.adapter_info().device_type == wgpu::DeviceType::DiscreteGpu
     }
 
     /// Images shown on the window so far, the generated ones included.
@@ -1159,6 +1200,11 @@ impl Gpu {
         self.send_combined();
         let Scratch { vertices, indices, batches, model_blocks } = std::mem::take(&mut self.scratch);
         let plan = self.plan_world(segments);
+        // Menus say nothing of how long the world takes.
+        let timed = plan.is_none() && segments.iter().flat_map(|(_, list)| &list.cmds).any(|c| matches!(c, DrawCmd::ScreenPass { .. }));
+        if timed {
+            self.follow_clock();
+        }
         let world_scale = plan.map_or(self.world_scale, |p| p.scale()[0]);
         let mut f = FrameBuilder { viewport: (self.width, self.height), world_scale, plan, vertices, indices, batches, model_blocks, ..Default::default() };
         let mut clear_first: Option<[f64; 4]> = None;
@@ -1380,6 +1426,10 @@ impl Gpu {
         });
 
         let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
+        let mut dynamic = self.dynamic.take();
+        if let (true, Some((clock, _))) = (timed, &mut dynamic) {
+            clock.start(&mut enc);
+        }
         // The main target is cleared (if asked) by its first pass, even
         // when that pass is empty.
         let mut passes = passes;
@@ -1820,7 +1870,14 @@ impl Gpu {
         self.frame_gen = frame_gen;
         let recorded = recorded.into_inner();
         self.temporal = temporal.into_inner();
+        if let Some((clock, _)) = &mut dynamic {
+            clock.stop(&mut enc);
+        }
         self.queue.submit(recorded.into_iter().chain([enc.finish()]));
+        if let Some((clock, _)) = &mut dynamic {
+            clock.sent();
+        }
+        self.dynamic = dynamic;
         for id in freed {
             self.chunks.remove(&id);
         }
@@ -3405,7 +3462,7 @@ fn one_pixel(rgba: [u8; 4]) -> Upload {
 /// What the renderer asks of a card.
 fn device_descriptor(adapter: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'static> {
     let has = adapter.limits();
-    let mut required_features = adapter.features() & wgpu::Features::TEXTURE_COMPRESSION_BC;
+    let mut required_features = adapter.features() & (wgpu::Features::TEXTURE_COMPRESSION_BC | dynamic::Clock::features());
     let mut required_limits = wgpu::Limits::downlevel_defaults().using_resolution(has.clone());
     if let Some(textures) = crowd::textures(adapter.features(), &has) {
         required_features |= crowd::features();

@@ -24,10 +24,13 @@ pub const DLSS: [(&str, &str, &str); 6] = [
 pub struct Ajustes {
     /// La carpeta del juego elegida a mano; sin ella se busca en Steam.
     pub juego: Option<PathBuf>,
-    /// Generación de fotogramas: imágenes en pantalla por cada una dibujada (1 = apagada).
+    /// Generación de fotogramas: imágenes en pantalla por cada una dibujada (1 = apagada). Con 0
+    /// decide el motor, que sabe qué tarjeta hay.
     pub imagenes: u32,
     /// Tamaño al que se dibuja el mundo, en tantos por ciento ([`RESOLUCIONES`]).
     pub resolucion: u32,
+    /// Bajar de `resolucion` mientras la gráfica no llegue al límite de fotogramas.
+    pub dinamica: bool,
     /// Superresolución de NVIDIA ([`DLSS`]); donde la hay, en lugar de `resolucion`.
     pub dlss: String,
     /// Fotogramas dibujados por segundo como mucho (0 = sin límite).
@@ -44,8 +47,9 @@ impl Default for Ajustes {
     fn default() -> Self {
         Self {
             juego: None,
-            imagenes: 2,
+            imagenes: 0,
             resolucion: 100,
+            dinamica: true,
             dlss: "off".into(),
             limite: 60,
             vsync: false,
@@ -85,7 +89,7 @@ impl Ajustes {
 
     /// Solo valores que el motor acepta.
     fn en_orden(mut self) -> Self {
-        self.imagenes = self.imagenes.clamp(1, IMAGENES_MAX);
+        self.imagenes = self.imagenes.min(IMAGENES_MAX);
         if !RESOLUCIONES.iter().any(|(n, _)| *n == self.resolucion) {
             self.resolucion = 100;
         }
@@ -104,8 +108,9 @@ impl Ajustes {
     pub fn argumentos(&self, juego: &Path, datos: &Path, inicio: &Inicio) -> Vec<OsString> {
         let mut a: Vec<OsString> = vec!["--game-dir".into(), juego.into(), "--cache-dir".into(), datos.into()];
         let mut par = |nombre: &str, valor: String| a.extend([OsString::from(nombre), valor.into()]);
-        par("--frame-gen", self.imagenes.to_string());
+        par("--frame-gen", if self.imagenes == 0 { "auto".into() } else { self.imagenes.to_string() });
         par("--world-scale", self.resolucion.to_string());
+        par("--dynamic-scale", if self.dinamica { "on" } else { "off" }.into());
         par("--dlss", self.dlss.clone());
         par("--max-fps", self.limite.to_string());
         par("--vsync", if self.vsync { "on" } else { "off" }.into());
@@ -132,9 +137,10 @@ impl Ajustes {
         a
     }
 
-    /// Los fotogramas que llegan a la pantalla si el equipo dibuja los del límite.
+    /// Los fotogramas que llegan a la pantalla si el equipo dibuja los del límite, sin contar los
+    /// que genere el motor por su cuenta.
     pub fn en_pantalla(&self) -> Option<u32> {
-        (self.limite > 0).then_some(self.limite * self.imagenes)
+        (self.limite > 0).then_some(self.limite * self.imagenes.max(1))
     }
 }
 
@@ -169,12 +175,12 @@ mod tests {
         let mut a = Ajustes::default();
         assert_eq!(
             texto(&a, &Inicio::Menu),
-            "--game-dir /juego --cache-dir /datos --frame-gen 2 --world-scale 100 --dlss off --max-fps 60 --vsync off --fullscreen"
+            "--game-dir /juego --cache-dir /datos --frame-gen auto --world-scale 100 --dynamic-scale on --dlss off --max-fps 60 --vsync off --fullscreen"
         );
-        a = Ajustes { completa: false, ver_fps: true, vsync: true, limite: 0, imagenes: 1, resolucion: 67, dlss: "quality".into(), ..a };
+        a = Ajustes { completa: false, ver_fps: true, vsync: true, limite: 0, imagenes: 1, resolucion: 67, dinamica: false, dlss: "quality".into(), ..a };
         assert_eq!(
             texto(&a, &Inicio::Cargar("Sandbox/Casa".into())),
-            "--game-dir /juego --cache-dir /datos --frame-gen 1 --world-scale 67 --dlss quality --max-fps 0 --vsync on --size 1600x900 --load-game Sandbox/Casa --show-fps"
+            "--game-dir /juego --cache-dir /datos --frame-gen 1 --world-scale 67 --dynamic-scale off --dlss quality --max-fps 0 --vsync on --size 1600x900 --load-game Sandbox/Casa --show-fps"
         );
         let nueva = Inicio::Nueva { nombre: "Uno".into(), mapa: "Riverside, KY".into(), semilla: String::new() };
         assert!(texto(&a, &nueva).contains("--new-game Uno --map Riverside, KY --show-fps"));
@@ -186,6 +192,8 @@ mod tests {
         let bien = raro.en_orden();
         assert_eq!((bien.imagenes, bien.resolucion, bien.limite, bien.tamano), (4, 100, 60, (1600, 900)));
         assert_eq!(bien.dlss, "off");
+        // De una versión sin resolución dinámica.
+        assert!(bien.dinamica);
         assert_eq!(bien.en_pantalla(), Some(240));
         assert_eq!(Ajustes { limite: 0, ..bien }.en_pantalla(), None);
     }

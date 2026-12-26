@@ -15,6 +15,7 @@ pz-kahlua.workspace = true
 pz-lua-api.workspace = true
 pz-ui.workspace = true
 pz-fs.workspace = true
+pz-jobs.workspace = true
 pz-render.workspace = true
 pz-joml.workspace = true
 pz-gpu = { path = "../pz-gpu" }

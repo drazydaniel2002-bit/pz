@@ -709,9 +709,9 @@ impl Launcher {
     fn pie(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let a = &self.ajustes;
         let ritmo = match (a.en_pantalla(), a.imagenes) {
-            (Some(p), 1) => format!("Hasta {p} fotogramas por segundo"),
+            (Some(p), 0 | 1) => format!("Hasta {p} fotogramas por segundo"),
             (Some(p), n) => format!("Hasta {p} en pantalla: {} dibujados × {n}", a.limite),
-            (None, 1) => "Sin límite de fotogramas".into(),
+            (None, 0 | 1) => "Sin límite de fotogramas".into(),
             (None, n) => format!("Sin límite, generación × {n}"),
         };
         let ultima = self.ritmo.as_ref().map(|r| format!("Última partida: {r}"));
@@ -764,8 +764,12 @@ impl Launcher {
 
     fn pagina_graficos(&self, cx: &mut Context<Self>) -> Div {
         let a = &self.ajustes;
-        let generacion = opciones().children((1..=IMAGENES_MAX).map(|n| {
-            let nombre = if n == 1 { "Apagada".to_string() } else { format!("× {n}") };
+        let generacion = opciones().children((0..=IMAGENES_MAX).map(|n| {
+            let nombre = match n {
+                0 => "Automática".to_string(),
+                1 => "Apagada".to_string(),
+                n => format!("× {n}"),
+            };
             opcion(("generacion", n as usize), nombre, a.imagenes == n)
                 .on_click(cx.listener(move |yo, _, _, cx| yo.cambiar(cx, |a| a.imagenes = n)))
         }));
@@ -801,6 +805,7 @@ impl Launcher {
                 .on_click(cx.listener(move |yo, _, _, cx| yo.cambiar(cx, |a| a.tamano = t)))
         }));
         let explica = match (a.imagenes, a.en_pantalla()) {
+            (0, _) => "Con una tarjeta gráfica aparte, entre cada dos fotogramas dibujados se calcula otro. Con la gráfica del procesador se apaga: ahí quita más de lo que da.".to_string(),
             (1, _) => "Solo se ven los fotogramas que dibuja el motor.".to_string(),
             (n, en_pantalla) => {
                 let mas = if n == 2 { "se calcula otro".to_string() } else { format!("se calculan {} más", n - 1) };
@@ -816,6 +821,11 @@ impl Launcher {
             .flex_col()
             .child(fila("Generación de fotogramas", explica, generacion))
             .child(fila("Resolución del mundo", nitidez, resolucion))
+            .child(fila(
+                "Resolución dinámica",
+                "Si la gráfica no llega a los fotogramas que pides (una horda, una ciudad grande), el mundo se dibuja con menos píxeles hasta que vuelva a llegar.",
+                interruptor_de("dinamica", a.dinamica, |a| a.dinamica = !a.dinamica),
+            ))
             .child(fila("NVIDIA DLSS", que_hace, con_dlss))
             .child(fila(
                 "Fotogramas dibujados por segundo",

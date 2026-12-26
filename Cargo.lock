@@ -2057,6 +2057,7 @@ dependencies = [
  "pz-input",
  "pz-inventory",
  "pz-iso-render",
+ "pz-jobs",
  "pz-joml",
  "pz-kahlua",
  "pz-lighting",

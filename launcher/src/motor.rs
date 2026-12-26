@@ -252,7 +252,7 @@ mod tests {
         let todo: Vec<Aviso> = p.avisos.iter().collect();
         assert_eq!(todo.last(), Some(&Aviso::Fin { bien: false, codigo: Some(3) }));
         assert!(todo.contains(&Aviso::Linea("mal".into())));
-        assert!(todo.iter().any(|a| matches!(a, Aviso::Linea(l) if l.contains("--frame-gen 2"))));
+        assert!(todo.iter().any(|a| matches!(a, Aviso::Linea(l) if l.contains("--frame-gen auto"))));
         let registro = std::fs::read_to_string(base.join("launcher/registros/ultimo.log")).unwrap();
         assert!(registro.contains("graphics: GPU / Vulkan") && registro.contains("mal"));
         assert!(arrancar(&base.join("no esta"), &base, &Ajustes::default(), &Inicio::Menu).is_err());
