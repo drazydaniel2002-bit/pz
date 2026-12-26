@@ -248,6 +248,12 @@ impl<T: 'static, D: TraceDescriptor<T>> HostGuard for PayloadGuard<'_, T, D> {
     }
 }
 
+impl super::WeakRecord for Box<dyn HostWeak> {
+    fn is_alive(&self) -> bool {
+        self.strong_count() != 0
+    }
+}
+
 impl Collector {
     fn register_host(&mut self, owner: Box<dyn HostWeak>) -> Result<bool, RegistrationError> {
         let id = owner.id();
@@ -257,59 +263,19 @@ impl Collector {
         if self.has_userdata_address(address) {
             return Err(RegistrationError::AllocationKindConflict);
         }
-        if let Some(&index) = self.host_indices.get(&id) {
-            let previous = &self.hosts[index];
-            if previous.strong_count() != 0 {
-                return if previous.descriptor() == owner.descriptor() {
-                    Ok(false)
-                } else {
-                    Err(RegistrationError::DescriptorConflict)
-                };
-            }
-            // Remove dead metadata before considering a reused allocation ID.
-            self.prune_hosts();
+        // Dead metadata is replaced.
+        if let Some(previous) = self.hosts.get(address).filter(|p| p.strong_count() != 0 && p.id() == id) {
+            return if previous.descriptor() == owner.descriptor() {
+                Ok(false)
+            } else {
+                Err(RegistrationError::DescriptorConflict)
+            };
         }
-        if self.hosts.len() == self.hosts.capacity() {
-            let capacity = self.hosts.capacity();
-            self.prune_hosts();
-            if self.hosts.len() > capacity / 2 {
-                self.hosts.reserve(capacity);
-            }
-        }
-        self.host_indices.insert(id, self.hosts.len());
-        self.host_addresses.insert(address, id);
-        self.hosts.push(owner);
+        self.hosts.insert(address, owner);
         Ok(true)
     }
 
-    pub(super) fn has_host_address(&mut self, address: usize) -> bool {
-        let Some(id) = self.host_addresses.get(&address) else {
-            return false;
-        };
-        if self.hosts[self.host_indices[id]].strong_count() != 0 {
-            true
-        } else {
-            self.prune_hosts();
-            false
-        }
-    }
-
-    pub(super) fn prune_hosts(&mut self) {
-        self.hosts.retain(|owner| owner.strong_count() != 0);
-        self.host_indices.clear();
-        self.host_indices.extend(
-            self.hosts
-                .iter()
-                .enumerate()
-                .map(|(index, owner)| (owner.id(), index)),
-        );
-        self.host_addresses.clear();
-        self.host_addresses
-            .extend(self.host_indices.keys().map(|&id| {
-                let NodeId::Host(_, address) = id else {
-                    unreachable!("host metadata always identifies a host allocation");
-                };
-                (address, id)
-            }));
+    pub(super) fn has_host_address(&self, address: usize) -> bool {
+        self.hosts.get(address).is_some_and(|owner| owner.strong_count() != 0)
     }
 }

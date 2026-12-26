@@ -66,7 +66,9 @@ use std::path::Path;
 
 use pz_sqlite::Connection;
 
-use crate::chunk::{load_brand_new, BrandNewHook, ChunkLoadEnv, IsoCell, IsoChunk};
+use crate::chunk::{
+    finish_brand_new, load_brand_new_cached, BrandNewHook, ChunkLoadEnv, IsoCell, IsoChunk, LotCache,
+};
 use crate::fix2x::Fix2xTable;
 use crate::java::{fastfloor, GameRand};
 use crate::meta_grid::IsoMetaGrid;
@@ -236,12 +238,18 @@ pub enum StreamEvent {
     SaveFailed { wx: i32, wy: i32, error: String },
 }
 
+/// How many rows of the map the spare chunks may fill.
+const SPARE_ROWS: usize = 4;
+
 /// How many streamer loop iterations one [`ChunkStreamer::update`] runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Serve {
     /// At most this many `threadLoop` iterations (each serves at most one
     /// chunk and writes at most one queued save).
     Jobs(usize),
+    /// The same, starting none after this long, unless there is a map to
+    /// fill (a player who jumped).
+    JobsWithin(usize, std::time::Duration),
     /// Until there is nothing to load and nothing to save.
     UntilIdle,
 }
@@ -439,6 +447,12 @@ pub struct ChunkStreamer {
     /// Chunks returned to the store. Rich floor-item owners may run host
     /// destructors, so callers drop these only outside enclosing borrows.
     retired_chunks: Vec<IsoChunk>,
+    /// Chunks built with a neighbour, oldest first: a brand new chunk comes
+    /// in a block of 2x2, and the others are wanted next, most often. (The
+    /// original returns them to its store and builds each block four times.)
+    spare: VecDeque<IsoChunk>,
+    /// The open map files.
+    lots: LotCache,
     events: Vec<StreamEvent>,
 }
 
@@ -466,6 +480,8 @@ impl ChunkStreamer {
             save_queue: VecDeque::new(),
             vehicle_queue: VecDeque::new(),
             retired_chunks: Vec::new(),
+            spare: VecDeque::new(),
+            lots: LotCache::default(),
             events: Vec::new(),
         }
     }
@@ -1136,17 +1152,30 @@ impl ChunkStreamer {
                     hooks: ctx.object_hooks,
                     blood_body_parts: ctx.save_tables.blood_body_parts,
                 };
-                // The other three chunks of the 2x2 block go back to the
-                // chunk store.
-                let (chunk, others) = load_brand_new(
-                    ctx.meta,
-                    wx,
-                    wy,
-                    &mut env,
-                    brand_new_hook(&mut ctx.brand_new),
-                );
-                self.retired_chunks.extend(others);
-                chunk
+                let hook = brand_new_hook(&mut ctx.brand_new);
+                if let Some(i) = self.spare.iter().position(|c| (c.wx, c.wy) == (wx, wy)) {
+                    let mut chunk = self.spare.remove(i).expect("a spare chunk");
+                    finish_brand_new(&mut chunk, ctx.meta, &mut env, hook);
+                    chunk
+                } else {
+                    let (chunk, others) =
+                        load_brand_new_cached(ctx.meta, wx, wy, &mut env, hook, &mut self.lots);
+                    for other in others {
+                        let at = (other.wx, other.wy);
+                        let known = self.spare.iter().any(|c| (c.wx, c.wy) == at)
+                            || self.records.values().any(|r| r.loaded && (r.wx, r.wy) == at);
+                        if known {
+                            self.retired_chunks.push(other);
+                        } else {
+                            self.spare.push_back(other);
+                        }
+                    }
+                    let keep = SPARE_ROWS * self.width as usize;
+                    while self.spare.len() > keep {
+                        self.retired_chunks.extend(self.spare.pop_front());
+                    }
+                    chunk
+                }
             }
         };
         self.events.push(StreamEvent::Served { wx, wy, source });
@@ -1313,6 +1342,18 @@ impl ChunkStreamer {
                     }
                 }
             }
+            Serve::JobsWithin(n, time) => {
+                let start = std::time::Instant::now();
+                for _ in 0..n {
+                    if !self.thread_loop(players, ctx) {
+                        break;
+                    }
+                    let waiting = self.job_list.len() + self.job_queue.len();
+                    if waiting <= 3 * self.width as usize && start.elapsed() >= time {
+                        break;
+                    }
+                }
+            }
             Serve::UntilIdle => while self.thread_loop(players, ctx) {},
         }
     }
@@ -1431,6 +1472,7 @@ impl ChunkStreamer {
     pub fn stop(&mut self, cell: &mut IsoCell, ctx: &mut StreamCtx<'_>) {
         self.job_list.clear();
         self.job_queue.clear();
+        self.retired_chunks.extend(self.spare.drain(..));
         self.save_now(ctx);
         let w = self.width;
         for m in 0..self.maps.len() {

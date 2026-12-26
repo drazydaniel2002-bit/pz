@@ -182,6 +182,8 @@ pub struct IsoWorld {
     pub item_configurator: pz_inventory::item_configurator::ItemConfigurator,
     /// `WorldStreamer.instance` with the chunk maps.
     pub streamer: Option<ChunkStreamer>,
+    /// How long the map may take of a frame to follow the players.
+    pub(crate) streamer_time: Option<std::time::Duration>,
     /// A failed native activation stops subsequent handoffs and retains the
     /// actual cursor/receiver for diagnostics and an explicit load abort.
     pub failed_chunk_activation:
@@ -368,6 +370,7 @@ impl IsoWorld {
             items: None,
             item_configurator: pz_inventory::item_configurator::ItemConfigurator::new(),
             streamer: None,
+            streamer_time: crate::world_update::STREAMER_TIME_PER_FRAME,
             failed_chunk_activation: None,
             meta_world: MetaWorld::default(),
             spawned_zones: SpawnedZombieZones::default(),

@@ -13,8 +13,8 @@
 //! chunk textures as it goes. [`Cutaways::update`] recomputes the same end
 //! state each frame instead, from what it keeps of each chunk's squares
 //! ([`CutawayWorld::revision`] says when they change);
-//! [`CutawayState::dirty_chunk_levels`] replaces the invalidation by diffing
-//! two frames' states.
+//! [`Drawn`] replaces the invalidation: it finds the textures drawn with
+//! another one.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -23,7 +23,10 @@ use pz_render::iso::fastfloor;
 
 use crate::grid::ChunkTable;
 use crate::occlusion::{chunk_of, OccludedGrid};
-use crate::world::{BuildingId, GarageDoorSpan, RenderObject, RenderSquare, RoomId, SlopeDir, SpriteFlags};
+use crate::world::{BuildingId, GarageDoorSpan, RenderObject, RenderSquare, RoomId, SlopeDir, SpriteFlags, TileType};
+
+mod drawn;
+pub use drawn::Drawn;
 
 /// `playerCutawayFlags` bit for a cut north wall.
 pub const CUTAWAY_N: u8 = 1;
@@ -694,8 +697,15 @@ struct LevelCutaways {
     render: u64,
     /// The rendered squares not occluded.
     visible: u64,
+    /// The squares of `isForceRenderSquare`.
+    forced: u64,
     /// `playerCutawayFlags`; `None` for all 0.
     flags: Option<Box<[u8; 64]>>,
+    /// Something in it is drawn as the player's level and the buildings
+    /// collapsed around it say ([`LevelFacts::follows_player`]).
+    follows_player: bool,
+    /// For [`Drawn`]: there is a texture of it.
+    drawn: bool,
 }
 
 /// A chunk's levels, from `min` up.
@@ -803,65 +813,6 @@ impl CutawayState {
         }
         sq.z == self.player_z && sq.cut.associated_building.is_some_and(|b| self.is_building_collapsed(b))
     }
-
-    /// The chunk levels whose textures must be re-recorded because their
-    /// rendered squares or cutaway flags differ from `prev`'s
-    /// (`invalidateLevel(..., CUTAWAYS / OCCLUSION)`); a level whose north
-    /// walls on its west/east edge or west walls on its north/south edge
-    /// change also invalidates that neighbour.
-    pub fn dirty_chunk_levels(&self, prev: &CutawayState) -> Vec<(i32, i32, i32)> {
-        let mut out = HashSet::new();
-        let mut keys: Vec<(i32, i32, i32)> = [self, prev]
-            .iter()
-            .flat_map(|st| st.levels.iter())
-            .flat_map(|(&(wx, wy), c)| (c.min..c.min + c.levels.len() as i32).map(move |z| (wx, wy, z)))
-            .collect();
-        keys.sort_unstable();
-        keys.dedup();
-        let blank = LevelCutaways::default();
-        fn level<'s>(st: &'s CutawayState, blank: &'s LevelCutaways, (wx, wy, z): (i32, i32, i32)) -> &'s LevelCutaways {
-            st.levels.get(&(wx, wy)).and_then(|c| c.level(z)).unwrap_or(blank)
-        }
-        for k in keys {
-            let (now, old) = (level(self, &blank, k), level(prev, &blank, k));
-            if now.visible != old.visible {
-                out.insert(k);
-            }
-            if now.flags == old.flags {
-                continue;
-            }
-            let a = now.flags.as_deref().copied().unwrap_or([0; 64]);
-            let b = old.flags.as_deref().copied().unwrap_or([0; 64]);
-            if a == b {
-                continue;
-            }
-            out.insert(k);
-            let (wx, wy, z) = k;
-            for i in 0..64 {
-                let changed = a[i] ^ b[i];
-                let (lx, ly) = (i % 8, i / 8);
-                if changed & CUTAWAY_N != 0 {
-                    if lx == 0 {
-                        out.insert((wx - 1, wy, z));
-                    }
-                    if lx == 7 {
-                        out.insert((wx + 1, wy, z));
-                    }
-                }
-                if changed & CUTAWAY_W != 0 {
-                    if ly == 0 {
-                        out.insert((wx, wy - 1, z));
-                    }
-                    if ly == 7 {
-                        out.insert((wx, wy + 1, z));
-                    }
-                }
-            }
-        }
-        let mut v: Vec<_> = out.into_iter().collect();
-        v.sort();
-        v
-    }
 }
 
 /// `FBORenderCutaways` for one player.
@@ -906,9 +857,9 @@ impl Cutaways {
         st.cutaway_room_ids = cutaway_rooms_for_player(world, player, psq);
         let chunks = self.chunk_facts(world);
         for &((wx, wy), ref facts) in &chunks {
-            let levels = facts.levels.iter().enumerate().map(|(i, f)| LevelCutaways {
-                render: f.rendered(&mut st, (wx, wy, facts.min + i as i32)),
-                ..Default::default()
+            let levels = facts.levels.iter().enumerate().map(|(i, f)| {
+                let (render, forced) = f.rendered(&mut st, (wx, wy, facts.min + i as i32));
+                LevelCutaways { render, forced, follows_player: f.follows_player, ..Default::default() }
             });
             let levels = levels.collect();
             st.levels.insert((wx, wy), ChunkCutaways { min: facts.min, levels });
@@ -1045,6 +996,10 @@ struct LevelFacts {
     near_orphan: u64,
     /// The squares nothing shows through, or with nothing below.
     occluders: u64,
+    /// It has a raised floor or a roof, that a collapsed building on the
+    /// player's level hides (`shouldHideElevatedFloor`,
+    /// `CanBuildingSquareOccludePlayer`).
+    follows_player: bool,
     walls: std::cell::OnceCell<LevelWalls>,
 }
 
@@ -1095,16 +1050,20 @@ impl LevelFacts {
             if sq.cut.vision_blocked_below || lowest || world.square(x, y, z - 1).is_none() {
                 f.occluders |= bit;
             }
+            f.follows_player |= sq.objects.iter().any(|o| {
+                matches!(o.tile_type(), TileType::WestRoofB | TileType::WestRoofM | TileType::WestRoofT)
+                    || o.sprite.as_ref().is_some_and(|s| s.flags.floor_height_one_third || s.flags.floor_height_two_thirds)
+            });
         }
         f
     }
 
     /// `shouldRenderBuildingSquare` for every square of the level, `(wx,
-    /// wy, z)`, with `isForceRenderSquare` recorded.
-    fn rendered(&self, st: &mut CutawayState, (wx, wy, z): (i32, i32, i32)) -> u64 {
+    /// wy, z)`, and `isForceRenderSquare`.
+    fn rendered(&self, st: &mut CutawayState, (wx, wy, z): (i32, i32, i32)) -> (u64, u64) {
         let pz = st.player_z;
         if z <= pz {
-            return self.squares;
+            return (self.squares, 0);
         }
         let collapsed = self.buildings.iter().filter(|(b, _)| st.is_building_collapsed(*b)).fold(0, |m, (_, b)| m | b);
         let mut forced = 0;
@@ -1115,14 +1074,14 @@ impl LevelFacts {
             }
         }
         if pz < 0 {
-            return forced;
+            return (forced, forced);
         }
         let mut shown = self.squares & !collapsed;
         if st.occluded_by_orphan_structures {
             let stairs = if z == pz + 1 { self.stairs_top } else { 0 };
             shown &= !self.near_orphan | stairs;
         }
-        forced | shown
+        (forced | shown, forced)
     }
 
     fn walls(&self, world: &dyn CutawayWorld, wx: i32, wy: i32, z: i32) -> &LevelWalls {

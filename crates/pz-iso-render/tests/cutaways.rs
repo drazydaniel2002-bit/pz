@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use pz_iso_render::alpha::{WallDraw, WallSide};
 use pz_iso_render::cell::Layer;
-use pz_iso_render::cutaways::{BuildingDef, GridWorld, CUTAWAY_N, CUTAWAY_W};
+use pz_iso_render::cutaways::{BuildingDef, Drawn, GridWorld, CUTAWAY_N, CUTAWAY_W};
 use pz_iso_render::world::{BuildingId, SpriteFlags, TileType};
 use pz_iso_render::{CutawayPlayer, CutawayView, Cutaways, ObjectKind, RenderObject, RenderSquare, SpriteInfo};
 
@@ -94,7 +94,7 @@ fn a_building_in_front_of_the_player_collapses_above_the_player() {
     assert!(st2.buildings_to_collapse.is_empty());
     assert!(st2.should_render_square(12, 12, 1));
     // The upper level's chunks change.
-    let dirty = st2.dirty_chunk_levels(&st);
+    let dirty = Drawn::all(&st).outdated(&st2);
     assert!(dirty.contains(&(1, 1, 1)));
     assert!(!dirty.iter().any(|k| k.2 == 0));
 }
@@ -233,7 +233,8 @@ fn floors_above_occlude_the_squares_they_cover() {
     assert!(!st.is_visible(9, 9, 0));
     assert!(st.is_visible(9, 9, 1));
     assert!(st.is_visible(3, 3, 0));
-    let mut no_occlusion = Cutaways { occlusion_enabled: false };
+    let mut no_occlusion = Cutaways::new();
+    no_occlusion.occlusion_enabled = false;
     assert!(no_occlusion.update(&w, &player).is_visible(9, 9, 0));
 }
 
@@ -291,7 +292,7 @@ fn edge_wall_changes_dirty_the_neighbour_chunk() {
     let far = c.update(&w, &CutawayPlayer::at(20.5, 8.5, 0.0));
     assert_eq!(near.cutaway_flags(12, 8, 0), CUTAWAY_W);
     assert_eq!(far.cutaway_flags(12, 8, 0), 0);
-    let dirty = far.dirty_chunk_levels(&near);
+    let dirty = Drawn::all(&near).outdated(&far);
     assert_eq!(dirty, vec![(1, 0, 0), (1, 1, 0)]);
 }
 

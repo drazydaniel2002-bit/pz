@@ -330,10 +330,8 @@ fn conflicting_native_class_is_permanent_typed_fault_and_retry_cannot_validate_c
 }
 
 #[test]
-fn ten_thousand_live_world_allocations_and_cache_hits_use_amortized_weak_pruning() {
+fn each_live_world_allocation_keeps_its_one_lua_object() {
     let _restore = Restore::new();
-    let classes_before = CLASS_PRUNES.with(|count| count.get());
-    let userdata_before = USERDATA_PRUNES.with(|count| count.get());
     let objects: Vec<_> = (0..10_000)
         .map(|id| ObjectSlot::new(IsoObject::new(id, ObjectKind::Object, None)).ref_handle())
         .collect();
@@ -341,24 +339,21 @@ fn ten_thousand_live_world_allocations_and_cache_hits_use_amortized_weak_pruning
         .iter()
         .map(|object| object_value(object).unwrap())
         .collect();
-    assert!(
-        CLASS_PRUNES.with(|count| count.get()) - classes_before < 32,
-        "class metadata must not scan all live objects on each observation"
-    );
-    assert!(
-        USERDATA_PRUNES.with(|count| count.get()) - userdata_before < 32,
-        "userdata cache must not scan all live objects on each creation"
-    );
-    let classes_after = CLASS_PRUNES.with(|count| count.get());
-    let userdata_after = USERDATA_PRUNES.with(|count| count.get());
-    for _ in 0..100 {
-        let alias = object_value(&objects[0]).unwrap();
+    let known = CLASSES.with_borrow(|c| c.len());
+    for (object, value) in objects.iter().zip(&values) {
+        let alias = object_value(object).unwrap();
         assert!(
-            matches!((&alias, &values[0]), (Value::Object(a), Value::Object(b)) if Rc::ptr_eq(a,b))
+            matches!((&alias, value), (Value::Object(a), Value::Object(b)) if Rc::ptr_eq(a,b))
         );
     }
-    assert_eq!(CLASS_PRUNES.with(|count| count.get()), classes_after);
-    assert_eq!(USERDATA_PRUNES.with(|count| count.get()), userdata_after);
+    assert_eq!(CLASSES.with_borrow(|c| c.len()), known);
+    // Those gone make place for others.
+    drop((objects, values));
+    for id in 0..10_000 {
+        object_value(&ObjectSlot::new(IsoObject::new(id, ObjectKind::Object, None)).ref_handle()).unwrap();
+    }
+    assert!(CLASSES.with_borrow(|c| c.len()) < 100);
+    assert!(USERDATA.with_borrow(|c| c.len()) < 100);
 }
 
 #[test]

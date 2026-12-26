@@ -37,6 +37,12 @@ use std::rc::Rc;
 /// queued save per iteration).
 pub const STREAMER_JOBS_PER_FRAME: usize = 4;
 
+/// And how long they may take of it, while the map only has to follow a
+/// player. (By the count alone in the tests, that must come out the same
+/// each time.)
+pub(crate) const STREAMER_TIME_PER_FRAME: Option<std::time::Duration> =
+    if cfg!(test) { None } else { Some(std::time::Duration::from_millis(3)) };
+
 /// `IsoPlayer.MAX`.
 const MAX_PLAYERS: usize = 4;
 
@@ -884,6 +890,10 @@ impl IsoWorld {
     /// `WorldStreamer` thread.
     pub fn process_chunk_pos(&mut self, lua: &mut LuaManager) {
         let players = player_positions();
+        let serve = match self.streamer_time {
+            Some(time) => Serve::JobsWithin(STREAMER_JOBS_PER_FRAME, time),
+            None => Serve::Jobs(STREAMER_JOBS_PER_FRAME),
+        };
         self.with_stream(|s, cell, ctx| {
             for (n, p) in players.iter().enumerate().take(s.num_players()) {
                 if let Some(p) = p {
@@ -892,7 +902,7 @@ impl IsoWorld {
                     }
                 }
             }
-            s.serve(&players, Serve::Jobs(STREAMER_JOBS_PER_FRAME), ctx);
+            s.serve(&players, serve, ctx);
         });
         if let Err(error) = self.activate_streamed_chunks(lua) {
             self.log_update_error(error);

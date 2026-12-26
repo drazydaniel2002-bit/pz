@@ -13,7 +13,7 @@ use pz_entity::runtime_load::{HostResult, RuntimeHostError};
 use pz_fs::GameFs;
 use pz_iso_render::cache::ChunkCache;
 use pz_iso_render::chunk::dirty;
-use pz_iso_render::cutaways::{CutawayPlayer, Cutaways};
+use pz_iso_render::cutaways::{CutawayPlayer, Cutaways, Drawn};
 use pz_iso_render::frame::{plan_chunks, world_frame_for_player_extras, FrameSize, PlayerView};
 use pz_iso_render::objects::FrameObjects;
 use pz_iso_render::outlines::OutlineHighlight;
@@ -127,6 +127,8 @@ pub struct WorldRender {
     /// (`IsoObject.getRenderInfo(player)`), for the object picker.
     pub infos: RenderInfos,
     cutaways: [Cutaways; MAX_PLAYERS],
+    /// What each player's chunk textures were cut away as.
+    drawn: [Drawn; MAX_PLAYERS],
     start: Instant,
     /// Tests: the time since `start`, not measured.
     #[cfg(test)]
@@ -308,6 +310,7 @@ impl WorldRender {
             caches: Default::default(),
             infos: RenderInfos::new(),
             cutaways: std::array::from_fn(|_| Cutaways::new()),
+            drawn: Default::default(),
             start: Instant::now(),
             #[cfg(test)]
             fixed_nanos: None,
@@ -1336,7 +1339,15 @@ impl WorldRender {
             for &(wx, wy) in &order { self.caches[p].invalidate(wx, wy, 0, dirty::REDRAW); }
         }
         self.winter[p] = winter;
+        for (wx, wy, z) in self.drawn[p].outdated(&state) {
+            self.caches[p].invalidate(wx, wy, z, dirty::CUTAWAYS);
+        }
         let chunks = plan_chunks(&mut self.caches[p], &cam, size, &inputs, &mut cmds);
+        for c in chunks.iter().filter(|c| c.dirty) {
+            for &(z, _) in &c.levels {
+                self.drawn[p].record(&state, (c.texture.wx, c.texture.wy, z));
+            }
+        }
         if let Some(models) = models {
             Self::render_mannequins(
                 &self.lighting,

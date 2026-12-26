@@ -231,15 +231,15 @@ thread_local! {
     static RETIRED: std::cell::RefCell<Retired> = Default::default();
 }
 
-/// The chunks to look for retired owners in. Those not visited yet, or with
-/// owners left, go back with [`look_again`].
-pub(crate) fn chunks_with_retired() -> Vec<(i32, i32)> {
+/// The chunks to look for retired owners in, of those `here`. Those with
+/// owners left go back with [`look_again`].
+pub(crate) fn chunks_with_retired(here: impl Fn(&(i32, i32)) -> bool) -> Vec<(i32, i32)> {
     RETIRED.with_borrow_mut(|r| {
         if r.count == 0 {
             r.chunks.clear();
             return Vec::new();
         }
-        let mut chunks: Vec<_> = r.chunks.drain().collect();
+        let mut chunks: Vec<_> = r.chunks.extract_if(&here).collect();
         chunks.sort_unstable();
         chunks
     })

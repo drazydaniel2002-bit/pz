@@ -297,7 +297,7 @@ fn existing_owner_registry_prunes_dead_headers_and_indexes_live_aliases() {
     drop(roots);
     collect();
     assert_eq!(drops.get(), 2048);
-    COLLECTOR.with(|collector| assert!(collector.borrow().host_indices.is_empty()));
+    COLLECTOR.with(|collector| assert!(collector.borrow().hosts.is_empty()));
     // A fresh registry verifies bounded dead headers without inheriting the
     // deliberate headroom of the preceding 2048 live allocations.
     let churn_drops = std::thread::spawn(|| {
@@ -313,10 +313,6 @@ fn existing_owner_registry_prunes_dead_headers_and_indexes_live_aliases() {
         COLLECTOR.with(|collector| {
             let collector = collector.borrow();
             assert!(collector.hosts.len() <= 4);
-            assert_eq!(collector.host_indices.len(), collector.hosts.len());
-            for (index, host) in collector.hosts.iter().enumerate() {
-                assert_eq!(collector.host_indices.get(&host.id()), Some(&index));
-            }
         });
         collect();
         drops.get()

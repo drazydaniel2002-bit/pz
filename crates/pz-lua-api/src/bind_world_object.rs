@@ -11,6 +11,7 @@ use std::rc::{Rc, Weak};
 use pz_entity::runtime_load::RuntimeHostError;
 use pz_entity::{ComponentRef, EntityOwner, RuntimeError};
 use pz_inventory::shared::ContainerRef;
+use pz_kahlua::gc::{WeakRecord, WeakTable};
 use pz_kahlua::{LuaError, LuaObject, LuaResult, Thread, Value};
 use pz_world::objects::{ObjectKind, ObjectName};
 use pz_world::{IsoObject, IsoObjectRef};
@@ -97,27 +98,36 @@ impl NativeClassFault {
 }
 
 thread_local! {
-    static CLASSES: RefCell<HashMap<usize, ClassStamp>> = RefCell::new(HashMap::new());
-    static USERDATA: RefCell<HashMap<usize, Weak<LuaWorldObject>>> = RefCell::new(HashMap::new());
+    static CLASSES: RefCell<WeakTable<ClassStamp>> = RefCell::default();
+    static USERDATA: RefCell<WeakTable<WorldUserdata>> = RefCell::default();
     static CLASS_FAULTS: RefCell<Vec<NativeClassFault>> = const { RefCell::new(Vec::new()) };
-    #[cfg(test)]
-    static CLASS_PRUNES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    #[cfg(test)]
-    static USERDATA_PRUNES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+struct WorldUserdata(Weak<LuaWorldObject>);
+
+impl WeakRecord for WorldUserdata {
+    fn is_alive(&self) -> bool {
+        self.0.strong_count() != 0
+    }
+}
+
+impl WeakRecord for ClassStamp {
+    fn is_alive(&self) -> bool {
+        self.object.strong_count() != 0
+    }
 }
 
 /// Weak metadata is pruned only before capacity growth, not on every world
 /// allocation or cache hit. Surviving live entries reserve geometrically.
-pub(crate) fn prune_for_insert<K: Eq + std::hash::Hash, V>(cache: &mut HashMap<K, V>, alive: impl Fn(&V) -> bool) -> bool {
+pub(crate) fn prune_for_insert<K: Eq + std::hash::Hash, V>(cache: &mut HashMap<K, V>, alive: impl Fn(&V) -> bool) {
     if cache.len() != cache.capacity() {
-        return false;
+        return;
     }
     let capacity = cache.capacity();
     cache.retain(|_, value| alive(value));
     if cache.len() > capacity / 2 {
         cache.reserve(capacity.max(1));
     }
-    true
 }
 
 pub fn take_native_class_faults() -> Vec<NativeClassFault> {
@@ -185,7 +195,7 @@ pub(crate) fn remember_class(object: &IsoObjectRef, class: &'static str) -> LuaR
                 .try_borrow_mut()
                 .map_err(|_| borrowed("world native-class metadata"))?;
             let key = Rc::as_ptr(object) as usize;
-            if let Some(stamp) = classes.get_mut(&key) {
+            if let Some(stamp) = classes.get_mut(key) {
                 if let Some(fault) = stamp.fault {
                     return Err(fault.error());
                 }
@@ -200,14 +210,6 @@ pub(crate) fn remember_class(object: &IsoObjectRef, class: &'static str) -> LuaR
                     return Err(fault.error());
                 }
             } else {
-                let scanned =
-                    prune_for_insert(&mut classes, |stamp| stamp.object.strong_count() != 0);
-                #[cfg(test)]
-                if scanned {
-                    CLASS_PRUNES.with(|count| count.set(count.get() + 1));
-                }
-                #[cfg(not(test))]
-                let _ = scanned;
                 classes.insert(
                     key,
                     ClassStamp {
@@ -229,8 +231,8 @@ fn class_of(object: &IsoObjectRef) -> LuaResult<&'static str> {
                 .try_borrow()
                 .map_err(|_| borrowed("world native-class metadata"))?;
             let stamp = classes
-                .get(&(Rc::as_ptr(object) as usize))
-                .filter(|stamp| stamp.object.strong_count() != 0)
+                .get(Rc::as_ptr(object) as usize)
+                .filter(|stamp| stamp.is_alive())
                 .ok_or_else(|| unsupported("world allocation has no native-class stamp"))?;
             match stamp.fault {
                 Some(fault) => Err(fault.error()),
@@ -702,25 +704,17 @@ pub fn object_value(object: &IsoObjectRef) -> LuaResult<Value> {
                 .try_borrow_mut()
                 .map_err(|_| borrowed("world userdata cache"))?;
             let key = Rc::as_ptr(object) as usize;
-            if let Some(value) = cache.get(&key).and_then(Weak::upgrade) {
+            if let Some(value) = cache.get(key).and_then(|v| v.0.upgrade()) {
                 if Rc::ptr_eq(&value.object, object) {
                     return Ok(value);
                 }
             }
-            cache.remove(&key);
-            let scanned = prune_for_insert(&mut cache, |weak| weak.strong_count() != 0);
-            #[cfg(test)]
-            if scanned {
-                USERDATA_PRUNES.with(|count| count.set(count.get() + 1));
-            }
-            #[cfg(not(test))]
-            let _ = scanned;
             let value = Rc::new(LuaWorldObject {
                 object: Rc::clone(object),
                 class,
                 read_from: Cell::new(None),
             });
-            cache.insert(key, Rc::downgrade(&value));
+            cache.insert(key, WorldUserdata(Rc::downgrade(&value)));
             Ok(value)
         })
         .map_err(|_| unsupported("world userdata cache unavailable"))??;

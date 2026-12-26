@@ -243,12 +243,7 @@ pub fn load_brand_new_cached(
         }
     }
     let mut this = chunks.chunks.remove(&(wx, wy)).expect("requested chunk");
-    if let Some(g) = gen.as_deref_mut() {
-        g.on_new_chunk_loaded(&mut this, meta, env);
-    }
-    if gen.as_deref().is_none_or(|g| g.add_zombie_on_cell_load()) {
-        this.add_zombies = true;
-    }
+    finish_brand_new(&mut this, meta, env, gen);
     let others = chunks
         .order
         .iter()
@@ -256,6 +251,23 @@ pub fn load_brand_new_cached(
         .map(|k| chunks.chunks.remove(k).expect("cached chunk"))
         .collect();
     (this, others)
+}
+
+/// What only the requested chunk of the block gets: the basements placed
+/// over it, and its zombies to come. One of the others does when it is the
+/// one wanted.
+pub fn finish_brand_new(
+    chunk: &mut IsoChunk,
+    meta: &IsoMetaGrid,
+    env: &mut ChunkLoadEnv<'_>,
+    mut gen: Option<&mut dyn BrandNewHook>,
+) {
+    if let Some(g) = gen.as_deref_mut() {
+        g.on_new_chunk_loaded(chunk, meta, env);
+    }
+    if gen.is_none_or(|g| g.add_zombie_on_cell_load()) {
+        chunk.add_zombies = true;
+    }
 }
 
 #[cfg(test)]

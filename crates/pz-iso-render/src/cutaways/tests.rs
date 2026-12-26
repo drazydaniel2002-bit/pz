@@ -384,6 +384,7 @@ impl Tracked {
 #[test]
 fn the_state_is_that_of_every_square_looked_at_again() {
     let (mut cut, mut hidden, mut forced, mut occluded) = (0, 0, 0, 0);
+    let mut kept = 0;
     for seed in 0..12 {
         let mut rand = Rand(seed * 7919 + 1);
         let mut world = Tracked { grid: GridWorld::default(), revisions: HashMap::new(), next: 0 };
@@ -402,6 +403,7 @@ fn the_state_is_that_of_every_square_looked_at_again() {
             world.grid.levels.insert((wx, wy), (-1, 3));
         }
         let mut cutaways = Cutaways::new();
+        let (mut drawn, mut textures) = (Drawn::default(), HashMap::new());
         for step in 0..12 {
             for _ in 0..rand.below(6) {
                 let p = all[rand.below(all.len() as u32) as usize];
@@ -418,6 +420,7 @@ fn the_state_is_that_of_every_square_looked_at_again() {
             player.peeking = rand.one_in(4).then_some(PeekedRoom { room: 3604, building: BuildingId(36) });
             player.occlusion_bounds = (!rand.one_in(4)).then_some([-18, -18, 22, 26]);
             let state = cutaways.update(&world, &player);
+            kept += keep_textures(&mut drawn, &mut textures, &state);
             let naive = from_scratch(&world, &player);
             for &(x, y, z) in &all {
                 let at = format!("seed {seed} step {step} at {x} {y} {z}");
@@ -436,6 +439,36 @@ fn the_state_is_that_of_every_square_looked_at_again() {
     }
     // The worlds have some of everything.
     assert!(cut > 100 && hidden > 1000 && forced > 20 && occluded > 100, "{cut} {hidden} {forced} {occluded}");
+    assert!(kept > 100, "{kept}");
+}
+
+/// The squares each texture was drawn with, those forced and the cuts.
+type Textures = HashMap<(i32, i32, i32), (u64, u64, Option<Box<[u8; 64]>>)>;
+
+/// Draws the levels outdated and those that have no texture; the others,
+/// counted, are as if they had been drawn anew, but for what hides.
+fn keep_textures(drawn: &mut Drawn, textures: &mut Textures, state: &CutawayState) -> usize {
+    let mut kept = 0;
+    let outdated = drawn.outdated(state);
+    textures.retain(|&(wx, wy, _), _| state.levels.contains_key(&(wx, wy)));
+    for (&(wx, wy), c) in state.levels.iter() {
+        for (i, l) in c.levels.iter().enumerate() {
+            let k = (wx, wy, c.min + i as i32);
+            if outdated.contains(&k) || !textures.contains_key(&k) {
+                drawn.record(state, k);
+                textures.insert(k, (l.visible, l.forced, l.flags.clone()));
+                continue;
+            }
+            kept += 1;
+            let (visible, forced, flags) = &textures[&k];
+            assert_eq!(l.visible & !visible, 0, "missing at {k:?}");
+            assert_eq!(visible & !l.render, 0, "too much at {k:?}");
+            assert_eq!(forced & visible, l.forced & visible, "{k:?}");
+            let blank = [0; 64];
+            assert_eq!(flags.as_deref().unwrap_or(&blank), l.flags.as_deref().unwrap_or(&blank), "{k:?}");
+        }
+    }
+    kept
 }
 
 /// A level is redrawn when its squares or its walls' cuts change, with the
@@ -448,15 +481,50 @@ fn a_changed_level_is_redrawn() {
         for &(i, v) in flags {
             f[i] = v;
         }
-        let level = LevelCutaways { render: visible, visible, flags: (!flags.is_empty()).then(|| Box::new(f)) };
+        let level = LevelCutaways { render: 0xff & (visible | 0xf0), visible, flags: (!flags.is_empty()).then(|| Box::new(f)), ..Default::default() };
         st.levels.insert((2, 3), ChunkCutaways { min: 1, levels: vec![level] });
         st
     };
+    let outdated = |old: &CutawayState, new: &CutawayState| Drawn::all(old).outdated(new);
     let old = level(0xff, &[]);
-    assert!(old.dirty_chunk_levels(&level(0xff, &[(9, 0)])).is_empty());
-    assert_eq!(level(0xfe, &[]).dirty_chunk_levels(&old), [(2, 3, 1)]);
-    assert_eq!(level(0xff, &[(9, CUTAWAY_N)]).dirty_chunk_levels(&old), [(2, 3, 1)]);
-    assert_eq!(level(0xff, &[(8, CUTAWAY_N)]).dirty_chunk_levels(&old), [(1, 3, 1), (2, 3, 1)]);
-    assert_eq!(old.dirty_chunk_levels(&level(0xff, &[(63, CUTAWAY_W)])), [(2, 3, 1), (2, 4, 1)]);
-    assert_eq!(CutawayState::default().dirty_chunk_levels(&old), [(2, 3, 1)]);
+    assert!(outdated(&level(0xff, &[(9, 0)]), &old).is_empty());
+    assert_eq!(outdated(&old, &level(0xfe, &[])), [(2, 3, 1)], "a square gone");
+    assert_eq!(outdated(&level(0xfe, &[]), &old), [(2, 3, 1)], "a square more");
+    assert_eq!(outdated(&old, &level(0xff, &[(9, CUTAWAY_N)])), [(2, 3, 1)]);
+    assert_eq!(outdated(&old, &level(0xff, &[(8, CUTAWAY_N)])), [(1, 3, 1), (2, 3, 1)]);
+    assert_eq!(outdated(&level(0xff, &[(63, CUTAWAY_W)]), &old), [(2, 3, 1), (2, 4, 1)]);
+    assert!(outdated(&old, &CutawayState::default()).is_empty(), "off the screen there is none");
+
+    // What is only hidden stays in the texture, till it is drawn again.
+    let hidden = level(0x7f, &[]);
+    let mut drawn = Drawn::all(&old);
+    assert!(drawn.outdated(&hidden).is_empty());
+    assert!(drawn.outdated(&old).is_empty());
+    drawn.record(&hidden, (2, 3, 1));
+    assert_eq!(drawn.outdated(&old), [(2, 3, 1)]);
+    // And a level not drawn yet is not outdated.
+    assert!(Drawn::default().outdated(&old).is_empty());
+}
+
+/// What the player's room, level and buildings change of a level drawn.
+#[test]
+fn a_level_follows_the_player() {
+    let state = |z, room, collapsed: &[u32], forced| {
+        let mut st = CutawayState { player_z: z, player_square: true, player_room: Some(room), ..Default::default() };
+        st.buildings_to_collapse = collapsed.iter().map(|&b| BuildingId(b)).collect();
+        let level = LevelCutaways { render: 0xff, visible: 0xff, ..Default::default() };
+        let cut = LevelCutaways { flags: Some(Box::new([CUTAWAY_N; 64])), ..level.clone() };
+        let roof = LevelCutaways { follows_player: true, ..level.clone() };
+        let top = LevelCutaways { forced, ..level.clone() };
+        st.levels.insert((0, 0), ChunkCutaways { min: 0, levels: vec![level, cut, roof.clone(), roof, top] });
+        st
+    };
+    let old = state(1, 5, &[1, 2], 1);
+    let outdated = |new: &CutawayState| Drawn::all(&old).outdated(new);
+    assert!(outdated(&state(1, 5, &[2, 1], 1)).is_empty());
+    assert_eq!(outdated(&state(1, 6, &[1, 2], 1)), [(0, 0, 1)], "another room, with a wall cut");
+    assert_eq!(outdated(&state(2, 5, &[1, 2], 1)), [(0, 0, 2)], "upstairs, with a roof");
+    assert!(outdated(&state(1, 5, &[1], 1)).is_empty(), "no roof on this level");
+    assert_eq!(Drawn::all(&state(3, 5, &[1], 0)).outdated(&state(3, 5, &[], 0)), [(0, 0, 3)]);
+    assert_eq!(outdated(&state(1, 5, &[1, 2], 3)), [(0, 0, 4)]);
 }

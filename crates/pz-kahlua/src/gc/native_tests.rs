@@ -182,36 +182,25 @@ fn native_and_host_weak_headers_are_bounded_without_collection_requests() {
 }
 
 #[test]
-fn native_and_host_registries_reserve_headroom_when_most_entries_are_live() {
+fn the_native_registry_reserves_headroom_when_most_entries_are_live() {
     let mut roots: Vec<_> = (0..1024).map(|_| empty_native()).collect();
-    // Stop at whichever registry reaches capacity first. Both registries
-    // have one weak record per typed native, but need not share a capacity.
     loop {
         let full = COLLECTOR.with(|collector| {
             let collector = collector.borrow();
             collector.natives.len() == collector.natives.capacity()
-                || collector.hosts.len() == collector.hosts.capacity()
         });
         if full {
             break;
         }
         roots.push(empty_native());
     }
-    let (native_capacity, host_capacity) = COLLECTOR.with(|collector| {
-        let collector = collector.borrow();
-        (collector.natives.capacity(), collector.hosts.capacity())
-    });
-    let previous_count = roots.len();
+    let native_capacity = COLLECTOR.with(|collector| collector.borrow().natives.capacity());
     drop(roots.pop());
     drop(empty_native());
     COLLECTOR.with(|collector| {
         let collector = collector.borrow();
-        if previous_count == native_capacity {
-            assert!(collector.natives.capacity() >= native_capacity + roots.len());
-        }
-        if previous_count == host_capacity {
-            assert!(collector.hosts.capacity() >= host_capacity + roots.len());
-        }
+        assert!(collector.natives.capacity() >= native_capacity + roots.len());
+        assert!(collector.hosts.len() <= roots.len() + 2);
     });
     collect();
     assert!(roots.iter().all(|native| Rc::strong_count(native) == 1));

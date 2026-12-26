@@ -30,7 +30,7 @@ use crate::square::IsoDirections;
 
 mod brand_new;
 pub use brand_new::{
-    get_corner_of_generation, load_brand_new, load_brand_new_cached, BrandNewHook, ChunksCache,
+    finish_brand_new, get_corner_of_generation, load_brand_new, load_brand_new_cached, BrandNewHook, ChunksCache,
 };
 
 pub const CHUNK_WIDTH: i32 = 8;
@@ -1254,12 +1254,11 @@ impl IsoCell {
     /// Runs `take` on the loaded chunks with something retired. Chunks still
     /// being loaded get their turn when they are here.
     fn visit_retired(&mut self, mut take: impl FnMut(&mut IsoChunk)) {
-        for at in crate::object_slot::chunks_with_retired() {
-            let done = self.chunks.get_mut(&at).is_some_and(|chunk| {
-                take(chunk);
-                !chunk.holds_retired()
-            });
-            if !done {
+        // Those of a chunk on its way are for when it is here.
+        for at in crate::object_slot::chunks_with_retired(|at| self.chunks.contains_key(at)) {
+            let chunk = self.chunks.get_mut(&at).expect("a chunk of the cell");
+            take(chunk);
+            if chunk.holds_retired() {
                 crate::object_slot::look_again(at);
             }
         }

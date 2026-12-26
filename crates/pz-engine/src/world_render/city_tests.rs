@@ -529,6 +529,7 @@ fn city_measure() {
     if std::env::var_os("CITY_LIGHT").is_none() {
         city.horde.world.render.borrow_mut().as_mut().unwrap().lighting.run_in_thread();
     }
+    city.horde.world.streamer_time = Some(Duration::from_millis(3));
     for _ in 0..60 {
         city.frame(0.0, 0.0);
     }

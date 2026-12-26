@@ -546,30 +546,15 @@ fn opaque_native_prototype_and_suspended_coroutine_slots_remain_roots() {
 }
 
 #[test]
-fn registry_growth_is_amortized_duplicates_are_free_and_dead_headers_are_bounded() {
+fn duplicates_are_free_and_dead_headers_are_bounded() {
     std::thread::spawn(|| {
         let mut roots: Vec<_> = (0..1024).map(|_| cycle(true, true).object).collect();
-        loop {
-            let full = COLLECTOR.with(|registry| {
-                let registry = registry.borrow();
-                registry.userdata.len() == registry.userdata.capacity()
-            });
-            if full {
-                break;
-            }
-            roots.push(cycle(true, true).object);
-        }
-        let capacity = COLLECTOR.with(|r| r.borrow().userdata.capacity());
         // Break one cycle while retaining every other live allocation.
         let retired = roots.pop().unwrap();
         retired.first.borrow_mut().values.clear();
         drop(retired);
         let temporary = cycle(true, true);
-        COLLECTOR.with(|r| {
-            let registry = r.borrow();
-            assert!(registry.userdata.capacity() >= capacity + roots.len());
-            assert_eq!(registry.userdata.len(), capacity);
-        });
+        assert!(COLLECTOR.with(|r| r.borrow().userdata.len()) <= 1025);
         let before = COLLECTOR.with(|r| r.borrow().userdata.len());
         for _ in 0..1000 {
             assert_eq!(register_userdata::<_, ObjectTrace>(&roots[0]), Ok(false));
@@ -581,7 +566,6 @@ fn registry_growth_is_amortized_duplicates_are_free_and_dead_headers_are_bounded
         COLLECTOR.with(|r| {
             let registry = r.borrow();
             assert!(registry.userdata.is_empty());
-            assert!(registry.userdata_indices.is_empty());
         });
     })
     .join()
@@ -596,7 +580,6 @@ fn registry_growth_is_amortized_duplicates_are_free_and_dead_headers_are_bounded
         COLLECTOR.with(|r| {
             let registry = r.borrow();
             assert!(registry.userdata.len() <= 4);
-            assert!(registry.userdata_indices.len() <= 4);
         });
     })
     .join()

@@ -36,10 +36,12 @@ use std::rc::{Rc, Weak};
 
 mod host;
 mod userdata;
+mod weak_table;
 pub use host::{
     register_existing, traceable, RegistrationError, TraceDescriptor, TracePayload, TraceVisitor,
 };
 pub use userdata::{register_userdata, TraceDeferred, UserdataDescriptor};
+pub use weak_table::{WeakRecord, WeakTable};
 
 struct NativeRecord {
     native: Weak<NativeFunction>,
@@ -54,11 +56,8 @@ struct Collector {
     closures: Vec<Weak<LuaClosure>>,
     upvalues: Vec<Weak<RefCell<UpValue>>>,
     natives: Vec<NativeRecord>,
-    hosts: Vec<Box<dyn host::HostWeak>>,
-    host_indices: HashMap<NodeId, usize>,
-    host_addresses: HashMap<usize, NodeId>,
-    userdata: Vec<Box<dyn userdata::UserdataWeak>>,
-    userdata_indices: HashMap<usize, usize>,
+    hosts: WeakTable<Box<dyn host::HostWeak>>,
+    userdata: WeakTable<Box<dyn userdata::UserdataWeak>>,
     active: bool,
     pending: bool,
 }
@@ -221,8 +220,8 @@ impl Collector {
         self.closures.retain(|node| node.strong_count() != 0);
         self.upvalues.retain(|node| node.strong_count() != 0);
         self.natives.retain(|node| node.native.strong_count() != 0);
-        self.prune_hosts();
-        self.prune_userdata();
+        self.hosts.prune();
+        self.userdata.prune();
     }
 }
 

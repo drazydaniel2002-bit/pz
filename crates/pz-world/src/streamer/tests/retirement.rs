@@ -283,6 +283,7 @@ impl BrandNewHook for GenerateExtra {
 fn archive_brand_new_extra_chunks_are_retained_until_caller_drains_them() {
     let mut f = Fixture::new();
     let mut s = ChunkStreamer::new(1, 1);
+    let mut cell = IsoCell::default();
     let drops = Rc::new(Cell::new(0));
     let mut gen = GenerateExtra {
         drops: drops.clone(),
@@ -297,6 +298,10 @@ fn archive_brand_new_extra_chunks_are_retained_until_caller_drains_them() {
     assert_eq!(drops.get(), 0);
     assert!(gen.weak.as_ref().unwrap().upgrade().is_some());
     assert_eq!(s.load_grid_square.len(), 1);
+    // They wait to be wanted, until the world is left.
+    assert!(s.take_retired_chunks().is_empty());
+    s.stop(&mut cell, &mut f.ctx());
+    assert_eq!(drops.get(), 0);
     let retired = s.take_retired_chunks();
     assert_eq!(retired.len(), 3);
     drop(retired);

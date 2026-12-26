@@ -117,6 +117,12 @@ impl<T: LuaObject, D: UserdataDescriptor<T>> UserdataPin for Pin<T, D> {
     }
 }
 
+impl super::WeakRecord for Box<dyn UserdataWeak> {
+    fn is_alive(&self) -> bool {
+        self.strong_count() != 0
+    }
+}
+
 impl Collector {
     fn register_userdata(
         &mut self,
@@ -126,52 +132,22 @@ impl Collector {
         if self.has_host_address(address) {
             return Err(RegistrationError::AllocationKindConflict);
         }
-        if let Some(&index) = self.userdata_indices.get(&address) {
-            let previous = &self.userdata[index];
-            if previous.strong_count() != 0 {
-                return if previous.target_type() != owner.target_type() {
-                    Err(RegistrationError::AllocationKindConflict)
-                } else if previous.descriptor() == owner.descriptor() {
-                    Ok(false)
-                } else {
-                    Err(RegistrationError::DescriptorConflict)
-                };
-            }
-            self.prune_userdata();
+        // Dead metadata is replaced.
+        if let Some(previous) = self.userdata.get(address).filter(|p| p.strong_count() != 0) {
+            return if previous.target_type() != owner.target_type() {
+                Err(RegistrationError::AllocationKindConflict)
+            } else if previous.descriptor() == owner.descriptor() {
+                Ok(false)
+            } else {
+                Err(RegistrationError::DescriptorConflict)
+            };
         }
-        if self.userdata.len() == self.userdata.capacity() {
-            let capacity = self.userdata.capacity();
-            self.prune_userdata();
-            if self.userdata.len() > capacity / 2 {
-                self.userdata.reserve(capacity);
-            }
-        }
-        self.userdata_indices.insert(address, self.userdata.len());
-        self.userdata.push(owner);
+        self.userdata.insert(address, owner);
         Ok(true)
     }
 
-    pub(super) fn has_userdata_address(&mut self, address: usize) -> bool {
-        let Some(&index) = self.userdata_indices.get(&address) else {
-            return false;
-        };
-        if self.userdata[index].strong_count() != 0 {
-            true
-        } else {
-            self.prune_userdata();
-            false
-        }
-    }
-
-    pub(super) fn prune_userdata(&mut self) {
-        self.userdata.retain(|owner| owner.strong_count() != 0);
-        self.userdata_indices.clear();
-        self.userdata_indices.extend(
-            self.userdata
-                .iter()
-                .enumerate()
-                .map(|(index, owner)| (owner.address(), index)),
-        );
+    pub(super) fn has_userdata_address(&self, address: usize) -> bool {
+        self.userdata.get(address).is_some_and(|owner| owner.strong_count() != 0)
     }
 }
 

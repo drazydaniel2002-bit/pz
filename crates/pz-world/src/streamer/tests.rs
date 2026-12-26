@@ -997,3 +997,30 @@ fn main_thread_updates_are_written_and_meta_rows_load_back() {
         .loaded
         .is_empty());
 }
+
+#[test]
+fn a_block_is_built_once_for_its_four_chunks() {
+    let mut f = Fixture::new();
+    let mut s = ChunkStreamer::new(1, 5);
+    let mut cell = IsoCell::default();
+    f.write_chunk(11, 11, 3);
+    s.load_world(12, 12, &mut cell, &mut f.ctx());
+    // Chunks 10..=14 lie in 3x3 blocks.
+    let made = |f: &Fixture, what: &str| f.gen.0.iter().filter(|g| g.starts_with(what)).count();
+    assert_eq!(made(&f, "generate"), 9);
+    // Each one of them gets its own basements, but that with a file.
+    assert_eq!(made(&f, "basements"), 24);
+    assert_eq!(cell.chunks.len(), 25);
+    assert!(cell.chunks.values().all(|c| c.saved.loot_respawn_hour == if (c.wx, c.wy) == (11, 11) { 3 } else { 7 }));
+    // A step to the east finds the column 15 made with 14; the next one not.
+    let at = |x: i32| [Some(PlayerPos { x: x as f32 * 8.0, y: 96.0, last_x: x as f32 * 8.0, last_y: 96.0 })];
+    f.gen.0.clear();
+    s.update(&at(13), Serve::UntilIdle, &mut cell, &mut f.ctx());
+    assert_eq!((made(&f, "generate"), made(&f, "basements")), (0, 5));
+    s.update(&at(14), Serve::UntilIdle, &mut cell, &mut f.ctx());
+    assert_eq!((made(&f, "generate"), made(&f, "basements")), (3, 10));
+    // Back to where there are files now, nothing is built.
+    s.save_now(&mut f.ctx());
+    s.update(&at(13), Serve::JobsWithin(100, Default::default()), &mut cell, &mut f.ctx());
+    assert_eq!((made(&f, "generate"), made(&f, "basements")), (3, 10));
+}
