@@ -38,20 +38,17 @@ pub const PALETTE_STRIDE: u64 = std::mem::size_of::<Palette>() as u64;
 const _: () = assert!(MODEL_STRIDE % 256 == 0 && PALETTE_STRIDE % 256 == 0);
 
 impl ModelUniforms {
-    pub fn new(d: &ModelDraw, flip_y: bool) -> Self {
-        let mut u = ModelUniforms::zeroed();
-        u.mvp = d.mvp;
-        u.transform = d.transform;
-        for i in 0..5 {
-            let l = d.lights[i];
-            u.light_dir[i] = [l.direction[0], l.direction[1], l.direction[2], 0.0];
-            u.light_col[i] = [l.colour[0], l.colour[1], l.colour[2], 0.0];
+    fn write(&mut self, d: &ModelDraw, flip_y: bool) {
+        self.mvp = d.mvp;
+        self.transform = d.transform;
+        for ((dir, col), l) in self.light_dir.iter_mut().zip(&mut self.light_col).zip(&d.lights) {
+            *dir = [l.direction[0], l.direction[1], l.direction[2], 0.0];
+            *col = [l.colour[0], l.colour[1], l.colour[2], 0.0];
         }
-        u.ambient = [d.ambient[0], d.ambient[1], d.ambient[2], 0.0];
-        u.tint = [d.tint[0], d.tint[1], d.tint[2], 0.0];
-        u.params = [d.target_depth, d.final_scale, d.hue, d.alpha];
-        u.extra = [d.uv_scale[0], d.uv_scale[1], if flip_y { -1.0 } else { 1.0 }, 0.0];
-        u
+        self.ambient = [d.ambient[0], d.ambient[1], d.ambient[2], 0.0];
+        self.tint = [d.tint[0], d.tint[1], d.tint[2], 0.0];
+        self.params = [d.target_depth, d.final_scale, d.hue, d.alpha];
+        self.extra = [d.uv_scale[0], d.uv_scale[1], if flip_y { -1.0 } else { 1.0 }, 0.0];
     }
 }
 
@@ -59,7 +56,8 @@ impl ModelUniforms {
 #[derive(Default)]
 pub struct ModelBlocks {
     pub uniforms: Vec<ModelUniforms>,
-    pub palettes: Vec<Palette>,
+    /// A [`Palette`] after another.
+    pub palettes: Vec<[[f32; 4]; 4]>,
     /// The palette of the last skinned draw and where it is: a character's
     /// draws come one after another and share it.
     last: Option<(Rc<Vec<[[f32; 4]; 4]>>, u32)>,
@@ -87,20 +85,21 @@ impl ModelBlocks {
         self.last = None;
     }
 
-    pub fn push(&mut self, d: &ModelDraw, u: ModelUniforms) -> ModelBlock {
-        self.uniforms.push(u);
-        let uniform = (self.uniforms.len() - 1) as u32;
+    pub fn push(&mut self, d: &ModelDraw, flip_y: bool) -> ModelBlock {
+        let uniform = self.uniforms.len();
+        // Written where they stay: a horde has megabytes of these.
+        self.uniforms.push(ModelUniforms::zeroed());
+        self.uniforms[uniform].write(d, flip_y);
+        let uniform = uniform as u32;
         let palette = match (&self.last, d.mesh.kind) {
             // Nothing reads it.
             (_, MeshKind::Static | MeshKind::StaticUv2) => 0,
             (Some((p, at)), _) if Rc::ptr_eq(p, &d.palette) => *at,
             _ => {
-                let mut palette = Palette::zeroed();
-                for (dst, src) in palette.iter_mut().zip(d.palette.iter()) {
-                    *dst = *src;
-                }
-                self.palettes.push(palette);
-                let at = (self.palettes.len() - 1) as u32;
+                let at = self.palettes.len();
+                self.palettes.extend_from_slice(&d.palette[..d.palette.len().min(MAX_BONES)]);
+                self.palettes.resize(at + MAX_BONES, [[0.0; 4]; 4]);
+                let at = (at / MAX_BONES) as u32;
                 self.last = Some((d.palette.clone(), at));
                 at
             }

@@ -1315,7 +1315,7 @@ impl Gpu {
             model_blocks.uniforms.push(model::ModelUniforms::zeroed());
         }
         if model_blocks.palettes.is_empty() {
-            model_blocks.palettes.push(model::Palette::zeroed());
+            model_blocks.palettes.resize(pz_render::model::MAX_BONES, [[0.0; 4]; 4]);
         }
         // Storage buffers are for the crowd's draws, which read them whole.
         let blocks_usage = if self.crowd.is_some() { wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::STORAGE } else { wgpu::BufferUsages::UNIFORM };
@@ -2049,7 +2049,7 @@ impl Gpu {
                     self.models.meshes.insert(d.mesh.id, m);
                 }
                 let flip = f.target != PassTarget::Main;
-                let u = f.model_blocks.push(d, model::ModelUniforms::new(d, flip));
+                let u = f.model_blocks.push(d, flip);
                 let mark = f.mark(&d.mvp, None);
                 let key = model::ModelKey { kind: d.mesh.kind, pass: d.pass, target: f.target.kind(), mark: mark.is_some() };
                 f.push_model(key, d.mesh.id, u, d.texture.as_ref().and_then(|t| t.id), &self.state);
@@ -2213,9 +2213,8 @@ impl Gpu {
                     let m = model::upload(&self.device, &self.queue, &draw.mesh);
                     self.models.meshes.insert(draw.mesh.id, m);
                 }
-                let mut u = model::ModelUniforms::new(draw, true);
-                u.tint = [color[0], color[1], color[2], 1.0];
-                let uniform = f.model_blocks.push(draw, u);
+                let uniform = f.model_blocks.push(draw, true);
+                f.model_blocks.uniforms[uniform.uniform as usize].tint = [color[0], color[1], color[2], 1.0];
                 let cull = match draw.pass {
                     pz_render::model::ModelPass::Character { cull } | pz_render::model::ModelPass::AnimatedModel { cull } | pz_render::model::ModelPass::Item { cull } => cull,
                     // The mask pipeline culls GL_FRONT only.

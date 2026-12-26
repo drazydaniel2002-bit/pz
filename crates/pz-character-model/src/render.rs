@@ -12,7 +12,7 @@ use pz_anim::AnimationPlayer;
 use pz_iso_render::models::{ModelBasis, ModelCamera};
 use pz_model::Mat4;
 use pz_render::model::{MeshData, ModelDraw, ModelLight, ModelPass};
-use pz_render::Texture;
+use pz_render::{DrawCmd, Texture};
 
 use crate::data::ModelAttachment;
 use crate::lights::EffectLight;
@@ -206,11 +206,10 @@ pub fn init_render_data(
     player: &AnimationPlayer,
     res: &dyn ModelResources,
 ) -> Vec<InstanceRenderData> {
-    let mut out: Vec<InstanceRenderData> = Vec::new();
-    let palettes = &mut Palettes::default();
+    let mut out: Vec<InstanceRenderData> = Vec::with_capacity(slot.instances.len());
     let body = slot.instance(slot.model);
     let body_data = res.mesh(&body.mesh_name, body.is_static).map(|mesh| {
-        out.push(make_data(slot.model, None, IDENT, mesh, body, player, palettes));
+        out.push(make_data(slot.model, None, IDENT, mesh, body, player));
         out.len() - 1
     });
     fn walk(
@@ -219,7 +218,6 @@ pub fn init_render_data(
         parent: Option<usize>,
         player: &AnimationPlayer,
         res: &dyn ModelResources,
-        palettes: &mut Palettes,
         out: &mut Vec<InstanceRenderData>,
     ) {
         for &i in list {
@@ -229,17 +227,14 @@ pub fn init_render_data(
             };
             let pdata = parent.map(|p| (slot.instance(out[p].instance), &out[p].xfrm));
             let x = transform_to_parent(inst, Some(&mesh), pdata, player);
-            out.push(make_data(i, parent, x, mesh, inst, player, palettes));
+            out.push(make_data(i, parent, x, mesh, inst, player));
             let me = out.len() - 1;
-            walk(slot, &inst.sub, Some(me), player, res, palettes, out);
+            walk(slot, &inst.sub, Some(me), player, res, out);
         }
     }
-    walk(slot, &slot.sub, body_data, player, res, palettes, &mut out);
+    walk(slot, &slot.sub, body_data, player, res, &mut out);
     out
 }
-
-/// The palettes one character's meshes needed so far, by their skeleton.
-type Palettes = Vec<(Option<*const pz_anim::skeleton::Skeleton>, Rc<Vec<Mat4>>)>;
 
 fn make_data(
     instance: usize,
@@ -248,20 +243,8 @@ fn make_data(
     mesh: LoadedMesh,
     inst: &ModelInstance,
     player: &AnimationPlayer,
-    palettes: &mut Palettes,
 ) -> InstanceRenderData {
-    let palette = (!inst.is_static).then(|| {
-        let skeleton = mesh.skeleton.as_ref().map(Rc::as_ptr);
-        if let Some((_, p)) = palettes.iter().find(|(s, _)| *s == skeleton) {
-            return p.clone();
-        }
-        let p = Rc::new(match &mesh.skeleton {
-            Some(s) => player.palette_for_mesh(s),
-            None => player.palette(),
-        });
-        palettes.push((skeleton, p.clone()));
-        p
-    });
+    let palette = (!inst.is_static).then(|| player.shared_palette(mesh.skeleton.as_ref()));
     InstanceRenderData {
         instance,
         parent,
@@ -277,10 +260,9 @@ pub fn render_character(
     frame: &CharacterFrame,
     camera: &ModelCamera,
     res: &dyn ModelResources,
-) -> Vec<ModelDraw> {
-    let mut draws = Vec::new();
+) -> Vec<DrawCmd> {
     if frame.alpha < 0.01 {
-        return draws;
+        return Vec::new();
     }
     let angle = frame.player.rendered_angle();
     let mv = camera.model_view(frame.x, frame.y, frame.z, ModelBasis::Character { angle });
@@ -303,7 +285,8 @@ pub fn render_character(
         alpha: frame.alpha,
         final_scale: frame.final_scale,
     };
-    draws.extend(render_slot(slot, frame.player, &u, res));
+    let mut draws = Vec::with_capacity(slot.instances.len());
+    each_draw(slot, frame.player, &u, res, |d| draws.push(DrawCmd::Model(Box::new(d))));
     draws
 }
 
@@ -330,7 +313,18 @@ pub fn render_slot(
     u: &SlotUniforms,
     res: &dyn ModelResources,
 ) -> Vec<ModelDraw> {
-    let mut draws = Vec::new();
+    let mut draws = Vec::with_capacity(slot.instances.len());
+    each_draw(slot, player, u, res, |d| draws.push(d));
+    draws
+}
+
+fn each_draw(
+    slot: &ModelSlot,
+    player: &AnimationPlayer,
+    u: &SlotUniforms,
+    res: &dyn ModelResources,
+    mut draw: impl FnMut(ModelDraw),
+) {
     for d in init_render_data(slot, player, res) {
         let inst = slot.instance(d.instance);
         if inst.tex == TextureSource::None && inst.model_texture.is_none() {
@@ -345,12 +339,12 @@ pub fn render_slot(
             .model_script
             .as_ref()
             .is_none_or(|s| s.borrow().cull_face != 0);
-        draws.push(ModelDraw {
-            mesh: d.mesh.mesh.clone(),
+        draw(ModelDraw {
+            mesh: d.mesh.mesh,
             texture,
             mvp: u.mvp,
             transform: if inst.is_static { d.xfrm } else { IDENT },
-            palette: d.palette.clone().unwrap_or_default(),
+            palette: d.palette.unwrap_or_default(),
             target_depth: u.target_depth,
             final_scale: u.final_scale,
             uv_scale: [1.0, 1.0],
@@ -362,7 +356,6 @@ pub fn render_slot(
             pass: ModelPass::Character { cull },
         });
     }
-    draws
 }
 
 /// The LWJGL form of an [`Xfrm`] (for comparing with the original).

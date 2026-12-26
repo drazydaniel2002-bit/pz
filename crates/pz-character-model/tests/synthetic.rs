@@ -441,7 +441,13 @@ fn draws_follow_tree_order_with_lights() {
         ambient: lights.current_ambient,
         final_scale: 1.0,
     };
-    let draws = render_character(&slot, &frame, &mc, &Res);
+    let draws: Vec<_> = render_character(&slot, &frame, &mc, &Res)
+        .into_iter()
+        .map(|d| match d {
+            pz_render::DrawCmd::Model(d) => d,
+            other => panic!("not a model: {other:?}"),
+        })
+        .collect();
     // body, shirt, beard, hair
     assert_eq!(draws.len(), 4);
     assert!(draws[0].lights[0].colour[0] > 0.0);

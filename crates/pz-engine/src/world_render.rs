@@ -1099,6 +1099,18 @@ impl WorldRender {
             let display_player = pz_lua_api::bind_core::shared_core()
                 .borrow()
                 .is_display_player_model();
+            // The original draws the characters of the squares on screen.
+            let frustum = camera.frustum();
+            let shown: Vec<usize> = (0..zombies.len())
+                .filter(|&i| {
+                    let at = &zombies[i].vars;
+                    let square = (at.x.floor() as i32, at.y.floor() as i32, at.z.floor() as i32);
+                    frustum.sees(at.x, at.y, at.z, CHARACTER_REACH)
+                        && self.lighting.square_light(p as i32, square.0, square.1, square.2).is_none_or(|l| l.vis & 2 != 0)
+                        && view.cell.get_grid_square(square.0, square.1, square.2).is_some()
+                })
+                .collect();
+            models.pose_characters(&shown.iter().map(|&i| zombies[i].id).collect());
             let mut draw = |chr: &LuaGameCharacter| {
                 let (x, y, z) = (
                     chr.vars.x.floor() as i32,
@@ -1182,13 +1194,8 @@ impl WorldRender {
                     }
                 }
             }
-            // The original draws the characters of the squares on screen.
-            let frustum = camera.frustum();
-            for (i, zombie) in zombies.iter().enumerate() {
-                if !frustum.sees(zombie.vars.x, zombie.vars.y, zombie.vars.z, CHARACTER_REACH) {
-                    continue;
-                }
-                if let Some(object) = draw(zombie) {
+            for i in shown {
+                if let Some(object) = draw(&zombies[i]) {
                     objects.moving.push(object);
                     self.drawn_zombies.push(i);
                 }

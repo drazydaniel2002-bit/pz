@@ -4,11 +4,12 @@ use std::path::Path;
 use std::rc::Rc;
 
 use pz_anim::math::{Matrix4f, Quaternion};
+use pz_anim::skeleton::Skeleton;
 use pz_anim::vars::java_float_to_string;
 use pz_anim::xml;
 use pz_anim::{
     AdvancedAnimator, AnimBoneWeight, AnimClip, AnimNode, AnimState, AnimationPlayer, AnimationSet, AnimationVariableSource, LayerBinding,
-    MapVariableSource, StartAnimTrackParameters,
+    MapVariableSource, SharedRig, StartAnimTrackParameters,
 };
 use pz_model::{AnimationClip, Keyframe, Mat4, Quat, SkinningData};
 
@@ -127,6 +128,57 @@ fn sub_layer_bone_mask_limits_tracks_to_masked_bones() {
     p.update(0.5, None);
     // The tip only follows the base layer: 0.5, not the sub-layer's 2.5.
     assert!((translation(&p, 2)[0] - 0.5).abs() < 1e-5, "{:?}", translation(&p, 2));
+}
+
+/// A crowd posed on every core has the bones and the palettes it has posed
+/// one after another, whatever is asked for and however late.
+#[test]
+fn a_crowd_poses_the_same_on_every_core() {
+    let mut sd = skeleton();
+    for c in [slide("a", 0, 1.0), slide("b", 1, 3.0), slide("c", 2, -2.0)] {
+        sd.animation_clips.insert(c.name.clone(), c);
+    }
+    // A mesh with the bones in another order, and one that follows none.
+    let mut mesh = skeleton();
+    mesh.bone_indices = [("Tip", 0), ("Root", 1), ("Prop", 2)].map(|(n, i)| (n.to_string(), i)).into();
+    mesh.bone_offset[0][3][1] = 4.0;
+    let mesh = Rc::new(Skeleton::from_skinning_data(&mesh));
+    let crowd = || -> Vec<AnimationPlayer> {
+        let rig = SharedRig::new(Rc::new(sd.clone()));
+        (0..100)
+            .map(|n| {
+                let mut p = AnimationPlayer::with_rig(rig.clone());
+                p.pose_on_demand = true;
+                for (i, clip) in ["a", "b", "c"].into_iter().enumerate().filter(|(i, _)| n >> i & 1 == 1) {
+                    let t = p.play(clip, true, false, -1.0).unwrap();
+                    p.track_mut(t).unwrap().set_blend_weight(0.3 + 0.1 * i as f32);
+                }
+                p
+            })
+            .collect()
+    };
+    let (mut together, mut alone) = (crowd(), crowd());
+    let mut held = Vec::new();
+    for frame in 0..30 {
+        for crowd in [&mut together, &mut alone] {
+            for (n, p) in crowd.iter_mut().enumerate().filter(|(n, _)| (n + frame) % 3 != 0) {
+                p.update(0.01 + 0.001 * n as f32, None);
+            }
+        }
+        let seen = |n: usize| (n * 7 + frame) % 5 != 0;
+        AnimationPlayer::ensure_poses(together.iter_mut().enumerate().filter(|(n, _)| seen(*n)).map(|(_, p)| p));
+        // What was drawn last may still be somewhere when the next comes.
+        held.truncate(50);
+        for (n, (p, q)) in together.iter().zip(&mut alone).enumerate().filter(|(n, _)| seen(*n)) {
+            q.ensure_pose();
+            assert_eq!(p.model_transforms(), q.model_transforms(), "{n} at {frame}");
+            assert_eq!(*p.shared_palette(None), q.palette(), "{n} at {frame}");
+            let palette = p.shared_palette(Some(&mesh));
+            assert_eq!(*palette, q.palette_for(&mesh), "{n} at {frame}");
+            assert!(Rc::ptr_eq(&palette, &p.shared_palette(Some(&mesh))));
+            held.push(palette);
+        }
+    }
 }
 
 #[test]

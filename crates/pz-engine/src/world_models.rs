@@ -546,6 +546,12 @@ impl WorldModels {
             .prepare(&fs, combiner, &mut tm, &mut self.retired_textures);
     }
 
+    /// Poses the characters about to be drawn, on every core.
+    pub fn pose_characters(&mut self, ids: &rustc_hash::FxHashSet<i32>) {
+        let drawn = self.characters.iter_mut().filter(|(id, m)| ids.contains(id) && m.jobs.is_none() && m.slot.is_some());
+        AnimationPlayer::ensure_poses(drawn.map(|(_, m)| &mut m.player));
+    }
+
     /// Append the existing pose to the iso object's pass, with that
     /// camera's lights and eased shadow. No animation or simulation runs.
     pub fn render_character(

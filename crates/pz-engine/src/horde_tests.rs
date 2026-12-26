@@ -443,6 +443,7 @@ impl Horde {
         let models = self.world.models.as_mut().unwrap();
         models.skip_test_textures();
         let t = Instant::now();
+        models.pose_characters(&self.world.zombies.iter().map(|z| z.id).collect());
         for z in &self.world.zombies {
             let lighting = pz_character_model::lights::LightContext {
                 x: z.vars.x,

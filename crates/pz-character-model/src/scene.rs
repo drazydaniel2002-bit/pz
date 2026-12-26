@@ -9,7 +9,6 @@ use pz_anim::AnimationPlayer;
 use pz_iso_render::models::ModelCamera;
 use pz_iso_render::objects::{ObjectRender, ShadowRequest};
 use pz_iso_render::shadows::{ShadowParams, SlopedSurface};
-use pz_render::DrawCmd;
 
 use crate::model_tree::ModelSlot;
 use crate::render::{render_character, CharacterFrame, ModelResources};
@@ -236,10 +235,7 @@ pub fn render_character_object(
     camera: &ModelCamera,
     res: &dyn ModelResources,
 ) -> ObjectRender {
-    let draws = render_character(slot, frame, camera, res)
-        .into_iter()
-        .map(|d| DrawCmd::Model(Box::new(d)))
-        .collect();
+    let draws = render_character(slot, frame, camera, res);
     ObjectRender { shadow, draws, pos: Some([frame.x, frame.y, frame.z]), ..Default::default() }
 }
 

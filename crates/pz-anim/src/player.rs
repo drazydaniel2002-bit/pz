@@ -226,6 +226,43 @@ struct Skin {
     bones: Rc<Vec<(usize, usize)>>,
 }
 
+/// The skin palette of the meshes with one skeleton, as of a pose.
+struct Palette {
+    mesh: Rc<Skeleton>,
+    /// [`SharedRig::skin`].
+    bones: Rc<Vec<(usize, usize)>>,
+    /// [`AnimationPlayer::pose`] when it was made.
+    pose: u64,
+    /// Asked for since the pose before.
+    used: bool,
+    matrices: Rc<Vec<Mat4>>,
+}
+
+impl Palette {
+    /// Matrices nobody else sees, to write in.
+    fn make_room(&mut self) {
+        if Rc::get_mut(&mut self.matrices).is_none_or(|m| m.len() != self.mesh.num_bones()) {
+            self.matrices = Rc::new(vec![Matrix4f::IDENTITY.to_mat4(); self.mesh.num_bones()]);
+        }
+    }
+
+    /// After [`Self::make_room`]. The bones that follow none stay as they
+    /// were made, still.
+    fn fill(&mut self, model_transforms: &[Matrix4f], pose: u64) {
+        let Some(out) = Rc::get_mut(&mut self.matrices) else { return };
+        for &(bone, to) in self.bones.iter() {
+            if let Some(offset) = self.mesh.bone_offset.get(to) {
+                out[to] = Matrix4f::mul(offset, &model_transforms[bone]).to_mat4();
+            }
+        }
+        self.pose = pose;
+    }
+}
+
+/// How many skeletons a character's meshes have at most: what is worn
+/// follows the body's, whose copies the models may bring along.
+const PALETTES: usize = 8;
+
 impl SharedRig {
     pub fn new(skinning: Rc<SkinningData>) -> Rc<SharedRig> {
         Rc::new(SharedRig {
@@ -272,6 +309,10 @@ pub struct AnimationPlayer {
     bone_transforms_time_delta: f32,
     pub bone_transforms: Vec<AnimatorsBoneTransform>,
     model_transforms: Vec<Matrix4f>,
+    /// Counts the changes of `model_transforms`.
+    pose: u64,
+    /// What the meshes were last drawn with ([`Self::shared_palette`]).
+    palettes: RefCell<Vec<Palette>>,
     ragdoll_animation_clip: Option<Rc<AnimClip>>,
     /// `ragdollAnimationWeight`.
     ragdoll_animation_weight: f32,
@@ -360,6 +401,8 @@ impl AnimationPlayer {
             bone_transforms_time_delta: -1.0,
             bone_transforms: vec![AnimatorsBoneTransform::default(); n],
             model_transforms: vec![Matrix4f::IDENTITY; n],
+            pose: 0,
+            palettes: RefCell::default(),
             ragdoll_animation_clip: None,
             ragdoll_animation_weight: 0.0,
             ragdolling: false,
@@ -421,6 +464,8 @@ impl AnimationPlayer {
         self.clip_cache.clear();
         let n = self.skeleton.num_bones();
         self.model_transforms.resize(n, Matrix4f::IDENTITY);
+        self.pose += 1;
+        self.palettes.get_mut().clear();
         self.bone_transforms.resize(n, AnimatorsBoneTransform::default());
         for b in &mut self.bone_transforms {
             b.set_identity();
@@ -943,6 +988,37 @@ impl AnimationPlayer {
         self.blend_pending_pose(true);
     }
 
+    /// [`Self::ensure_pose`] of many players, with the palettes they were
+    /// last drawn with, shared out between the cores.
+    pub fn ensure_poses<'a>(players: impl IntoIterator<Item = &'a mut AnimationPlayer>) {
+        /// A player whose pose is all that its thread touches.
+        struct Pose<'a>(&'a mut AnimationPlayer);
+        // SAFETY: a player is not `Send` for its `Rc`s: the skeleton, the
+        // clips and their curves are shared with other players. `blend`
+        // only reads through them: it neither clones nor drops one, nor
+        // borrows a `RefCell` of the rig. Nobody writes meanwhile, as the
+        // thread they all belong to is inside `for_each`. The rest is this
+        // player's alone, the matrices too: `make_room` left one owner.
+        unsafe impl Send for Pose<'_> {}
+        impl Pose<'_> {
+            fn blend(&mut self) {
+                let player = &mut *self.0;
+                player.blend_pending_pose(true);
+                for p in player.palettes.get_mut() {
+                    if std::mem::take(&mut p.used) {
+                        p.fill(&player.model_transforms, player.pose);
+                    }
+                }
+            }
+        }
+        let mut poses: Vec<Pose> = players.into_iter().filter(|p| p.pose_pending).map(Pose).collect();
+        for pose in &mut poses {
+            pose.0.palettes.get_mut().iter_mut().filter(|p| p.used).for_each(Palette::make_room);
+        }
+        // Some 10 us each.
+        pz_jobs::for_each(&mut poses, 6, Pose::blend);
+    }
+
     fn blend_pending_pose(&mut self, ragdolls: bool) {
         if !std::mem::take(&mut self.pose_pending) {
             return;
@@ -1018,6 +1094,7 @@ impl AnimationPlayer {
         self.update_multi_track_bone_transforms_deferred_movement_only(has_parent);
         self.do_angles(dt);
         self.calculate_deferred_movement();
+        self.pose += 1;
         for (i, m) in self.model_transforms.iter_mut().enumerate() {
             *m = shared.bone_matrix_at(i, track_time);
         }
@@ -1051,6 +1128,7 @@ impl AnimationPlayer {
 
     /// The bones of the live entries.
     fn blend_bone_transforms(&mut self, dt: f32) {
+        self.pose += 1;
         self.bone_transforms_time_delta = dt;
         for b in &mut self.bone_transforms {
             b.next_frame(dt);
@@ -1259,6 +1337,7 @@ impl AnimationPlayer {
     }
 
     fn update_model_transforms(&mut self) {
+        self.pose += 1;
         if self.model_transforms.is_empty() {
             return;
         }
@@ -1284,6 +1363,7 @@ impl AnimationPlayer {
 
     /// `resetBoneModelTransforms`.
     pub fn reset_bone_model_transforms(&mut self) {
+        self.pose += 1;
         self.bone_transforms_need_first_frame = true;
         self.first_weights = true;
         self.pose_pending = false;
@@ -1688,17 +1768,32 @@ impl AnimationPlayer {
         self.skin_transforms(None).iter().map(Matrix4f::to_mat4).collect()
     }
 
-    /// [`Self::palette_for`], keeping how the mesh's bones match for the
-    /// next character that wears it.
-    pub fn palette_for_mesh(&self, skinned_to: &Rc<Skeleton>) -> Vec<Mat4> {
+    /// [`Self::palette_for`] a mesh's skeleton, or [`Self::palette`], kept
+    /// until the bones move.
+    pub fn shared_palette(&self, mesh: Option<&Rc<Skeleton>>) -> Rc<Vec<Mat4>> {
         debug_assert!(!self.pose_pending, "the bones are behind: call ensure_pose first");
-        let mut out = vec![Matrix4f::IDENTITY.to_mat4(); skinned_to.num_bones()];
-        for &(bone, to) in self.rig.skin(skinned_to).iter() {
-            if let Some(off) = skinned_to.bone_offset.get(to) {
-                out[to] = Matrix4f::mul(off, &self.model_transforms[bone]).to_mat4();
+        let mesh = mesh.unwrap_or(&self.skeleton);
+        let mut palettes = self.palettes.borrow_mut();
+        let at = palettes.iter().position(|p| Rc::ptr_eq(&p.mesh, mesh)).unwrap_or_else(|| {
+            if palettes.len() == PALETTES {
+                palettes.clear();
             }
+            palettes.push(Palette {
+                mesh: mesh.clone(),
+                bones: self.rig.skin(mesh),
+                pose: self.pose.wrapping_sub(1),
+                used: true,
+                matrices: Rc::default(),
+            });
+            palettes.len() - 1
+        });
+        let palette = &mut palettes[at];
+        palette.used = true;
+        if palette.pose != self.pose {
+            palette.make_room();
+            palette.fill(&self.model_transforms, self.pose);
         }
-        out
+        palette.matrices.clone()
     }
 
     /// The palette for another mesh skinned to this skeleton's bone names.
