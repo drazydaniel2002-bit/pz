@@ -52,7 +52,7 @@ const METABOLICS: &str = "Default DefaultExercise Walking2kmh Walking5kmh Runnin
     MediumWork HeavyWork UsingTools Fitness FitnessHeavy MAX";
 const BODY_PARTS: &str = "Hand_L Hand_R ForeArm_L ForeArm_R UpperArm_L UpperArm_R Torso_Upper Torso_Lower \
     Head Neck Groin UpperLeg_L UpperLeg_R LowerLeg_L LowerLeg_R Foot_L Foot_R MAX";
-const FLAGS: &str = "collideW collideN exterior NoWallLighting doorW doorN transparentW transparentN cutW \
+pub(crate) const FLAGS: &str = "collideW collideN exterior NoWallLighting doorW doorN transparentW transparentN cutW \
     cutN solid invisible HoppableN HoppableW canPathW canPathN blocksight ForceAmbient \
     WallSE FloorHeightOneThird FloorHeightTwoThirds CantClimb open windowW windowN WindowW \
     WindowN diamondFloor transparentFloor solidfloor hidewalls container WallOverlay \
@@ -61,14 +61,14 @@ const FLAGS: &str = "collideW collideN exterior NoWallLighting doorW doorN trans
     forceRender burntOut TallHoppableN TallHoppableW makeWindowInvincible smoke climbSheetW \
     climbSheetN climbSheetE climbSheetS climbSheetTopW climbSheetTopN climbSheetTopE \
     climbSheetTopS WallN WallW WallNTrans WallWTrans DoorWallW DoorWallN isEave";
-const OBJECT_TYPES: &str = "normal tree wall doorN doorW windowFN windowFW isMoveAbleObject lightswitch curtainN \
+pub(crate) const OBJECT_TYPES: &str = "normal tree wall doorN doorW windowFN windowFW isMoveAbleObject lightswitch curtainN \
     curtainS curtainE curtainW jukebox radio doorFrN doorFrW stairsTN stairsMN stairsBN \
     stairsTW stairsMW stairsBW WestRoofB WestRoofM WestRoofT";
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 pub(crate) struct Horde {
-    dir: PathBuf,
+    pub(crate) dir: PathBuf,
     old_core: Rc<RefCell<Core>>,
     old_time: Rc<RefCell<GameTime>>,
     old_world: pz_lua_api::bind_world::WorldState,

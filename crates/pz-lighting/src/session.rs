@@ -771,6 +771,26 @@ impl LightingSession {
         Ok(st.map.done.get(ci).copied().unwrap_or(0) & v != 0)
     }
 
+    /// [`Self::get_square_dirty`] for every square of a chunk level, as
+    /// bits `x + y * 8`.
+    pub fn get_level_dirty(&self, p: i32, wx: i32, wy: i32, z: i32) -> Result<u64, LightingError> {
+        let pi = check_player(p)?;
+        let Some(st) = self.states[pi].as_deref() else { return Ok(0) };
+        // Chunks and the grid line up: all of a chunk's squares are in it
+        // or none.
+        let Some(first) = Self::index_in(st, wx * 8, wy * 8, z) else { return Ok(0) };
+        let rl = &st.front[z as usize];
+        let ci = (st.map.w * (wy - rl.oy / 8) + wx - rl.ox / 8) as usize;
+        if st.map.done.get(ci).copied().unwrap_or(0) == 0 {
+            return Ok(0);
+        }
+        let Some(d) = rl.data.as_ref().filter(|_| !st.map.full_dirty) else { return Ok(u64::MAX) };
+        Ok((0..8).fold(0, |mask, y| {
+            let row = &d.dirty[first + y * st.w as usize..][..8];
+            row.iter().enumerate().fold(mask, |m, (x, &v)| m | u64::from(v & 1) << (x + y * 8))
+        }))
+    }
+
     // ---------------------------------------------------------------
     // Lights
 

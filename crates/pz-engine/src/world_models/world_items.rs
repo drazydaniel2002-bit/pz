@@ -112,6 +112,11 @@ impl WorldModels {
         cam: &Camera,
         max_zoom_is_one: bool,
     ) -> Result<Vec<DrawCmd>, String> {
+        // `Item.isWorldRender()`.
+        let script = pz_inventory::item_texture::get_script_item_ref(item_ref).ok().flatten();
+        if script.is_some_and(|s| s.0.try_borrow().is_ok_and(|s| !s.world_render)) {
+            return Ok(Vec::new());
+        }
         if self.assets.is_none() {
             if let Some(assets) =
                 crate::ui_models::Assets::load(&self.game_dir, &self.fs, &self.tm)

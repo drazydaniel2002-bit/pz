@@ -7,6 +7,7 @@ publish.workspace = true
 description = "Turns pz-world squares and objects into pz-iso-render and pz-lighting inputs"
 
 [dependencies]
+rustc-hash.workspace = true
 pz-entity.workspace = true
 pz-inventory.workspace = true
 pz-world.workspace = true

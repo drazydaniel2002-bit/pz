@@ -26,6 +26,7 @@ pub mod fire;
 pub mod flies;
 pub mod fog;
 pub mod frame;
+pub mod grid;
 pub mod hearth;
 pub mod highlight;
 pub mod item_atlas;

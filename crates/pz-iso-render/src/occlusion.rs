@@ -66,6 +66,34 @@ impl OccludedGrid {
     pub fn is_occluded(&self, x: i32, y: i32, z: i32) -> bool {
         FOOTPRINT.iter().all(|&(dx, dy)| self.covered(x - dx, y - dy, z, z))
     }
+
+    /// [`Self::is_occluded`] prepared for every square at once.
+    pub fn covers(&self) -> Covers<'_> {
+        let w = (self.x2 - self.x1 + 1).max(0) as usize;
+        let mut lowest = vec![-32; self.grid.len()];
+        for (i, low) in lowest.iter_mut().enumerate().filter(|(i, _)| self.grid[*i] > -32) {
+            let (x, y) = (i % w, i / w);
+            *low = FOOTPRINT
+                .iter()
+                .map(|&(dx, dy)| if x < dx as usize || y < dy as usize { -32 } else { self.grid[i - dx as usize - dy as usize * w] })
+                .min()
+                .unwrap_or(-32);
+        }
+        Covers { grid: self, lowest }
+    }
+}
+
+/// The lowest occluder over each square's footprint.
+pub struct Covers<'g> {
+    grid: &'g OccludedGrid,
+    lowest: Vec<i32>,
+}
+
+impl Covers<'_> {
+    /// `FBORenderOcclusion.isOccluded`.
+    pub fn hide(&self, x: i32, y: i32, z: i32) -> bool {
+        self.grid.index(x, y, z).is_some_and(|i| self.lowest[i] > z)
+    }
 }
 
 /// `FBORenderCell.renderInternal`'s `occludedGridX1/Y1/X2/Y2`: the squares
@@ -111,5 +139,16 @@ mod tests {
         assert!(!g.is_occluded(5, 5, 1));
         // Outside the grid nothing is occluded.
         assert!(!g.is_occluded(100, 100, 0));
+        // All the squares at once.
+        g.add_occluder(-10, -10, 0);
+        g.add_occluder(28, 28, 2);
+        let covers = g.covers();
+        for z in -2..4 {
+            for y in -20..45 {
+                for x in -20..45 {
+                    assert_eq!(covers.hide(x, y, z), g.is_occluded(x, y, z), "{x} {y} {z}");
+                }
+            }
+        }
     }
 }

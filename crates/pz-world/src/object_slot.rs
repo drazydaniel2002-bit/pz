@@ -210,14 +210,106 @@ mod tests;
 
 /// Pending host-owned receivers are not part of an archive snapshot or
 /// equality. Their destruction is explicitly deferred to a host boundary.
-#[derive(Debug, Default)]
-pub(crate) struct ObjectRetirements(pub Vec<ObjectSlot>);
-impl Clone for ObjectRetirements {
+///
+/// The host boundary comes after every activated object and several times a
+/// frame, and a city has a hundred thousand squares: each list says in
+/// which chunk it is when it is given something, so that the boundary
+/// visits those chunks only ([`chunks_with_retired`]).
+#[derive(Debug)]
+pub(crate) struct Retirements<T>(Vec<T>);
+pub(crate) type ObjectRetirements = Retirements<ObjectSlot>;
+
+#[derive(Default)]
+struct Retired {
+    /// Owners held by the lists of this thread's worlds.
+    count: usize,
+    /// The chunks of the lists given one, until the boundary has been there.
+    chunks: rustc_hash::FxHashSet<(i32, i32)>,
+}
+
+thread_local! {
+    static RETIRED: std::cell::RefCell<Retired> = Default::default();
+}
+
+/// The chunks to look for retired owners in. Those not visited yet, or with
+/// owners left, go back with [`look_again`].
+pub(crate) fn chunks_with_retired() -> Vec<(i32, i32)> {
+    RETIRED.with_borrow_mut(|r| {
+        if r.count == 0 {
+            r.chunks.clear();
+            return Vec::new();
+        }
+        let mut chunks: Vec<_> = r.chunks.drain().collect();
+        chunks.sort_unstable();
+        chunks
+    })
+}
+
+pub(crate) fn look_again(chunk: (i32, i32)) {
+    RETIRED.with_borrow_mut(|r| r.chunks.insert(chunk));
+}
+
+#[cfg(test)]
+pub(crate) fn anything_retired() -> bool {
+    RETIRED.with_borrow(|r| r.count != 0)
+}
+
+fn retired(change: impl FnOnce(&mut Retired)) {
+    // A world dropped while its thread ends needs no count.
+    let _ = RETIRED.try_with(|r| change(&mut r.borrow_mut()));
+}
+
+impl<T> Retirements<T> {
+    /// Keeps `owner`, of a square of the chunk `(wx, wy)`.
+    pub fn push(&mut self, owner: T, (wx, wy): (i32, i32)) {
+        self.0.push(owner);
+        retired(|r| {
+            r.count += 1;
+            r.chunks.insert((wx, wy));
+        });
+    }
+    pub fn append(&mut self, owners: &mut Vec<T>, (wx, wy): (i32, i32)) {
+        let more = owners.len();
+        self.0.append(owners);
+        if more > 0 {
+            retired(|r| {
+                r.count += more;
+                r.chunks.insert((wx, wy));
+            });
+        }
+    }
+    pub fn take(&mut self) -> Vec<T> {
+        let owners = std::mem::take(&mut self.0);
+        if !owners.is_empty() {
+            retired(|r| r.count -= owners.len());
+        }
+        owners
+    }
+    pub fn iter(&self) -> std::slice::Iter<'_, T> {
+        self.0.iter()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+impl<T> Default for Retirements<T> {
+    fn default() -> Self {
+        Retirements(Vec::new())
+    }
+}
+impl<T> Drop for Retirements<T> {
+    fn drop(&mut self) {
+        if !self.0.is_empty() {
+            retired(|r| r.count -= self.0.len());
+        }
+    }
+}
+impl<T> Clone for Retirements<T> {
     fn clone(&self) -> Self {
         Self::default()
     }
 }
-impl PartialEq for ObjectRetirements {
+impl<T> PartialEq for Retirements<T> {
     fn eq(&self, _: &Self) -> bool {
         true
     }

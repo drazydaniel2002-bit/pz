@@ -98,6 +98,9 @@ pub struct ObjectRender {
     /// ([`FrameObjects::render_characters`]). `None` (vehicles, whose
     /// `sprite` is null, and anything not on a square) keeps it out.
     pub pos: Option<[f32; 3]>,
+    /// What it is, the same in every frame, if it moves by itself
+    /// ([`DrawCmd::Mover`]).
+    pub mover: Option<u64>,
 }
 
 impl ObjectRender {
@@ -123,7 +126,13 @@ impl ObjectRender {
         if let Some(o) = self.outline.as_ref().filter(|_| !vehicle) {
             outlines.render_character_outline(&self.meshes(), o.color, o.behind_player, false, out);
         }
+        if self.mover.is_some() {
+            out.push(DrawCmd::Mover(self.mover));
+        }
         out.extend(self.draws.iter().cloned());
+        if self.mover.is_some() {
+            out.push(DrawCmd::Mover(None));
+        }
         if self.local_player && self.outline.is_none() {
             outlines.set_player_render_data(self.meshes());
         }

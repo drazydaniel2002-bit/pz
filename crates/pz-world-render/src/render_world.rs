@@ -2,11 +2,12 @@
 //! sprites, seam neighbours, cutaway and occlusion inputs, plus a
 //! [`CutawayWorld`] over the result.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 
 use pz_iso_render::cell::LevelSquares;
 use pz_iso_render::cutaways::BuildingDef;
 use pz_iso_render::frame::ChunkInput;
+use pz_iso_render::grid::{ChunkTable, SquareGrid};
 use pz_iso_render::puddles::{puddles_dir, PuddleSquare, PuddlesGeometry};
 use pz_iso_render::world::{
     AttachedSprite, BuildingId, SeamNeighbours, SlopeDir, SquareCutawayInfo,
@@ -37,9 +38,9 @@ pub fn building_id(b: BuildingIdx) -> BuildingId {
 /// The render squares of the loaded chunks.
 #[derive(Default)]
 pub struct RenderWorld {
-    pub squares: HashMap<(i32, i32, i32), RenderSquare>,
+    pub squares: SquareGrid<RenderSquare>,
     /// Loaded chunks and their `(minLevel, maxLevel)`.
-    pub chunks: HashMap<(i32, i32), (i32, i32)>,
+    pub chunks: ChunkTable<(i32, i32)>,
     pub buildings: HashMap<BuildingId, BuildingDef>,
     /// `perPlayerData.onScreenChunks` for cutaways; every loaded chunk
     /// when empty.
@@ -55,7 +56,15 @@ pub struct RenderWorld {
     /// The loaded chunks' `floorBloodSplats` and `floorBloodSplatsFade`
     /// (the chunk file's splats when the chunk was built, then
     /// [`RenderWorld::add_blood_splat`]).
-    pub blood: HashMap<(i32, i32), ChunkBlood>,
+    pub blood: ChunkTable<ChunkBlood>,
+    /// [`CutawayWorld::revision`]: when each chunk was last built or one of
+    /// its squares rebuilt, counted in changes.
+    revisions: ChunkTable<u64>,
+    /// The last change, the last one to every chunk and the last to take a
+    /// chunk away.
+    changes: u64,
+    all_changed: u64,
+    removed: u64,
 }
 
 /// The render square of world square `sq`: its objects and the cutaway
@@ -82,17 +91,10 @@ pub fn render_square(
             _ => ObjectKind::Plain,
         };
         let world_item = kind == ObjectKind::WorldInventory;
-        let hidden_item = world_item && native_world_item_hidden(&o)?;
-        // Native WorldInventory.render dispatches through its actual item
-        // before consulting ANY nullable/tile/native sprite representation.
-        if world_item && !hidden_item {
-            return Err(RuntimeHostError::Unsupported {
-                operation: "native world-item render/model host", kind: None,
-            });
-        }
-        let sprite = if hidden_item {
-            // Authenticated WorldRender=false returns before sprite/model
-            // reads. This is a hidden render view, not a null native sprite.
+        let sprite = if world_item {
+            // `IsoWorldInventoryObject.render` draws its item, never the
+            // object's sprite, and not into the chunk's texture: the
+            // engine's item pass does it (`WorldRender=false` ones not).
             None
         } else {
             match &o.sprite {
@@ -123,7 +125,7 @@ pub fn render_square(
         ro.render_y_offset = o.render_y_offset;
         ro.tint = [o.tint_r, o.tint_g, o.tint_b];
         ro.container_count = o.container_count() as u32;
-        if !hidden_item {
+        if !world_item {
             for attached in o.attached_anim_sprite.iter().flatten() {
                 w.sprites.sprites.get(attached.sprite).ok_or(
                     RuntimeHostError::InvalidHostState("render attached sprite index"),
@@ -149,43 +151,6 @@ pub fn render_square(
         rs.objects.push(ro);
     }
     Ok(rs)
-}
-
-fn native_world_item_hidden(object: &pz_world::IsoObject) -> HostResult<bool> {
-    let pz_world::ObjectKind::WorldInventory(floor) = &object.kind else {
-        return Ok(false);
-    };
-    let item = {
-        let floor = floor
-            .payload_slot()
-            .ok_or(RuntimeHostError::InvalidHostState(
-                "world render floor payload",
-            ))?;
-        let floor = floor
-            .try_borrow()
-            .map_err(|_| RuntimeHostError::Borrowed("world render floor payload"))?;
-        floor
-            .item
-            .item_slot()
-            .cloned()
-            .ok_or(RuntimeHostError::Unsupported {
-                operation: "world render requires actual item",
-                kind: None,
-            })?
-    };
-    // Native reads the instance's getScriptItem field, not its definition
-    // blueprint. Pointer retrieval occurs after the floor/item guards end.
-    let script = pz_inventory::item_texture::get_script_item_ref(&item)?.ok_or(
-        RuntimeHostError::Unsupported {
-            operation: "native world render null script diagnostic",
-            kind: None,
-        },
-    )?;
-    let script = script
-        .0
-        .try_borrow()
-        .map_err(|_| RuntimeHostError::Borrowed("world render item script"))?;
-    Ok(!script.world_render)
 }
 
 /// What cutaways and occlusion read from `sq` (lighting fields keep their
@@ -386,9 +351,16 @@ impl RenderWorld {
         RenderWorld::default()
     }
 
+    fn changed(&mut self, wx: i32, wy: i32) {
+        self.changes += 1;
+        self.revisions.insert((wx, wy), self.changes);
+    }
+
     /// Copies the meta grid's building bounds (`isEntirelyEmptyOutside`
     /// is not tracked by pz-world: false).
     pub fn set_buildings(&mut self, meta: &IsoMetaGrid) {
+        self.changes += 1;
+        self.all_changed = self.changes;
         self.buildings = meta
             .building_defs
             .iter()
@@ -422,6 +394,7 @@ impl RenderWorld {
     ) -> HostResult<Vec<(i32, i32, i32)>> {
         self.remove_chunk(wx, wy);
         self.water_changed(wx, wy);
+        self.changed(wx, wy);
         let Some(ch) = w.cell.chunks.get(&(wx, wy)) else {
             return Ok(Vec::new());
         };
@@ -480,6 +453,7 @@ impl RenderWorld {
             self.chunks.insert((wx, wy), (ch.min_level, ch.max_level));
         }
         self.water_changed(wx, wy);
+        self.changed(wx, wy);
         let Some(sq_owner) = w.cell.get_grid_square(x, y, z) else {
             self.squares.remove(&(x, y, z));
             return Ok(());
@@ -548,9 +522,11 @@ impl RenderWorld {
             return;
         }
         self.water_changed(wx, wy);
+        self.changes += 1;
+        self.removed = self.changes;
+        self.revisions.remove(&(wx, wy));
         self.blood.remove(&(wx, wy));
-        self.squares
-            .retain(|&(x, y, _), _| (x.div_euclid(8), y.div_euclid(8)) != (wx, wy));
+        self.squares.remove_chunk(wx, wy);
         self.puddles_recalc
             .retain(|&(x, y, _)| (x.div_euclid(8), y.div_euclid(8)) != (wx, wy));
     }
@@ -597,24 +573,29 @@ impl RenderWorld {
 
     /// The squares of chunk `(wx, wy)` at level `z`, index `x + y * 8`.
     pub fn level_squares(&self, wx: i32, wy: i32, z: i32) -> LevelSquares<'_> {
-        let mut out = [None; 64];
-        for (i, o) in out.iter_mut().enumerate() {
-            *o = self
-                .squares
-                .get(&(wx * 8 + (i % 8) as i32, wy * 8 + (i / 8) as i32, z));
-        }
-        out
+        self.squares.level(wx, wy, z).map_or([None; 64], |l| l.squares())
     }
 
     /// The renderer's chunk inputs for `chunks` (in the order given, e.g.
     /// `checkNewlyOnScreenChunks`' x-outer, y-inner order); unloaded ones
     /// are skipped.
     pub fn chunk_inputs(&self, chunks: &[(i32, i32)]) -> Vec<ChunkInput<'_>> {
+        self.chunk_inputs_of(chunks, |_, _, _| true)
+    }
+
+    /// [`Self::chunk_inputs`] with the squares of the levels `on_screen`
+    /// says only: `plan_chunks` reads no others.
+    pub fn chunk_inputs_of(
+        &self,
+        chunks: &[(i32, i32)],
+        on_screen: impl Fn(i32, i32, i32) -> bool,
+    ) -> Vec<ChunkInput<'_>> {
         chunks
             .iter()
             .filter_map(|&(wx, wy)| {
                 let &(min, max) = self.chunks.get(&(wx, wy))?;
                 let levels = (min..=max)
+                    .filter(|&z| on_screen(wx, wy, z))
                     .map(|z| (z, self.level_squares(wx, wy, z)))
                     .collect();
                 Some(ChunkInput {
@@ -669,15 +650,14 @@ impl CutawayWorld for RenderWorld {
         if !self.on_screen.is_empty() {
             return self.on_screen.clone();
         }
-        let mut c: Vec<_> = self
-            .chunks
-            .keys()
-            .copied()
-            .collect::<HashSet<_>>()
-            .into_iter()
-            .collect();
+        let mut c: Vec<_> = self.chunks.keys().copied().collect();
         c.sort();
         c
+    }
+
+    fn revision(&self, wx: i32, wy: i32) -> Option<u64> {
+        let last = self.revisions.get(&(wx, wy)).copied().unwrap_or(self.removed);
+        Some(last.max(self.all_changed))
     }
 }
 

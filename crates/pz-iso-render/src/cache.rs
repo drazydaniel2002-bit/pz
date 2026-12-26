@@ -1,7 +1,7 @@
 //! `FBORenderLevels`' per-chunk bookkeeping: which level-pair textures are
 //! on screen, which exist, and which need re-recording (dirty flags).
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 use pz_render::iso::{calculate_min_level, x_to_screen, y_to_screen, PIXELS_PER_LEVEL, TILE_SCALE};
 use pz_render::DrawCmd;
@@ -58,7 +58,7 @@ struct Pair {
 /// Chunk texture bookkeeping across frames.
 #[derive(Default)]
 pub struct ChunkCache {
-    pairs: HashMap<(i32, i32, i32), Pair>,
+    pairs: FxHashMap<(i32, i32, i32), Pair>,
 }
 
 impl ChunkCache {
@@ -125,6 +125,7 @@ impl ChunkCache {
     /// `freeFBOsForLevel` for every pair not in `keep`: its texture is
     /// released.
     pub fn free_except(&mut self, keep: &[(i32, i32, i32)], out: &mut Vec<DrawCmd>) {
+        let keep: rustc_hash::FxHashSet<_> = keep.iter().copied().collect();
         self.pairs.retain(|k, p| {
             if keep.contains(k) {
                 return true;

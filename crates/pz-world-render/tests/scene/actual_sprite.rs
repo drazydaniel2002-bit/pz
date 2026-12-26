@@ -142,7 +142,7 @@ fn runtime_sprite_draws_use_its_own_fields_and_archive_ids_require_a_body() {
 }
 
 #[test]
-fn native_world_render_false_returns_before_held_sprite_and_model_host() {
+fn an_item_on_the_floor_is_left_to_the_item_pass() {
     let manager = Rc::new(RefCell::new(sprites()));
     let mut retired = RetiredComponents::new();
     let sprite = native(&manager, &mut retired);
@@ -197,60 +197,26 @@ fn native_world_render_false_returns_before_held_sprite_and_model_host() {
     );
     assert!(render.objects[0].sprite.is_none());
     assert!(render.objects[0].attached.is_empty());
-    script.borrow_mut().world_render = true;
-    assert!(matches!(
-        pz_world_render::render_square(&w, &square, &mut cache, &mut NoTextures),
-        Err(RuntimeHostError::Unsupported {
-            operation: "native world-item render/model host",
-            ..
-        })
-    ));
-    for replacement in [
-        ObjectSprite::None,
-        ObjectSprite::Tile(m.named_map["floor"]),
-        ObjectSprite::ArchiveUnmanaged(20_000_000),
-    ] {
-        square.objects[0].borrow_mut().sprite = replacement;
-        assert!(matches!(
-            pz_world_render::render_square(&w, &square, &mut cache, &mut NoTextures),
-            Err(RuntimeHostError::Unsupported {
-                operation: "native world-item render/model host",
-                ..
-            })
-        ));
-        script.borrow_mut().world_render = false;
-        let hidden =
-            pz_world_render::render_square(&w, &square, &mut cache, &mut NoTextures).unwrap();
-        assert!(hidden.objects[0].sprite.is_none() && hidden.objects[0].attached.is_empty());
-        script.borrow_mut().world_render = true;
+    // Hidden or not, whatever sprite its object has: the engine draws it.
+    for shown in [false, true] {
+        script.borrow_mut().world_render = shown;
+        for sprite in [
+            ObjectSprite::Native(sprite.clone()),
+            ObjectSprite::None,
+            ObjectSprite::Tile(m.named_map["floor"]),
+            ObjectSprite::ArchiveUnmanaged(20_000_000),
+        ] {
+            square.objects[0].borrow_mut().sprite = sprite;
+            let render =
+                pz_world_render::render_square(&w, &square, &mut cache, &mut NoTextures).unwrap();
+            assert_eq!(
+                render.objects[0].kind,
+                pz_iso_render::ObjectKind::WorldInventory
+            );
+            assert!(render.objects[0].sprite.is_none() && render.objects[0].attached.is_empty());
+        }
     }
-    square.objects[0].borrow_mut().sprite = ObjectSprite::Native(sprite.clone());
     drop(held);
-    let held_script = script.borrow_mut();
-    assert!(matches!(
-        pz_world_render::render_square(&w, &square, &mut cache, &mut NoTextures),
-        Err(RuntimeHostError::Borrowed("world render item script"))
-    ));
-    drop(held_script);
-    // A completed real string constructor has a true null instance script,
-    // even though this receiver's Rust blueprint still references false.
-    script.borrow_mut().world_render = false;
-    let previous = pz_render::install_texture_ref_loader(Some(Rc::new(|_, _| Ok(None))));
-    let result = pz_inventory::item_texture::constructor_string_ref(&item, "Item_NullScript");
-    let displaced = pz_render::install_texture_ref_loader(previous);
-    drop(displaced);
-    result.unwrap();
-    assert!(item.borrow().template.script.is_some());
-    assert!(pz_inventory::item_texture::get_script_item_ref(&item)
-        .unwrap()
-        .is_none());
-    assert!(matches!(
-        pz_world_render::render_square(&w, &square, &mut cache, &mut NoTextures),
-        Err(RuntimeHostError::Unsupported {
-            operation: "native world render null script diagnostic",
-            ..
-        })
-    ));
 }
 
 #[test]

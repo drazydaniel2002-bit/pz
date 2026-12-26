@@ -36,7 +36,7 @@ impl Gpu {
         if let Some(e @ GpuError::DeviceLost(_)) = self.faults.get() {
             return Err(e);
         }
-        let Some((ow, oh, (texture_size, enlarged))) = self.offscreen.as_ref().map(|o| (o.width, o.height, o.sampling())) else {
+        let Some((ow, oh, (texture_size, enlarged))) = self.offscreen.as_ref().map(|o| (o.pixels.0 as f32 / o.scale[0], o.pixels.1 as f32 / o.scale[1], o.sampling())) else {
             return Ok(None);
         };
         let size = THUMBNAIL_SIZE;
@@ -84,7 +84,9 @@ impl Gpu {
         };
         self.ensure_pipeline(key);
         let (fw, fh) = (size as f32, size as f32);
-        let (tw, th) = (ow as f32, oh as f32);
+        // What the frame counts of the texture: all of it, or the screen
+        // alone when it is enlarged.
+        let (tw, th) = (ow, oh);
         let (u0, u1) = (sx as f32 / tw, (sx + size as i32) as f32 / tw);
         let (v0, v1) = (sy as f32 / th, (sy + size as i32) as f32 / th);
         // `projection.setOrtho2D(0, 256, 256, 0)`; a texture target, so the

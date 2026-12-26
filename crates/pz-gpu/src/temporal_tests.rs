@@ -203,7 +203,9 @@ struct World {
 
 fn frame(w: &World, body: &[Rc<MeshData>; 2]) -> DrawList {
     let mut dl = DrawList::default();
-    dl.cmds.push(DrawCmd::OffscreenBegin { width: W, height: H });
+    // Powers of two, as the engine's: the screen is a part of it.
+    dl.cmds.push(DrawCmd::OffscreenBegin { width: 512, height: 512 });
+    dl.cmds.push(DrawCmd::Ortho { left: 0.0, right: W as f32, bottom: H as f32, top: 0.0, width: W, height: H });
     dl.cmds.extend([DrawCmd::DepthMask(true), DrawCmd::Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT | gl::STENCIL_BUFFER_BIT)]);
     // Ground with detail as fine as the screen's pixels.
     let size = 5.0;
@@ -381,6 +383,24 @@ fn nothing_is_kept_through_a_jump() {
         g.render_frame(&[(params, &halves)], &mut TextureManager::new());
     }
     assert!(!g.upscaled && g.read_pixels() == whole.read_pixels());
+}
+
+/// The save's picture is taken from the small image, at the same place.
+#[test]
+fn a_thumbnail_is_of_the_same_place() {
+    let (Some(mut g), Some(mut whole)) = (gpu(Some((1.5, Wrong::Nothing))), gpu(None)) else { return };
+    let body = body();
+    let world = World { camera: [1000.0, 700.0], zoom: 1.0, movers: vec![(7, [1192.0, 828.0])] };
+    let mut take = |g: &mut Gpu| {
+        draw(g, &world, &body);
+        g.read_offscreen_thumbnail(64, 0, ScreenParams::default()).unwrap().expect("a world")
+    };
+    let (small, full) = (take(&mut g), take(&mut whole));
+    let mean = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(x, y)| f64::from(x.abs_diff(*y))).sum::<f64>() / a.len() as f64;
+    let moved: Vec<u8> = full[4 * 12..].iter().copied().chain(full[..4 * 12].iter().copied()).collect();
+    let (here, elsewhere) = (mean(&small, &full), mean(&small, &moved));
+    println!("thumbnail: {here:.2}, twelve pixels away {elsewhere:.2}");
+    assert!(here < elsewhere * 0.6);
 }
 
 /// Where there is no DLSS the reason is known, and nothing else changes.

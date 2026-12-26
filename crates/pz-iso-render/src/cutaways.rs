@@ -11,13 +11,17 @@
 //! `CalculateBuildingsToCollapse`, `checkHiddenBuildingLevels`,
 //! `prepareChunkForUpdating`, `calculateOccludingSquares`) and invalidates
 //! chunk textures as it goes. [`Cutaways::update`] recomputes the same end
-//! state from scratch each frame instead; [`CutawayState::dirty_chunk_levels`]
-//! replaces the invalidation by diffing two frames' states.
+//! state each frame instead, from what it keeps of each chunk's squares
+//! ([`CutawayWorld::revision`] says when they change);
+//! [`CutawayState::dirty_chunk_levels`] replaces the invalidation by diffing
+//! two frames' states.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use pz_render::iso::fastfloor;
 
+use crate::grid::ChunkTable;
 use crate::occlusion::{chunk_of, OccludedGrid};
 use crate::world::{BuildingId, GarageDoorSpan, RenderObject, RenderSquare, RoomId, SlopeDir, SpriteFlags};
 
@@ -68,6 +72,13 @@ pub trait CutawayWorld {
     fn chunk_levels(&self, wx: i32, wy: i32) -> Option<(i32, i32)>;
     /// The player's on-screen chunks (`perPlayerData.onScreenChunks`).
     fn on_screen_chunks(&self) -> Vec<(i32, i32)>;
+    /// Another number whenever a square of the chunk `(wx, wy)`, a building
+    /// or the chunk's levels may have changed, other than in what is seen
+    /// (`can_see`, `could_see`); `None` when the world does not keep track.
+    /// A chunk that is not loaded has one too.
+    fn revision(&self, _wx: i32, _wy: i32) -> Option<u64> {
+        None
+    }
     /// `IsoCell.maxHeight`.
     fn max_height(&self) -> i32 {
         32
@@ -666,13 +677,8 @@ pub struct CutawayState {
     pub exterior_walls: Vec<CutawayWall>,
     pub all_walls: Vec<CutawayWall>,
     pub sloped_surfaces: Vec<SlopedSurface>,
-    /// Per chunk level: `squareFlags & CLDSF_SHOULD_RENDER` bits
-    /// (`lx + ly * 8`).
-    render: HashMap<(i32, i32, i32), u64>,
-    /// Per chunk level: the rendered squares not occluded.
-    visible: HashMap<(i32, i32, i32), u64>,
-    /// Per chunk level: `playerCutawayFlags`.
-    flags: HashMap<(i32, i32, i32), [u8; 64]>,
+    /// What is drawn of each chunk.
+    levels: ChunkTable<ChunkCutaways>,
     force_render: HashSet<(i32, i32, i32)>,
     pub occlusion: Option<OccludedGrid>,
     /// Objects hiding the player and fading back in
@@ -680,17 +686,69 @@ pub struct CutawayState {
     pub obscuring: crate::obscuring::Obscuring,
 }
 
-fn key(x: i32, y: i32, z: i32) -> ((i32, i32, i32), usize) {
-    let (wx, wy) = chunk_of(x, y);
-    ((wx, wy, z), ((x - wx * 8) + (y - wy * 8) * 8) as usize)
+/// One chunk level's part of [`CutawayState`]; the squares are bits
+/// `lx + ly * 8`.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct LevelCutaways {
+    /// `squareFlags & CLDSF_SHOULD_RENDER`.
+    render: u64,
+    /// The rendered squares not occluded.
+    visible: u64,
+    /// `playerCutawayFlags`; `None` for all 0.
+    flags: Option<Box<[u8; 64]>>,
+}
+
+/// A chunk's levels, from `min` up.
+#[derive(Clone, Debug, PartialEq)]
+struct ChunkCutaways {
+    min: i32,
+    levels: Vec<LevelCutaways>,
+}
+
+impl ChunkCutaways {
+    fn level(&self, z: i32) -> Option<&LevelCutaways> {
+        self.levels.get(usize::try_from(z - self.min).ok()?)
+    }
+
+    /// Level `z`, added if it is not there.
+    fn level_mut(&mut self, z: i32) -> &mut LevelCutaways {
+        if self.levels.is_empty() {
+            self.min = z;
+        }
+        if z < self.min {
+            self.levels.splice(0..0, (z..self.min).map(|_| LevelCutaways::default()));
+            self.min = z;
+        }
+        let l = (z - self.min) as usize;
+        if l >= self.levels.len() {
+            self.levels.resize_with(l + 1, LevelCutaways::default);
+        }
+        &mut self.levels[l]
+    }
+}
+
+/// The chunk of square `(x, y)` and its bit.
+fn key(x: i32, y: i32) -> ((i32, i32), usize) {
+    ((x >> 3, y >> 3), ((x & 7) + (y & 7) * 8) as usize)
+}
+
+/// The bits set in a chunk level's squares.
+fn bits(mut mask: u64) -> impl Iterator<Item = usize> {
+    std::iter::from_fn(move || {
+        let i = mask.trailing_zeros() as usize;
+        (mask != 0).then(|| {
+            mask &= mask - 1;
+            i
+        })
+    })
 }
 
 impl CutawayState {
     /// `ChunkLevelData.shouldRenderSquare`: false for squares outside the
     /// on-screen chunks.
     pub fn should_render_square(&self, x: i32, y: i32, z: i32) -> bool {
-        let (k, i) = key(x, y, z);
-        self.render.get(&k).is_some_and(|m| m & (1 << i) != 0)
+        let (c, i) = key(x, y);
+        self.levels.get(&c).and_then(|c| c.level(z)).is_some_and(|l| l.render & (1 << i) != 0)
     }
 
     /// `FBORenderOcclusion.isOccluded`.
@@ -701,20 +759,21 @@ impl CutawayState {
     /// Rendered and not occluded: the test `renderOneLevel` applies before
     /// classifying a square's objects.
     pub fn is_visible(&self, x: i32, y: i32, z: i32) -> bool {
-        let (k, i) = key(x, y, z);
-        self.visible.get(&k).is_some_and(|m| m & (1 << i) != 0)
+        let (c, i) = key(x, y);
+        self.levels.get(&c).and_then(|c| c.level(z)).is_some_and(|l| l.visible & (1 << i) != 0)
     }
 
     /// `getPlayerCutawayFlag(playerIndex, ...)`: [`CUTAWAY_N`] |
     /// [`CUTAWAY_W`].
     pub fn cutaway_flags(&self, x: i32, y: i32, z: i32) -> u8 {
-        let (k, i) = key(x, y, z);
-        self.flags.get(&k).map_or(0, |f| f[i])
+        let (c, i) = key(x, y);
+        self.levels.get(&c).and_then(|c| c.level(z)).and_then(|l| l.flags.as_ref()).map_or(0, |f| f[i])
     }
 
     fn add_flag(&mut self, x: i32, y: i32, z: i32, flag: u8) {
-        let (k, i) = key(x, y, z);
-        self.flags.entry(k).or_insert([0; 64])[i] |= flag;
+        let (c, i) = key(x, y);
+        let c = self.levels.or_insert_with(c, || ChunkCutaways { min: z, levels: Vec::new() });
+        c.level_mut(z).flags.get_or_insert_with(|| Box::new([0; 64]))[i] |= flag;
     }
 
     /// `isForceRenderSquare`: a square of a collapsed building above the
@@ -752,18 +811,32 @@ impl CutawayState {
     /// change also invalidates that neighbour.
     pub fn dirty_chunk_levels(&self, prev: &CutawayState) -> Vec<(i32, i32, i32)> {
         let mut out = HashSet::new();
-        let keys: HashSet<&(i32, i32, i32)> = self.visible.keys().chain(prev.visible.keys()).chain(self.flags.keys()).chain(prev.flags.keys()).collect();
+        let mut keys: Vec<(i32, i32, i32)> = [self, prev]
+            .iter()
+            .flat_map(|st| st.levels.iter())
+            .flat_map(|(&(wx, wy), c)| (c.min..c.min + c.levels.len() as i32).map(move |z| (wx, wy, z)))
+            .collect();
+        keys.sort_unstable();
+        keys.dedup();
+        let blank = LevelCutaways::default();
+        fn level<'s>(st: &'s CutawayState, blank: &'s LevelCutaways, (wx, wy, z): (i32, i32, i32)) -> &'s LevelCutaways {
+            st.levels.get(&(wx, wy)).and_then(|c| c.level(z)).unwrap_or(blank)
+        }
         for k in keys {
-            if self.visible.get(k).copied().unwrap_or(0) != prev.visible.get(k).copied().unwrap_or(0) {
-                out.insert(*k);
+            let (now, old) = (level(self, &blank, k), level(prev, &blank, k));
+            if now.visible != old.visible {
+                out.insert(k);
             }
-            let a = self.flags.get(k).copied().unwrap_or([0; 64]);
-            let b = prev.flags.get(k).copied().unwrap_or([0; 64]);
+            if now.flags == old.flags {
+                continue;
+            }
+            let a = now.flags.as_deref().copied().unwrap_or([0; 64]);
+            let b = old.flags.as_deref().copied().unwrap_or([0; 64]);
             if a == b {
                 continue;
             }
-            out.insert(*k);
-            let &(wx, wy, z) = k;
+            out.insert(k);
+            let (wx, wy, z) = k;
             for i in 0..64 {
                 let changed = a[i] ^ b[i];
                 let (lx, ly) = (i % 8, i / 8);
@@ -796,11 +869,13 @@ impl CutawayState {
 pub struct Cutaways {
     /// `FBORenderOcclusion.enabled`.
     pub occlusion_enabled: bool,
+    /// What the frames share, for the chunks of the last one.
+    facts: ChunkTable<Rc<ChunkFacts>>,
 }
 
 impl Default for Cutaways {
     fn default() -> Self {
-        Cutaways { occlusion_enabled: true }
+        Cutaways { occlusion_enabled: true, facts: ChunkTable::default() }
     }
 }
 
@@ -829,33 +904,26 @@ impl Cutaways {
         st.points_of_interest = points_of_interest(world, player, psq);
         calculate_buildings_to_collapse(world, &mut st);
         st.cutaway_room_ids = cutaway_rooms_for_player(world, player, psq);
-        let chunks = world.on_screen_chunks();
-        let mut orphans = OrphanCache::default();
-        for &(wx, wy) in &chunks {
-            let Some((lo, hi)) = world.chunk_levels(wx, wy) else { continue };
-            for z in lo..=hi {
-                let mut mask = 0u64;
-                for i in 0..64 {
-                    let Some(sq) = world.square(wx * 8 + (i % 8), wy * 8 + (i / 8), z) else { continue };
-                    if should_render_building_square(world, &mut st, &mut orphans, sq) {
-                        mask |= 1 << i;
-                    }
-                }
-                st.render.insert((wx, wy, z), mask);
-            }
+        let chunks = self.chunk_facts(world);
+        for &((wx, wy), ref facts) in &chunks {
+            let levels = facts.levels.iter().enumerate().map(|(i, f)| LevelCutaways {
+                render: f.rendered(&mut st, (wx, wy, facts.min + i as i32)),
+                ..Default::default()
+            });
+            let levels = levels.collect();
+            st.levels.insert((wx, wy), ChunkCutaways { min: facts.min, levels });
         }
         // Walls and sloped surfaces of the player's level.
-        for &(wx, wy) in &chunks {
-            let Some((lo, hi)) = world.chunk_levels(wx, wy) else { continue };
-            if pz < lo || pz > hi {
-                continue;
-            }
-            st.exterior_walls.extend(exterior_walls(world, wx, wy, pz));
-            st.all_walls.extend(all_walls(world, wx, wy, pz));
-            st.sloped_surfaces.extend(sloped_surfaces(world, wx, wy, pz));
+        for &((wx, wy), ref facts) in &chunks {
+            let Some(level) = facts.level(pz) else { continue };
+            let w = level.walls(world, wx, wy, pz);
+            st.exterior_walls.extend_from_slice(&w.exterior);
+            st.all_walls.extend_from_slice(&w.all);
+            st.sloped_surfaces.extend_from_slice(&w.sloped);
         }
         // checkExteriorWalls: fences and other walls outside buildings.
-        let fences: Vec<CutawayWall> = st.exterior_walls.iter().filter(|w| should_cutaway_fence(world, &st, player, w)).cloned().collect();
+        let seen = poi_seen(world, &st, player);
+        let fences: Vec<CutawayWall> = st.exterior_walls.iter().filter(|w| should_cutaway_fence(&seen, w)).cloned().collect();
         for w in &fences {
             let flag = if w.is_horizontal() { CUTAWAY_N } else { CUTAWAY_W };
             for (x, y) in w.squares() {
@@ -865,7 +933,7 @@ impl Cutaways {
             }
         }
         // checkSlopedSurfaces.
-        let slopes: Vec<SlopedSurface> = st.sloped_surfaces.iter().copied().filter(|s| sloped_should_cutaway(world, &st, player, psq, s)).collect();
+        let slopes: Vec<SlopedSurface> = st.sloped_surfaces.iter().copied().filter(|s| sloped_should_cutaway(&seen, psq, s)).collect();
         for s in slopes {
             if s.is_horizontal() {
                 for x in s.x1..=s.x2 {
@@ -889,47 +957,180 @@ impl Cutaways {
             }
         }
         // doCutawayVisitSquares.
-        let (north, west) = cutaway_visit(world, &st);
-        for (x, y) in north {
-            st.add_flag(x, y, pz, CUTAWAY_N);
-        }
-        for (x, y) in west {
-            st.add_flag(x, y, pz, CUTAWAY_W);
+        for (x, y, flags) in cutaway_visit(world, &st) {
+            st.add_flag(x, y, pz, flags);
         }
         // FBORenderCell.calculateOccludingSquares.
         if let (true, Some(bounds)) = (self.occlusion_enabled, player.occlusion_bounds) {
             let mut grid = OccludedGrid::new(bounds);
-            for &(wx, wy) in &chunks {
-                let Some((lo, hi)) = world.chunk_levels(wx, wy) else { continue };
-                for z in lo..=hi {
-                    for i in 0..64 {
-                        let (x, y) = (wx * 8 + (i % 8), wy * 8 + (i / 8));
-                        let Some(sq) = world.square(x, y, z) else { continue };
-                        if !st.should_render_square(x, y, z) {
-                            continue;
-                        }
-                        let below = if z > lo { world.square(x, y, z - 1) } else { None };
-                        if !sq.cut.vision_blocked_below && below.is_some() {
-                            continue;
-                        }
-                        grid.add_occluder(x, y, z);
+            for &((wx, wy), ref facts) in &chunks {
+                for (i, f) in facts.levels.iter().enumerate() {
+                    let z = facts.min + i as i32;
+                    let render = st.levels[&(wx, wy)].levels[i].render;
+                    for i in bits(render & f.occluders) {
+                        grid.add_occluder(wx * 8 + (i as i32 & 7), wy * 8 + (i as i32 >> 3), z);
                     }
                 }
             }
             st.occlusion = Some(grid);
         }
-        let mut visible = HashMap::new();
-        for (&(wx, wy, z), &mask) in &st.render {
-            let mut v = mask;
-            for i in 0..64 {
-                if v & (1 << i) != 0 && st.is_occluded(wx * 8 + (i % 8), wy * 8 + (i / 8), z) {
-                    v &= !(1 << i);
+        let covers = st.occlusion.as_ref().map(OccludedGrid::covers);
+        for (&(wx, wy), c) in st.levels.iter_mut() {
+            for (i, l) in c.levels.iter_mut().enumerate() {
+                let z = c.min + i as i32;
+                l.visible = l.render;
+                let Some(covers) = &covers else { continue };
+                for i in bits(l.render) {
+                    if covers.hide(wx * 8 + (i as i32 & 7), wy * 8 + (i as i32 >> 3), z) {
+                        l.visible &= !(1 << i);
+                    }
                 }
             }
-            visible.insert((wx, wy, z), v);
         }
-        st.visible = visible;
         st
+    }
+
+    /// The facts of the on-screen chunks, in their order: last frame's
+    /// where neither the chunk nor one around it changed.
+    fn chunk_facts(&mut self, world: &dyn CutawayWorld) -> Vec<((i32, i32), Rc<ChunkFacts>)> {
+        let mut last = std::mem::take(&mut self.facts);
+        let mut orphans = OrphanCache::default();
+        let mut out = Vec::new();
+        for (wx, wy) in world.on_screen_chunks() {
+            let Some(levels) = world.chunk_levels(wx, wy) else { continue };
+            let around = revisions_around(world, wx, wy);
+            let facts = last
+                .remove(&(wx, wy))
+                .filter(|f| around.is_some() && f.around == around)
+                .unwrap_or_else(|| Rc::new(ChunkFacts::new(world, &mut orphans, (wx, wy), levels, around)));
+            self.facts.insert((wx, wy), facts.clone());
+            out.push(((wx, wy), facts));
+        }
+        out
+    }
+}
+
+/// The revisions of the chunk and the eight around it: nothing read of
+/// further squares goes into [`ChunkFacts`].
+fn revisions_around(world: &dyn CutawayWorld, wx: i32, wy: i32) -> Option<[u64; 9]> {
+    let mut out = [0; 9];
+    for (i, o) in (0..).zip(&mut out) {
+        *o = world.revision(wx + i % 3 - 1, wy + i / 3 - 1)?;
+    }
+    Some(out)
+}
+
+/// What a frame's state takes from a chunk's squares whoever looks at
+/// them, from level `min` up.
+#[derive(Clone, Debug)]
+struct ChunkFacts {
+    around: Option<[u64; 9]>,
+    min: i32,
+    levels: Vec<LevelFacts>,
+}
+
+/// One level's [`ChunkFacts`]; the squares are bits `lx + ly * 8`.
+#[derive(Clone, Debug, Default)]
+struct LevelFacts {
+    squares: u64,
+    /// The squares of each associated building.
+    buildings: Vec<(BuildingId, u64)>,
+    /// The squares with a multi-level object, and the object's position in
+    /// its sprite grid (`getSpriteGridPosZ`).
+    multi_level: Vec<(usize, i32)>,
+    /// `hasFloorAtTopOfStairs`.
+    stairs_top: u64,
+    /// `OrphanStructures`: the orphan squares and those next to one, when
+    /// the level has an orphan square.
+    near_orphan: u64,
+    /// The squares nothing shows through, or with nothing below.
+    occluders: u64,
+    walls: std::cell::OnceCell<LevelWalls>,
+}
+
+/// `ChunkLevelData`'s wall and slope runs.
+#[derive(Clone, Debug)]
+struct LevelWalls {
+    exterior: Vec<CutawayWall>,
+    all: Vec<CutawayWall>,
+    sloped: Vec<SlopedSurface>,
+}
+
+impl ChunkFacts {
+    fn new(world: &dyn CutawayWorld, orphans: &mut OrphanCache, (wx, wy): (i32, i32), (min, max): (i32, i32), around: Option<[u64; 9]>) -> Self {
+        let levels = (min..=max).map(|z| LevelFacts::new(world, orphans, (wx, wy, z), z == min)).collect();
+        ChunkFacts { around, min, levels }
+    }
+
+    fn level(&self, z: i32) -> Option<&LevelFacts> {
+        self.levels.get(usize::try_from(z - self.min).ok()?)
+    }
+}
+
+impl LevelFacts {
+    fn new(world: &dyn CutawayWorld, orphans: &mut OrphanCache, (wx, wy, z): (i32, i32, i32), lowest: bool) -> Self {
+        let mut f = LevelFacts::default();
+        // OrphanStructures.shouldCutaway never checks the levels below 1.
+        let has_orphans = z >= 1 && orphans.level(world, wx, wy, z) != 0;
+        for i in 0..64 {
+            let (x, y) = (wx * 8 + (i & 7), wy * 8 + (i >> 3));
+            let Some(sq) = world.square(x, y, z) else { continue };
+            let bit = 1u64 << i;
+            f.squares |= bit;
+            if let Some(b) = sq.cut.associated_building {
+                match f.buildings.iter_mut().find(|(id, _)| *id == b) {
+                    Some((_, m)) => *m |= bit,
+                    None => f.buildings.push((b, bit)),
+                }
+            }
+            if let Some(o) = first_multi_level_object(sq) {
+                f.multi_level.push((i as usize, o.sprite.as_ref().map_or(0, |s| s.grid_pos_z)));
+            }
+            if has_floor_at_top_of_stairs(world, sq) {
+                f.stairs_top |= bit;
+            }
+            if has_orphans && (orphans.is_orphan(world, Some(sq)) || Dir8::ALL.iter().any(|&d| orphans.is_orphan(world, adjacent(world, sq, d)))) {
+                f.near_orphan |= bit;
+            }
+            if sq.cut.vision_blocked_below || lowest || world.square(x, y, z - 1).is_none() {
+                f.occluders |= bit;
+            }
+        }
+        f
+    }
+
+    /// `shouldRenderBuildingSquare` for every square of the level, `(wx,
+    /// wy, z)`, with `isForceRenderSquare` recorded.
+    fn rendered(&self, st: &mut CutawayState, (wx, wy, z): (i32, i32, i32)) -> u64 {
+        let pz = st.player_z;
+        if z <= pz {
+            return self.squares;
+        }
+        let collapsed = self.buildings.iter().filter(|(b, _)| st.is_building_collapsed(*b)).fold(0, |m, (_, b)| m | b);
+        let mut forced = 0;
+        for &(i, pos_z) in &self.multi_level {
+            if collapsed & (1 << i) != 0 && z - pos_z <= pz {
+                forced |= 1 << i;
+                st.force_render.insert((wx * 8 + (i as i32 & 7), wy * 8 + (i as i32 >> 3), z));
+            }
+        }
+        if pz < 0 {
+            return forced;
+        }
+        let mut shown = self.squares & !collapsed;
+        if st.occluded_by_orphan_structures {
+            let stairs = if z == pz + 1 { self.stairs_top } else { 0 };
+            shown &= !self.near_orphan | stairs;
+        }
+        forced | shown
+    }
+
+    fn walls(&self, world: &dyn CutawayWorld, wx: i32, wy: i32, z: i32) -> &LevelWalls {
+        self.walls.get_or_init(|| LevelWalls {
+            exterior: exterior_walls(world, wx, wy, z),
+            all: all_walls(world, wx, wy, z),
+            sloped: sloped_surfaces(world, wx, wy, z),
+        })
     }
 }
 
@@ -1069,8 +1270,7 @@ impl OrphanCache {
     /// `isOrphanStructureSquare`.
     fn is_orphan(&mut self, world: &dyn CutawayWorld, sq: Option<&RenderSquare>) -> bool {
         let Some(sq) = sq else { return false };
-        let (wx, wy) = chunk_of(sq.x, sq.y);
-        let (_, i) = key(sq.x, sq.y, sq.z);
+        let ((wx, wy), i) = key(sq.x, sq.y);
         self.level(world, wx, wy, sq.z) & (1 << i) != 0
     }
 }
@@ -1111,45 +1311,6 @@ fn is_orphan_structure_square_calc(world: &dyn CutawayWorld, sq: &RenderSquare) 
         return true;
     }
     has(sq, |f| f.wall_se) && neighbour(Dir8::NW)
-}
-
-/// `shouldRenderBuildingSquare` (with `isForceRenderSquare` recorded).
-fn should_render_building_square(world: &dyn CutawayWorld, st: &mut CutawayState, orphans: &mut OrphanCache, sq: &RenderSquare) -> bool {
-    let pz = st.player_z;
-    if sq.cut.associated_building.is_some_and(|b| st.is_building_collapsed(b)) && sq.z > pz {
-        if let Some(o) = first_multi_level_object(sq) {
-            let pos_z = o.sprite.as_ref().map_or(0, |s| s.grid_pos_z);
-            if sq.z - pos_z <= pz {
-                st.force_render.insert((sq.x, sq.y, sq.z));
-                return true;
-            }
-        }
-        return false;
-    }
-    if sq.z > pz && pz < 0 {
-        return false;
-    }
-    if sq.z == pz + 1 && has_floor_at_top_of_stairs(world, sq) {
-        return true;
-    }
-    if sq.z > pz {
-        let (wx, wy) = chunk_of(sq.x, sq.y);
-        let has_orphans = orphans.level(world, wx, wy, sq.z) != 0;
-        // OrphanStructures.shouldCutaway: the orphan flag and a level
-        // above the player (true here); levels below 1 are never checked.
-        let in_range = st.occluded_by_orphan_structures && sq.z >= 1;
-        if has_orphans && in_range {
-            if orphans.is_orphan(world, Some(sq)) {
-                return false;
-            }
-            for d in Dir8::ALL {
-                if orphans.is_orphan(world, adjacent(world, sq, d)) {
-                    return false;
-                }
-            }
-        }
-    }
-    true
 }
 
 /// `ChunkLevelsData.hasRoomBelow`.
@@ -1225,91 +1386,86 @@ pub fn sloped_surfaces(world: &dyn CutawayWorld, wx: i32, wy: i32, level: i32) -
     out
 }
 
-/// The `(index, range)` pairs `shouldCutawayFence` and
-/// `SlopedSurface.shouldCutaway` test the points of interest with: the
-/// first (two when aiming) at range 6, the rest at 3.
-fn poi_ranges<'a>(st: &'a CutawayState, player: &CutawayPlayer) -> impl Iterator<Item = (&'a PointOfInterest, i32)> + 'a {
-    let max = if player.aiming { 2 } else { 1 }.min(st.points_of_interest.len());
-    st.points_of_interest.iter().enumerate().map(move |(i, p)| (p, if i >= max { 3 } else { 6 }))
+/// A point of interest whose square is seen, and how far from it
+/// `shouldCutawayFence` and `SlopedSurface.shouldCutaway` look: 6 squares
+/// for the first (two when aiming), 3 for the rest.
+struct SeenPoint {
+    x: i32,
+    y: i32,
+    range: i32,
+}
+
+fn poi_seen(world: &dyn CutawayWorld, st: &CutawayState, player: &CutawayPlayer) -> Vec<SeenPoint> {
+    let far = if player.aiming { 2 } else { 1 };
+    let points = st.points_of_interest.iter().enumerate();
+    points
+        .filter(|(_, p)| world.square(p.x, p.y, p.z).is_some_and(|sq| sq.cut.can_see))
+        .map(|(i, p)| SeenPoint { x: p.x, y: p.y, range: if i >= far { 3 } else { 6 } })
+        .collect()
 }
 
 /// `CutawayWall.shouldCutawayFence`.
-fn should_cutaway_fence(world: &dyn CutawayWorld, st: &CutawayState, player: &CutawayPlayer, w: &CutawayWall) -> bool {
-    poi_ranges(st, player).any(|(p, range)| {
-        let Some(sq) = world.square(p.x, p.y, p.z) else { return false };
-        if !sq.cut.can_see {
-            return false;
-        }
+fn should_cutaway_fence(seen: &[SeenPoint], w: &CutawayWall) -> bool {
+    seen.iter().any(|p| {
         if w.is_horizontal() {
-            sq.y < w.y1 && sq.y >= w.y1 - range
+            p.y < w.y1 && p.y >= w.y1 - p.range
         } else {
-            sq.x < w.x1 && sq.x >= w.x1 - range
+            p.x < w.x1 && p.x >= w.x1 - p.range
         }
     })
 }
 
 /// `SlopedSurface.shouldCutaway`.
-fn sloped_should_cutaway(world: &dyn CutawayWorld, st: &CutawayState, player: &CutawayPlayer, psq: Option<&RenderSquare>, s: &SlopedSurface) -> bool {
-    poi_ranges(st, player).any(|(p, range)| {
-        let Some(sq) = world.square(p.x, p.y, p.z) else { return false };
-        if psq.is_some_and(|ps| ps.cut.sloped.is_some()) || !sq.cut.can_see {
-            return false;
-        }
+fn sloped_should_cutaway(seen: &[SeenPoint], psq: Option<&RenderSquare>, s: &SlopedSurface) -> bool {
+    if psq.is_some_and(|ps| ps.cut.sloped.is_some()) {
+        return false;
+    }
+    seen.iter().any(|p| {
         if s.is_horizontal() {
-            sq.y < s.y1 && sq.y >= s.y1 - range
+            p.y < s.y1 && p.y >= s.y1 - p.range
         } else {
-            sq.x < s.x1 && sq.x >= s.x1 - range && sq.y >= s.y1 && sq.y < s.y2
+            p.x < s.x1 && p.x >= s.x1 - p.range && p.y >= s.y1 && p.y < s.y2
         }
     })
 }
 
-/// Squares `(x, y)` of one level.
-type SquareSet = HashSet<(i32, i32)>;
-
 /// `doCutawayVisitSquares` / `cutawayVisit`: the wall squares of the
-/// player's level to cut, as north and west results.
-fn cutaway_visit(world: &dyn CutawayWorld, st: &CutawayState) -> (SquareSet, SquareSet) {
+/// player's level to cut, `(x, y, flags)`.
+///
+/// The original visits every wall from each point of interest, but a square
+/// only once: the first point on the player's level does it all.
+fn cutaway_visit(world: &dyn CutawayWorld, st: &CutawayState) -> Vec<(i32, i32, u8)> {
     let pz = st.player_z;
-    let mut north = HashSet::new();
-    let mut west = HashSet::new();
-    let mut visited_n = HashSet::new();
-    let mut visited_w = HashSet::new();
-    for poi in &st.points_of_interest {
-        if poi.z != pz || world.square(poi.x, poi.y, poi.z).is_none() || visited_n.contains(&(poi.x, poi.y)) || visited_w.contains(&(poi.x, poi.y)) {
-            continue;
-        }
-        for w in &st.all_walls {
-            let horizontal = w.is_horizontal();
-            for (x, y) in w.squares() {
-                let Some(test) = world.square(x, y, pz) else { continue };
-                let first = if horizontal { visited_n.insert((x, y)) } else { visited_w.insert((x, y)) };
-                if !st.should_render_square(x, y, w.level) || test.objects.is_empty() || !first || !is_cutaway_square(world, st, w, test) {
-                    continue;
-                }
-                let wall_se = has(test, |f| f.wall_se);
-                if horizontal {
-                    north.insert((x, y));
-                    if wall_se {
-                        west.insert((x, y));
-                    }
-                } else {
-                    west.insert((x, y));
-                    if wall_se {
-                        north.insert((x, y));
-                    }
-                }
+    let mut out = Vec::new();
+    if !st.points_of_interest.iter().any(|p| p.z == pz && world.square(p.x, p.y, p.z).is_some()) {
+        return out;
+    }
+    for w in &st.all_walls {
+        // `IsCollapsibleBuildingSquare`: the collapsed buildings the wall
+        // is part of.
+        let part_of: Vec<BuildingDef> = if st.cutaway_room_ids.is_empty() {
+            st.collapse_defs.iter().filter(|(id, def)| w.is_part_of_building(world, *id, def)).map(|(_, def)| *def).collect()
+        } else {
+            Vec::new()
+        };
+        for (x, y) in w.squares() {
+            let Some(test) = world.square(x, y, pz) else { continue };
+            if !st.should_render_square(x, y, w.level) || test.objects.is_empty() || !is_cutaway_square(st, w, test, &part_of) {
+                continue;
             }
+            let flag = if w.is_horizontal() { CUTAWAY_N } else { CUTAWAY_W };
+            out.push((x, y, if has(test, |f| f.wall_se) { CUTAWAY_N | CUTAWAY_W } else { flag }));
         }
     }
     // Exterior walls not out of range are added as visited results
     // (setVisitedSquares); checkExteriorWalls already set their flags.
-    (north, west)
+    out
 }
 
 /// `IsCutawaySquare`.
-fn is_cutaway_square(world: &dyn CutawayWorld, st: &CutawayState, w: &CutawayWall, sq: &RenderSquare) -> bool {
+fn is_cutaway_square(st: &CutawayState, w: &CutawayWall, sq: &RenderSquare, part_of: &[BuildingDef]) -> bool {
     if st.cutaway_room_ids.is_empty() {
-        return is_collapsible_building_square(world, st, w, sq);
+        return is_collapsible_building_square(st, sq, part_of);
     }
     if is_cutaway_due_to_peeking(st, w, sq) {
         return true;
@@ -1356,15 +1512,15 @@ fn is_cutaway_due_to_peeking(st: &CutawayState, w: &CutawayWall, sq: &RenderSqua
     false
 }
 
-/// `IsCollapsibleBuildingSquare`.
-fn is_collapsible_building_square(world: &dyn CutawayWorld, st: &CutawayState, w: &CutawayWall, sq: &RenderSquare) -> bool {
-    if has(sq, |f| f.force_render) || !st.player_square {
-        return false;
-    }
-    st.collapse_defs.iter().any(|(id, def)| w.is_part_of_building(world, *id, def) && def.expanded_contains(sq.x, sq.y))
+/// `IsCollapsibleBuildingSquare`, of a wall of the buildings `part_of`.
+fn is_collapsible_building_square(st: &CutawayState, sq: &RenderSquare, part_of: &[BuildingDef]) -> bool {
+    st.player_square && part_of.iter().any(|def| def.expanded_contains(sq.x, sq.y)) && !has(sq, |f| f.force_render)
 }
 
 /// Square-level `cutN`/`cutW` (`square.has(IsoFlagType.cutN/cutW)`).
 pub fn square_cut(sq: &RenderSquare) -> (bool, bool) {
     (has_cut_n(sq), has_cut_w(sq))
 }
+
+#[cfg(test)]
+mod tests;

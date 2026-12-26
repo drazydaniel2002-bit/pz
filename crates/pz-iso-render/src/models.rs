@@ -228,6 +228,10 @@ mod tests {
                 let at = view.translate(-(x - mc.cx), (z - mc.cz) * LEVEL_HEIGHT, -(y - mc.cy));
                 let c = mc.mvp(&at).transform([0.0, 0.0, 0.0]);
                 let on_screen = c[3] > 0.0 && c[0].abs() < c[3] && c[1].abs() < c[3];
+                // On the very edge the two ways of rounding may differ.
+                if c[..2].iter().any(|v| (v.abs() - c[3]).abs() <= 1.0e-5 * c[3].abs()) {
+                    continue;
+                }
                 assert_eq!(f.sees(x, y, z, 0.0), on_screen, "{x} {y} {z}: {c:?}");
                 assert!(!on_screen || f.sees(x, y, z, 4.0));
                 if f.sees(x, y, z, 4.0) { seen += 1 } else { unseen += 1 }

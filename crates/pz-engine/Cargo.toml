@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# NVIDIA DLSS (see `pz-gpu`).
+dlss = ["pz-gpu/dlss"]
+
 [dependencies]
 rustc-hash.workspace = true
 pz-core.workspace = true

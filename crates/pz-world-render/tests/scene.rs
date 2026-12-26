@@ -346,7 +346,8 @@ fn lamp_lights_its_surroundings_at_night() {
     let mut words = Vec::new();
     for sq in [(16, 15, 0), (14, 26, 0), (15, 15, 0)] {
         let ints = lighting
-            .session
+            .session()
+            .unwrap()
             .get_square_lighting(0, sq.0, sq.1, sq.2 + 32)
             .unwrap()
             .unwrap();

@@ -30,6 +30,8 @@ pub struct Launch {
     pub start: Start,
 }
 
+pub use pz_gpu::UpscaleQuality;
+
 /// The most images shown for each frame drawn.
 pub const MAX_IMAGES_PER_FRAME: u32 = pz_gpu::MAX_MULTIPLIER;
 
@@ -43,6 +45,9 @@ pub struct Display {
     /// The world's pixels a side for each one of the screen, below 1 drawn
     /// small and enlarged ([`pz_gpu::Gpu::set_world_scale`]).
     pub world_scale: f32,
+    /// Draw the world small and enlarge it with DLSS, instead of with
+    /// `world_scale`, where there is an NVIDIA RTX card.
+    pub dlss: Option<pz_gpu::UpscaleQuality>,
     /// Frames per second in the window title.
     pub show_fps: bool,
     /// Borderless over the whole monitor.
@@ -58,7 +63,7 @@ pub struct Display {
 
 impl Default for Display {
     fn default() -> Self {
-        Self { images_per_frame: 1, world_scale: 1.0, show_fps: false, fullscreen: false, size: None, vsync: None, max_fps: None }
+        Self { images_per_frame: 1, world_scale: 1.0, dlss: None, show_fps: false, fullscreen: false, size: None, vsync: None, max_fps: None }
     }
 }
 
@@ -709,9 +714,18 @@ impl ApplicationHandler for App {
         self.core
             .borrow_mut()
             .set_screen_size(size.width as i32, size.height as i32);
-        match pz_gpu::Gpu::new(window.clone(), size.width, size.height) {
+        let graphics = match self.display.dlss {
+            Some(quality) => pz_gpu::Gpu::with_dlss(window.clone(), size.width, size.height, quality),
+            None => pz_gpu::Gpu::new(window.clone(), size.width, size.height),
+        };
+        match graphics {
             Ok(mut g) => {
                 println!("graphics: {}", g.adapter());
+                match g.dlss() {
+                    Some(Ok(())) => println!("DLSS: on"),
+                    Some(Err(why)) => println!("DLSS: off, {why}"),
+                    None => {}
+                }
                 g.set_vsync(self.core.borrow().get_option_v_sync());
                 g.set_frame_generation(self.display.images_per_frame);
                 g.set_world_scale(self.display.world_scale);

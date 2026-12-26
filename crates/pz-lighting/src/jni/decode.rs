@@ -377,6 +377,8 @@ pub struct ChunkLevelLight {
 /// What [`ChunkLevelLight::refresh`] found.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LevelRefresh {
+    /// New results were read for some square.
+    pub updated: bool,
     /// Redraw this chunk level's texture.
     pub invalidate: bool,
     /// Squares (index `x + y * 8`) whose `couldSee` changed.
@@ -407,6 +409,7 @@ impl ChunkLevelLight {
             }
             let pos = SquarePos { x: self.wx * 8 + (i % 8) as i32, y: self.wy * 8 + (i / 8) as i32, z: self.z };
             let r = self.squares[i].update_fbo(n, player_index, pos, update_counter, player, on_screen)?;
+            out.updated |= r.updated;
             out.invalidate |= r.invalidate_level;
             if r.could_see_changed {
                 out.could_see_changed.push(i);

@@ -285,6 +285,11 @@ impl TextureManager {
         self.texture_from_image(name, name, img, flags)
     }
 
+    /// Makes `t` what [`Self::shared_texture`] finds under `name`.
+    pub fn share(&mut self, name: &str, t: Texture) {
+        self.shared.insert(name.to_string(), t);
+    }
+
     /// `new Texture(w, h, flags)` with no pixels: a texture a backend draws
     /// into (an FBO target), registered under `name`. Its image lives only
     /// on the GPU.

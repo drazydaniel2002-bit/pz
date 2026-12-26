@@ -132,12 +132,7 @@ impl PendingRender {
         }
         let chunks = self.chunks.clone();
         for &(wx, wy) in &chunks {
-            let mut positions: BTreeSet<SquarePos> = render
-                .squares
-                .keys()
-                .copied()
-                .filter(|&(x, y, _)| (x.div_euclid(8), y.div_euclid(8)) == (wx, wy))
-                .collect();
+            let mut positions: BTreeSet<SquarePos> = render.squares.chunk_keys(wx, wy).collect();
             if let Some(ch) = w.cell.chunks.get(&(wx, wy)) {
                 for square in ch.squares() {
                     let square = square

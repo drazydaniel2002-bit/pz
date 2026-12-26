@@ -210,3 +210,45 @@ fn terminal_never_installed_chunk_transfers_borrowed_square_retry_roots() {
         assert_eq!(actual.borrow().objects[0].borrow().id, 8);
     }
 }
+
+/// The lists of the squares and chunks count what they hold: nothing is
+/// left behind, whichever way it goes, and a square in use keeps its own
+/// for the next time.
+#[test]
+fn the_cell_knows_whether_anything_is_retired() {
+    use crate::object_slot::anything_retired;
+    let spare = |id| ObjectSlot::new(IsoObject::new(id, ObjectKind::Object, None));
+    let mut chunk = IsoChunk::new(0, 0);
+    chunk.set_square(1, 1, 0, Some(square(1, 1, 7)));
+    chunk.set_square(2, 1, 0, Some(square(2, 1, 8)));
+    let mut cell = IsoCell::default();
+    cell.chunks.insert((0, 0), chunk);
+    drop(cell.take_retired_owners());
+    assert!(!anything_retired());
+    let (a, b) = (cell.get_grid_square(1, 1, 0).unwrap(), cell.get_grid_square(2, 1, 0).unwrap());
+    a.borrow_mut().retire_object(spare(20));
+    b.borrow_mut().clear_objects();
+    cell.chunks.get_mut(&(0, 0)).unwrap().retire_object(spare(21));
+    assert!(anything_retired());
+    let held = a.borrow_mut();
+    assert_eq!(cell.take_retired_owners().objects.len(), 2);
+    assert!(anything_retired());
+    drop(held);
+    assert_eq!(cell.take_retired_owners().objects[0].borrow().id, 20);
+    assert!(!anything_retired());
+    // A chunk that is not here yet keeps its owners for later.
+    let mut coming = IsoChunk::new(5, -3);
+    coming.set_square(1, 1, 0, Some(square(41, -23, 9)));
+    coming.get_grid_square(1, 1, 0).unwrap().borrow_mut().retire_object(spare(23));
+    assert!(cell.take_retired_owners().is_empty() && cell.take_retired_objects().is_empty());
+    assert!(anything_retired());
+    cell.chunks.insert((5, -3), coming);
+    assert_eq!(cell.take_retired_owners().objects[0].borrow().id, 23);
+    assert!(!anything_retired());
+    // Dropped, copied or unloaded with their square.
+    a.borrow_mut().retire_object(spare(22));
+    assert!(SquareSlot::retain(&a).try_archive_copy().unwrap().borrow_mut().take_retired_objects().is_empty());
+    drop((a, b));
+    drop(cell);
+    assert!(!anything_retired());
+}

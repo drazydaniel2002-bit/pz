@@ -82,9 +82,16 @@ pub fn world_frame(r: &ChunkRenderer<'_>, size: FrameSize, chunks: &[ChunkLevels
 /// its squares level by level.
 pub fn render_animated_attachments(r: &ChunkRenderer<'_>, chunks: &[ChunkLevels<'_>], out: &mut Vec<DrawCmd>) {
     let mut done: Vec<(i32, i32)> = Vec::new();
+    let burns = |c: &ChunkLevels<'_>| c.levels.iter().any(|(_, l)| l.iter().flatten().any(|s| s.objects.iter().any(crate::hearth::has_animated_attachments)));
+    // The chunks in their order, though only those with a fire are looked
+    // at closer.
+    let burning: Vec<(i32, i32)> = chunks.iter().filter(|c| burns(c)).map(|c| (c.texture.wx, c.texture.wy)).collect();
+    if burning.is_empty() {
+        return;
+    }
     for c in chunks {
         let k = (c.texture.wx, c.texture.wy);
-        if done.contains(&k) {
+        if !burning.contains(&k) || done.contains(&k) {
             continue;
         }
         done.push(k);
@@ -93,9 +100,6 @@ pub fn render_animated_attachments(r: &ChunkRenderer<'_>, chunks: &[ChunkLevels<
             .filter(|o| (o.texture.wx, o.texture.wy) == k)
             .flat_map(|o| o.levels.iter().flat_map(|(_, l)| l.iter().flatten().copied()))
             .collect();
-        if !squares.iter().any(|s| s.objects.iter().any(crate::hearth::has_animated_attachments)) {
-            continue;
-        }
         squares.sort_by_key(|s| s.z);
         r.render_animated_attachments(&squares, out);
     }
@@ -311,10 +315,15 @@ pub fn world_frame_for_player_extras(r: &ChunkRenderer<'_>, size: FrameSize, vie
         levels.extend(m.levels());
     }
     if let (Some(&lo), Some(&hi)) = (levels.iter().min(), levels.iter().max()) {
+        let mut by_level: std::collections::HashMap<i32, Vec<&crate::world::RenderSquare>> = Default::default();
+        for &s in &squares {
+            by_level.entry(s.z).or_default().push(s);
+        }
         for z in lo..=hi {
-            r.render_translucent_floors(&squares, z, &mut out);
+            let of_level = by_level.remove(&z).unwrap_or_default();
+            r.render_translucent_floors(&of_level, z, &mut out);
             if let Some(s) = r.surfaces.as_ref() {
-                crate::puddles::render_puddles_translucent_floors(r, s, &squares, z, &mut out);
+                crate::puddles::render_puddles_translucent_floors(r, s, &of_level, z, &mut out);
                 if z == 0 {
                     crate::water::render_water_shore(r, s, &squares, &mut out);
                 }
@@ -337,7 +346,7 @@ pub fn world_frame_for_player_extras(r: &ChunkRenderer<'_>, size: FrameSize, vie
             if let Some(m) = extras.markers.as_mut() {
                 m.render_level(r, &model_cam, z, &mut out);
             }
-            r.render_translucent_objects(&squares, z, &mut out);
+            r.render_translucent_objects(&of_level, z, &mut out);
         }
     }
     shadows.end_render();

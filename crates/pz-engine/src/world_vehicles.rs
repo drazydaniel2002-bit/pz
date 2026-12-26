@@ -1419,9 +1419,10 @@ impl WorldVehicles {
                 slope: None,
                 default_shadow: default_shadow.clone(),
             };
-            objects
-                .moving
-                .push(render_vehicle_object(v, &entry.set, &frame, camera));
+            let mut object = render_vehicle_object(v, &entry.set, &frame, camera);
+            // The numbers of characters are half as long.
+            object.mover = Some(key as u64 | 1 << 63);
+            objects.moving.push(object);
         }
     }
 

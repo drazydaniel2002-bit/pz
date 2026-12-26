@@ -43,6 +43,8 @@ use std::cell::RefCell;
 use std::time::Instant;
 
 #[cfg(test)]
+mod city_tests;
+#[cfg(test)]
 mod host_tests;
 
 /// `IsoPlayer.MAX`.
@@ -126,6 +128,9 @@ pub struct WorldRender {
     pub infos: RenderInfos,
     cutaways: [Cutaways; MAX_PLAYERS],
     start: Instant,
+    /// Tests: the time since `start`, not measured.
+    #[cfg(test)]
+    fixed_nanos: Option<u64>,
     /// The lighting session failed; frames draw unlit.
     lighting_error: bool,
     /// The last corpse render error, reported once.
@@ -184,10 +189,67 @@ pub fn load_tile_packs(fs: &GameFs, tm: &mut TextureManager) {
     tm.set_texture_pack_lookup(&mods);
 }
 
+/// How far something lying on a square may reach out of it: three tiles,
+/// for bodies and long items.
+const MARGIN: i32 = 3 * 64 * pz_render::iso::TILE_SCALE;
+
+/// The squares that can reach the view and hold what is drawn by itself,
+/// not into the chunk textures. Found in one walk over the chunk levels on
+/// screen, in the original's order: a city has far more squares around it.
+#[derive(Default)]
+struct Things {
+    corpses: Vec<pz_world::SquareRef>,
+    items: Vec<pz_world::SquareRef>,
+    mannequins: Vec<pz_world::SquareRef>,
+    /// Objects highlighted for the player.
+    outlined: Vec<pz_world::SquareRef>,
+}
+
+impl Things {
+    fn on_screen(cell: &pz_world::chunk::IsoCell, v: &RenderView, cam: &Camera) -> Self {
+        use pz_world::objects::ObjectKind;
+        let render_hl = pz_lua_api::bind_character_sim::outline::RENDER_CONTAINER_HIGHLIGHT;
+        let mut found = Things::default();
+        let wide = Camera { off_x: cam.off_x - MARGIN, off_y: cam.off_y - MARGIN, ..*cam };
+        let margin = (2.0 * MARGIN as f32 / cam.zoom).ceil() as u32;
+        let (width, height) = (v.width + margin, v.height + margin);
+        let (x0, y0, n) = v.chunk_map;
+        for (wx, wy) in (x0..x0 + n).flat_map(|wx| (y0..y0 + n).map(move |wy| (wx, wy))) {
+            let Some(chunk) = cell.chunks.get(&(wx, wy)) else { continue };
+            let levels = (chunk.min_level..=chunk.max_level)
+                .filter(|&z| pz_iso_render::cache::level_on_screen(&wide, width, height, wx, wy, z));
+            for slot in levels.flat_map(|z| chunk.level_squares(z)) {
+                let square = slot.borrow();
+                let (mut item, mut mannequin, mut outlined) = (false, false, false);
+                for object in &square.objects {
+                    if let Ok(o) = object.try_borrow() {
+                        item |= matches!(o.kind, ObjectKind::WorldInventory(_));
+                        mannequin |= matches!(o.kind, ObjectKind::Mannequin(_));
+                        outlined |= o.outline.is_on(v.player, render_hl);
+                    }
+                }
+                let mut push = |there: bool, list: &mut Vec<_>| {
+                    if there {
+                        list.push(slot.ref_handle());
+                    }
+                };
+                push(mannequin, &mut found.mannequins);
+                push(outlined, &mut found.outlined);
+                let corpse = !square.static_moving.is_empty();
+                if (corpse || item) && square_on_screen(cam, v, square.x, square.y, square.z) {
+                    push(corpse, &mut found.corpses);
+                    push(item, &mut found.items);
+                }
+            }
+        }
+        found
+    }
+}
+
 /// Whether anything lying on square `(x, y, z)` can reach the view: its
-/// diamond with a margin of three tiles, for bodies and long items.
+/// diamond with a margin of [`MARGIN`].
 fn square_on_screen(cam: &Camera, v: &RenderView, x: i32, y: i32, z: i32) -> bool {
-    const MARGIN: f32 = (3 * 64 * pz_render::iso::TILE_SCALE) as f32;
+    const MARGIN: f32 = self::MARGIN as f32;
     let (x, y, z) = (x as f32, y as f32, z as f32);
     let sx = pz_render::iso::x_to_screen(x, y) - cam.off_x as f32;
     let sy = pz_render::iso::y_to_screen(x, y, z, 0) - cam.off_y as f32;
@@ -247,6 +309,8 @@ impl WorldRender {
             infos: RenderInfos::new(),
             cutaways: std::array::from_fn(|_| Cutaways::new()),
             start: Instant::now(),
+            #[cfg(test)]
+            fixed_nanos: None,
             lighting_error: false,
             corpse_error: None,
             mannequin_error: None,
@@ -490,7 +554,7 @@ impl WorldRender {
             (core.get_perf_puddles(), core.performance.puddles_quality == 2, core.performance.water_quality != 2)
         };
         if self.puddle_geometry_settings.replace((perf_puddles, low_quality)).is_some_and(|old| old != (perf_puddles, low_quality)) {
-            self.world.puddles_recalc.extend(self.world.squares.keys().copied());
+            self.world.puddles_recalc.extend(self.world.squares.keys());
             for cache in &mut self.caches { cache.invalidate_all(dirty::REDRAW); }
         }
         self.pending.apply(
@@ -619,6 +683,7 @@ impl WorldRender {
         view: &WorldView<'_>,
         v: &RenderView,
         cam: &Camera,
+        squares: &[pz_world::SquareRef],
         models: &mut WorldModels,
         objects: &mut FrameObjects,
         jobs: &mut Vec<DrawCmd>,
@@ -628,68 +693,57 @@ impl WorldRender {
             .borrow()
             .world_age_hours()
             / 24.0) as f32;
-        let (x0, y0, n) = v.chunk_map;
-        for wx in x0..x0 + n {
-            for wy in y0..y0 + n {
-                let Some(chunk) = view.cell.chunks.get(&(wx, wy)) else {
+        for sq_owner in squares {
+            let sq = sq_owner.borrow();
+            let (sx, sy, sz) = (sq.x, sq.y, sq.z);
+            let outside = sq.is_exterior(view.sprites);
+            let room = sq.room_id != -1;
+            // `BodyParams.initLights`: `square.lighting[0]`.
+            let lights: Vec<PointLight> = self
+                .lighting
+                .result_lights(0, sx, sy, sz)
+                .iter()
+                .map(|l| PointLight {
+                    x: l.x,
+                    y: l.y,
+                    z: l.z,
+                    rgb: [l.r, l.g, l.b],
+                    radius: l.radius,
+                })
+                .collect();
+            let vert_light = self.lighting.square_light(p, sx, sy, sz).map(|l| l.vert_light);
+            for body in &sq.static_moving {
+                let Ok(mut body) = body.try_borrow_mut() else {
                     continue;
                 };
-                for sq_owner in chunk.squares() {
-                    let sq = sq_owner.borrow();
-                    let (sx, sy, sz) = (sq.x, sq.y, sq.z);
-                    if sq.static_moving.is_empty() || !square_on_screen(cam, v, sx, sy, sz) {
-                        continue;
+                let rgb = vert_light
+                    .as_ref()
+                    .map(|vl| {
+                        let c = pz_iso_render::models::interpolate_light(
+                            vl,
+                            body.base.x - sx as f32,
+                            body.base.y - sy as f32,
+                        );
+                        [c.r, c.g, c.b]
+                    })
+                    .unwrap_or([v.climate.climate.ambient; 3]);
+                let input = CorpseSquare {
+                    outside,
+                    room,
+                    lights: lights.clone(),
+                    light: [rgb[0], rgb[1], rgb[2], 1.0],
+                    world_age_days,
+                };
+                match models.render_corpse(&mut body, &input, cam, jobs) {
+                    Ok(Some(d)) => {
+                        objects.corpses.extend(d.draws);
+                        objects.corpse_shadows.push(d.shadow);
                     }
-                    let outside = sq.is_exterior(view.sprites);
-                    let room = sq.room_id != -1;
-                    // `BodyParams.initLights`: `square.lighting[0]`.
-                    let lights: Vec<PointLight> = self
-                        .lighting
-                        .result_lights(0, sx, sy, sz)
-                        .iter()
-                        .map(|l| PointLight {
-                            x: l.x,
-                            y: l.y,
-                            z: l.z,
-                            rgb: [l.r, l.g, l.b],
-                            radius: l.radius,
-                        })
-                        .collect();
-                    let vert_light = self.lighting.square_light(p, sx, sy, sz).map(|l| l.vert_light);
-                    for body in &sq.static_moving {
-                        let Ok(mut body) = body.try_borrow_mut() else {
-                            continue;
-                        };
-                        let rgb = vert_light
-                            .as_ref()
-                            .map(|vl| {
-                                let c = pz_iso_render::models::interpolate_light(
-                                    vl,
-                                    body.base.x - sx as f32,
-                                    body.base.y - sy as f32,
-                                );
-                                [c.r, c.g, c.b]
-                            })
-                            .unwrap_or([v.climate.climate.ambient; 3]);
-                        let input = CorpseSquare {
-                            outside,
-                            room,
-                            lights: lights.clone(),
-                            light: [rgb[0], rgb[1], rgb[2], 1.0],
-                            world_age_days,
-                        };
-                        match models.render_corpse(&mut body, &input, cam, jobs) {
-                            Ok(Some(d)) => {
-                                objects.corpses.extend(d.draws);
-                                objects.corpse_shadows.push(d.shadow);
-                            }
-                            Ok(None) => {}
-                            Err(e) => {
-                                if self.corpse_error.as_deref() != Some(e.as_str()) {
-                                    eprintln!("ERROR: IsoDeadBody.render: {e}");
-                                    self.corpse_error = Some(e);
-                                }
-                            }
+                    Ok(None) => {}
+                    Err(e) => {
+                        if self.corpse_error.as_deref() != Some(e.as_str()) {
+                            eprintln!("ERROR: IsoDeadBody.render: {e}");
+                            self.corpse_error = Some(e);
                         }
                     }
                 }
@@ -709,6 +763,7 @@ impl WorldRender {
         view: &WorldView<'_>,
         v: &RenderView,
         chunks: &[pz_iso_render::frame::ChunkLevels<'_>],
+        squares: &[pz_world::SquareRef],
         models: &mut WorldModels,
         objects: &mut FrameObjects,
     ) {
@@ -718,103 +773,88 @@ impl WorldRender {
             .world_age_hours()
             / 24.0) as f32;
         let cam_xy = [v.x, v.y];
-        let (x0, y0, n) = v.chunk_map;
-        for wx in x0..x0 + n {
-            for wy in y0..y0 + n {
-                let Some(chunk) = view.cell.chunks.get(&(wx, wy)) else {
+        for sq_owner in squares {
+            let sq = sq_owner.borrow();
+            let (sx, sy, sz) = (sq.x, sq.y, sq.z);
+            let (wx, wy) = (sx.div_euclid(8), sy.div_euclid(8));
+            let outside = sq.is_exterior(view.sprites);
+            let room = sq.room_id != -1;
+            let rgb = lighting
+                .square_light(p_i32, sx, sy, sz)
+                .map(|l| {
+                    let c = pz_iso_render::models::interpolate_light(&l.vert_light, 0.5, 0.5);
+                    [c.r, c.g, c.b]
+                })
+                .unwrap_or([v.climate.climate.ambient; 3]);
+            // Collect table surface offsets for every object on the square.
+            let mut surfaces_all = Vec::new();
+            for slot in &sq.objects {
+                let handle = slot.ref_handle();
+                let Ok(o) = handle.try_borrow() else { continue };
+                if let Ok(Some(s)) = o.sprite.metadata_projection(view.sprites) {
+                    let info = s.properties.surface_info(&view.sprites.alias);
+                    if info.is_table {
+                        surfaces_all.push(info.surface as f32);
+                    }
+                }
+            }
+            let dirty_texture = chunks
+                .iter()
+                .find(|c| {
+                    c.dirty
+                        && c.texture.wx == wx
+                        && c.texture.wy == wy
+                        && sz >= c.texture.min_level
+                        && sz <= c.texture.top_level
+                })
+                .map(|c| c.texture);
+            let mut surfaces_below = Vec::new();
+            for slot in &sq.objects {
+                let handle = slot.ref_handle();
+                let Ok(mut obj) = handle.try_borrow_mut() else {
                     continue;
                 };
-                for sq_owner in chunk.squares() {
-                    let sq = sq_owner.borrow();
-                    let has_mannequin = sq.objects.iter().any(|slot| {
-                        slot.ref_handle()
-                            .try_borrow()
-                            .is_ok_and(|o| matches!(o.kind, pz_world::objects::ObjectKind::Mannequin(_)))
-                    });
-                    if !has_mannequin {
-                        continue;
-                    }
-                    let (sx, sy, sz) = (sq.x, sq.y, sq.z);
-                    let outside = sq.is_exterior(view.sprites);
-                    let room = sq.room_id != -1;
-                    let rgb = lighting
-                        .square_light(p_i32, sx, sy, sz)
-                        .map(|l| {
-                            let c = pz_iso_render::models::interpolate_light(&l.vert_light, 0.5, 0.5);
-                            [c.r, c.g, c.b]
-                        })
-                        .unwrap_or([v.climate.climate.ambient; 3]);
-                    // Collect table surface offsets for every object on the square.
-                    let mut surfaces_all = Vec::new();
-                    for slot in &sq.objects {
-                        let handle = slot.ref_handle();
-                        let Ok(o) = handle.try_borrow() else { continue };
-                        if let Ok(Some(s)) = o.sprite.metadata_projection(view.sprites) {
-                            let info = s.properties.surface_info(&view.sprites.alias);
-                            if info.is_table {
-                                surfaces_all.push(info.surface as f32);
+                let obj_id = obj.id;
+                if let pz_world::objects::ObjectKind::Mannequin(man) = &mut obj.kind {
+                    let input = crate::world_models::MannequinSquare {
+                        x: sx,
+                        y: sy,
+                        z: sz,
+                        object_id: obj_id,
+                        surfaces_below: surfaces_below.clone(),
+                        surfaces_all: surfaces_all.clone(),
+                        outside,
+                        room,
+                        light: [rgb[0], rgb[1], rgb[2], 1.0],
+                        tint: [1.0; 3],
+                        alpha: 1.0,
+                        world_age_days,
+                    };
+                    match models.render_mannequin(man, &input, dirty_texture, cam_xy) {
+                        Ok(d) => {
+                            objects.mannequins.push(pz_iso_render::objects::ObjectRender {
+                                shadow: Some(d.shadow),
+                                ..Default::default()
+                            });
+                            if let Some(cm) = d.chunk_models {
+                                objects.chunk_models.push(cm);
+                            }
+                            if d.pending_textures {
+                                cache.invalidate(wx, wy, sz, dirty::REDRAW);
+                            }
+                        }
+                        Err(e) => {
+                            if mannequin_error.as_deref() != Some(e.as_str()) {
+                                eprintln!("ERROR: IsoMannequin.render: {e}");
+                                *mannequin_error = Some(e);
                             }
                         }
                     }
-                    let dirty_texture = chunks
-                        .iter()
-                        .find(|c| {
-                            c.dirty
-                                && c.texture.wx == wx
-                                && c.texture.wy == wy
-                                && sz >= c.texture.min_level
-                                && sz <= c.texture.top_level
-                        })
-                        .map(|c| c.texture);
-                    let mut surfaces_below = Vec::new();
-                    for slot in &sq.objects {
-                        let handle = slot.ref_handle();
-                        let Ok(mut obj) = handle.try_borrow_mut() else {
-                            continue;
-                        };
-                        let obj_id = obj.id;
-                        if let pz_world::objects::ObjectKind::Mannequin(man) = &mut obj.kind {
-                            let input = crate::world_models::MannequinSquare {
-                                x: sx,
-                                y: sy,
-                                z: sz,
-                                object_id: obj_id,
-                                surfaces_below: surfaces_below.clone(),
-                                surfaces_all: surfaces_all.clone(),
-                                outside,
-                                room,
-                                light: [rgb[0], rgb[1], rgb[2], 1.0],
-                                tint: [1.0; 3],
-                                alpha: 1.0,
-                                world_age_days,
-                            };
-                            match models.render_mannequin(man, &input, dirty_texture, cam_xy) {
-                                Ok(d) => {
-                                    objects.mannequins.push(pz_iso_render::objects::ObjectRender {
-                                        shadow: Some(d.shadow),
-                                        ..Default::default()
-                                    });
-                                    if let Some(cm) = d.chunk_models {
-                                        objects.chunk_models.push(cm);
-                                    }
-                                    if d.pending_textures {
-                                        cache.invalidate(wx, wy, sz, dirty::REDRAW);
-                                    }
-                                }
-                                Err(e) => {
-                                    if mannequin_error.as_deref() != Some(e.as_str()) {
-                                        eprintln!("ERROR: IsoMannequin.render: {e}");
-                                        *mannequin_error = Some(e);
-                                    }
-                                }
-                            }
-                        }
-                        if let Ok(Some(s)) = obj.sprite.metadata_projection(view.sprites) {
-                            let info = s.properties.surface_info(&view.sprites.alias);
-                            if info.is_table {
-                                surfaces_below.push(info.surface as f32);
-                            }
-                        }
+                }
+                if let Ok(Some(s)) = obj.sprite.metadata_projection(view.sprites) {
+                    let info = s.properties.surface_info(&view.sprites.alias);
+                    if info.is_table {
+                        surfaces_below.push(info.surface as f32);
                     }
                 }
             }
@@ -830,6 +870,7 @@ impl WorldRender {
         view: &WorldView<'_>,
         v: &RenderView,
         cam: &Camera,
+        squares: &[pz_world::SquareRef],
         models: &mut WorldModels,
         objects: &mut FrameObjects,
         jobs: &mut Vec<DrawCmd>,
@@ -840,79 +881,61 @@ impl WorldRender {
             .try_borrow()
             .map_or(true, |c| c.get_option_high_res_placed_items());
         let max_zoom_is_one = pz_iso_render::item_atlas::max_zoom_is_one(high_res, v.zoom);
-        let (x0, y0, n) = v.chunk_map;
-        for wx in x0..x0 + n {
-            for wy in y0..y0 + n {
-                let Some(chunk) = view.cell.chunks.get(&(wx, wy)) else {
+        for sq_owner in squares {
+            let Ok(sq) = sq_owner.try_borrow() else {
+                continue;
+            };
+            let (sx, sy, sz) = (sq.x, sq.y, sq.z);
+            let carpet = sq.properties.property_equals(
+                &view.sprites.alias,
+                "FootstepMaterial",
+                "Carpet",
+            );
+            let vert_light = self.lighting.square_light(p, sx, sy, sz).map(|l| l.vert_light);
+            for obj_slot in &sq.objects {
+                let Ok(obj) = obj_slot.try_borrow() else {
                     continue;
                 };
-                for sq_owner in chunk.squares() {
-                    let Ok(sq) = sq_owner.try_borrow() else {
-                        continue;
-                    };
-                    let (sx, sy, sz) = (sq.x, sq.y, sq.z);
-                    let has_items = |sq: &pz_world::chunk::IsoGridSquare| {
-                        sq.objects.iter().any(|o| {
-                            o.try_borrow().is_ok_and(|o| {
-                                matches!(o.kind, pz_world::objects::ObjectKind::WorldInventory(_))
-                            })
-                        })
-                    };
-                    if !square_on_screen(cam, v, sx, sy, sz) || !has_items(&sq) {
-                        continue;
-                    }
-                    let carpet = sq.properties.property_equals(
-                        &view.sprites.alias,
-                        "FootstepMaterial",
-                        "Carpet",
-                    );
-                    let vert_light = self.lighting.square_light(p, sx, sy, sz).map(|l| l.vert_light);
-                    for obj_slot in &sq.objects {
-                        let Ok(obj) = obj_slot.try_borrow() else {
-                            continue;
-                        };
-                        let pz_world::objects::ObjectKind::WorldInventory(floor_obj) = &obj.kind
-                        else {
-                            continue;
-                        };
-                        let wio = floor_obj.borrow();
-                        let Some(item_ref) = wio.item.item_slot() else {
-                            continue;
-                        };
-                        let wx_pos = sx as f32 + wio.xoff;
-                        let wy_pos = sy as f32 + wio.yoff;
-                        let wz_pos = sz as f32 + wio.zoff;
-                        let rgb = vert_light
-                            .as_ref()
-                            .map(|vl| {
-                                let c = pz_iso_render::models::interpolate_light(
-                                    vl,
-                                    wio.xoff.clamp(0.0, 1.0),
-                                    wio.yoff.clamp(0.0, 1.0),
-                                );
-                                [c.r, c.g, c.b]
-                            })
-                            .unwrap_or([v.climate.climate.ambient; 3]);
-                        let at = pz_iso_render::item_atlas::ItemPlacement {
-                            x: wx_pos,
-                            y: wy_pos,
-                            z: wz_pos,
-                            carpet,
-                            rgb,
-                            alpha: 1.0,
-                        };
-                        match models.render_world_item(
-                            item_ref,
-                            &obj.components,
-                            &at,
-                            cam,
-                            max_zoom_is_one,
-                        ) {
-                            Ok(draws) => objects.items.extend(draws),
-                            Err(e) => {
-                                eprintln!("ERROR: IsoWorldInventoryObject.render: {e}");
-                            }
-                        }
+                let pz_world::objects::ObjectKind::WorldInventory(floor_obj) = &obj.kind
+                else {
+                    continue;
+                };
+                let wio = floor_obj.borrow();
+                let Some(item_ref) = wio.item.item_slot() else {
+                    continue;
+                };
+                let wx_pos = sx as f32 + wio.xoff;
+                let wy_pos = sy as f32 + wio.yoff;
+                let wz_pos = sz as f32 + wio.zoff;
+                let rgb = vert_light
+                    .as_ref()
+                    .map(|vl| {
+                        let c = pz_iso_render::models::interpolate_light(
+                            vl,
+                            wio.xoff.clamp(0.0, 1.0),
+                            wio.yoff.clamp(0.0, 1.0),
+                        );
+                        [c.r, c.g, c.b]
+                    })
+                    .unwrap_or([v.climate.climate.ambient; 3]);
+                let at = pz_iso_render::item_atlas::ItemPlacement {
+                    x: wx_pos,
+                    y: wy_pos,
+                    z: wz_pos,
+                    carpet,
+                    rgb,
+                    alpha: 1.0,
+                };
+                match models.render_world_item(
+                    item_ref,
+                    &obj.components,
+                    &at,
+                    cam,
+                    max_zoom_is_one,
+                ) {
+                    Ok(draws) => objects.items.extend(draws),
+                    Err(e) => {
+                        eprintln!("ERROR: IsoWorldInventoryObject.render: {e}");
                     }
                 }
             }
@@ -982,6 +1005,8 @@ impl WorldRender {
                 chunk_grid_width: v.chunk_map.2,
             };
             let nanos = self.start.elapsed().as_nanos() as u64;
+            #[cfg(test)]
+            let nanos = self.fixed_nanos.unwrap_or(nanos);
             let (w, h) = (v.width, v.height);
             let on_screen = |wx: i32, wy: i32, z: i32| {
                 pz_iso_render::cache::level_on_screen(&cam, w, h, wx, wy, z)
@@ -1049,6 +1074,7 @@ impl WorldRender {
         let mut objects = FrameObjects::default();
         // `DeadBodyAtlas.render()`'s jobs, drawn before the world.
         let mut corpse_jobs = Vec::new();
+        let things = if cam3.is_none() { Things::on_screen(view.cell, v, &cam) } else { Things::default() };
         if let Some(models) = models.as_deref_mut() {
             let camera = match &cam3 {
                 Some(c3) => pz_iso_render::models::ModelCamera::perspective(
@@ -1132,6 +1158,7 @@ impl WorldRender {
                     col: o.col,
                 }
                 .character_request(p, chr.vars.x, chr.vars.y, chr.is_prone(), v.x, v.y);
+                object.mover = Some(u64::from(chr.id as u32));
                 Some(object)
             };
             self.drawn_players = [false; MAX_PLAYERS];
@@ -1162,8 +1189,8 @@ impl WorldRender {
             // does not carry the atlas jobs, so it must not make atlas
             // entries ready.
             if cam3.is_none() {
-                self.render_corpses(view, v, &cam, models, &mut objects, &mut corpse_jobs);
-                self.render_world_items(view, v, &cam, models, &mut objects, &mut corpse_jobs);
+                self.render_corpses(view, v, &cam, &things.corpses, models, &mut objects, &mut corpse_jobs);
+                self.render_world_items(view, v, &cam, &things.items, models, &mut objects, &mut corpse_jobs);
             }
         }
         if let Some((wv, fs, tm)) = vehicles {
@@ -1220,8 +1247,27 @@ impl WorldRender {
         let order: Vec<(i32, i32)> = (x0..x0 + n)
             .flat_map(|x| (y0..y0 + n).map(move |y| (x, y)))
             .collect();
-        let inputs = self.world.chunk_inputs(&order);
-        collect_object_outlines(&inputs, view.cell, p, &cam, &mut objects.object_outlines);
+        let level_on_screen =
+            |wx: i32, wy: i32, z: i32| pz_iso_render::cache::level_on_screen(&cam, v.width, v.height, wx, wy, z);
+        // The chunks on screen, and those around: a building's walls and
+        // roof are cut by the squares next to them.
+        self.world.on_screen = {
+            let shown: Vec<(i32, i32)> = order
+                .iter()
+                .copied()
+                .filter(|c| {
+                    let levels = self.world.chunks.get(c).copied();
+                    levels.is_some_and(|(min, max)| (min..=max).any(|z| level_on_screen(c.0, c.1, z)))
+                })
+                .collect();
+            let around: std::collections::BTreeSet<(i32, i32)> = shown
+                .into_iter()
+                .flat_map(|(x, y)| (x - 1..=x + 1).flat_map(move |x| (y - 1..=y + 1).map(move |y| (x, y))))
+                .collect();
+            around.into_iter().filter(|c| self.world.chunks.contains_key(c)).collect()
+        };
+        let inputs = self.world.chunk_inputs_of(&order, level_on_screen);
+        collect_object_outlines(&things.outlined, &self.world, p, &cam, &mut objects.object_outlines);
         let mut cmds = corpse_jobs;
         let target = view.cell.snow_target;
         let winter = target > 0 && pz_lua_api::bind_world::snow::winter();
@@ -1299,6 +1345,7 @@ impl WorldRender {
                 view,
                 v,
                 &chunks,
+                &things.mannequins,
                 models,
                 &mut objects,
             );
@@ -1426,11 +1473,11 @@ impl WorldRender {
 struct GroundTextures(std::collections::HashMap<String, Texture>);
 
 /// `FBORenderObjectOutline`: collects highlighted non-character sprite objects
-/// from the visible chunks into `out` and runs `IsoObject.renderlast` cleanup
+/// of `squares` into `out` and runs `IsoObject.renderlast` cleanup
 /// on their outline flags.
 pub(crate) fn collect_object_outlines(
-    inputs: &[pz_iso_render::frame::ChunkInput<'_>],
-    cell: &pz_world::chunk::IsoCell,
+    squares: &[pz_world::SquareRef],
+    world: &RenderWorld,
     player: usize,
     cam: &Camera,
     out: &mut Vec<pz_iso_render::object_outline::ObjectOutline>,
@@ -1439,78 +1486,61 @@ pub(crate) fn collect_object_outlines(
     let blink_alpha = pz_lua_api::bind_core::shared_core()
         .try_borrow()
         .map_or(1.0, |c| c.blink_alpha);
-    for chunk in inputs {
-        for (_, squares) in &chunk.levels {
-            for rsq in squares.iter().flatten() {
-                let Some(cell_sq_owner) = cell.get_grid_square(rsq.x, rsq.y, rsq.z) else {
-                    continue;
-                };
-                let Ok(cell_sq) = cell_sq_owner.try_borrow() else {
-                    continue;
-                };
-                let any_hl = cell_sq.objects.iter().any(|slot| {
-                    slot.ref_handle()
-                        .try_borrow()
-                        .is_ok_and(|o| o.outline.is_on(player, render_hl))
-                });
-                if !any_hl {
-                    continue;
+    for cell_sq in squares.iter().filter_map(|s| s.try_borrow().ok()) {
+        let Some(rsq) = world.squares.get(&(cell_sq.x, cell_sq.y, cell_sq.z)) else { continue };
+        for ro in &rsq.objects {
+            if ro.alpha <= 0.0
+                || matches!(ro.kind, pz_iso_render::world::ObjectKind::Fire)
+                || pz_iso_render::cell::render_layer(rsq, ro)
+                    == pz_iso_render::cell::Layer::None
+            {
+                continue;
+            }
+            let Some(slot) = cell_sq.objects.iter().find(|s| {
+                s.ref_handle().try_borrow().is_ok_and(|o| o.id == ro.id)
+            }) else {
+                continue;
+            };
+            let handle = slot.ref_handle();
+            let Ok(obj) = handle.try_borrow() else {
+                continue;
+            };
+            if !obj.outline.is_on(player, render_hl) || obj.sprite_model_name.is_some() {
+                continue;
+            }
+            let mut textures = Vec::new();
+            if let Some(tex) = ro.sprite.as_ref().and_then(|s| s.texture.clone()) {
+                textures.push(tex);
+            }
+            if obj.outline.is_attached(player) {
+                if let Some(tex) = ro.overlay.as_ref().and_then(|ov| ov.sprite.texture.clone()) {
+                    textures.push(tex);
                 }
-                for ro in &rsq.objects {
-                    if ro.alpha <= 0.0
-                        || matches!(ro.kind, pz_iso_render::world::ObjectKind::Fire)
-                        || pz_iso_render::cell::render_layer(rsq, ro)
-                            == pz_iso_render::cell::Layer::None
-                    {
-                        continue;
-                    }
-                    let Some(slot) = cell_sq.objects.iter().find(|s| {
-                        s.ref_handle().try_borrow().is_ok_and(|o| o.id == ro.id)
-                    }) else {
-                        continue;
-                    };
-                    let handle = slot.ref_handle();
-                    let Ok(obj) = handle.try_borrow() else {
-                        continue;
-                    };
-                    if !obj.outline.is_on(player, render_hl) || obj.sprite_model_name.is_some() {
-                        continue;
-                    }
-                    let mut textures = Vec::new();
-                    if let Some(tex) = ro.sprite.as_ref().and_then(|s| s.texture.clone()) {
+                for att in &ro.attached {
+                    if let Some(tex) = att.sprite.texture.clone() {
                         textures.push(tex);
                     }
-                    if obj.outline.is_attached(player) {
-                        if let Some(tex) = ro.overlay.as_ref().and_then(|ov| ov.sprite.texture.clone()) {
-                            textures.push(tex);
-                        }
-                        for att in &ro.attached {
-                            if let Some(tex) = att.sprite.texture.clone() {
-                                textures.push(tex);
-                            }
-                        }
-                    }
-                    if !textures.is_empty() {
-                        let color = pz_iso_render::object_outline::outline_color(
-                            obj.outline.col[player],
-                            obj.outline.is_blink(player).then_some(blink_alpha),
-                        );
-                        out.push(pz_iso_render::object_outline::ObjectOutline::sprites(
-                            &textures,
-                            cam,
-                            [rsq.x as f32, rsq.y as f32, rsq.z as f32],
-                            [ro.offset_x, ro.offset_y],
-                            ro.render_y_offset,
-                            color,
-                        ));
-                    }
-                    // A static object keeps its outline: only
-                    // `IsoMovingObject.renderlast` clears one (`IsoObject`
-                    // inherits the empty `GameEntity.renderlast`), and
-                    // `FBORenderObjectOutline` keeps the object registered
-                    // until Lua unsets it.
                 }
             }
+            if !textures.is_empty() {
+                let color = pz_iso_render::object_outline::outline_color(
+                    obj.outline.col[player],
+                    obj.outline.is_blink(player).then_some(blink_alpha),
+                );
+                out.push(pz_iso_render::object_outline::ObjectOutline::sprites(
+                    &textures,
+                    cam,
+                    [rsq.x as f32, rsq.y as f32, rsq.z as f32],
+                    [ro.offset_x, ro.offset_y],
+                    ro.render_y_offset,
+                    color,
+                ));
+            }
+            // A static object keeps its outline: only
+            // `IsoMovingObject.renderlast` clears one (`IsoObject`
+            // inherits the empty `GameEntity.renderlast`), and
+            // `FBORenderObjectOutline` keeps the object registered
+            // until Lua unsets it.
         }
     }
 }
@@ -1832,6 +1862,10 @@ impl IsoWorld {
                 fresh.world.set_buildings(meta);
                 Ok(())
             })?;
+            // Tests follow the light frame by frame.
+            if !cfg!(test) {
+                fresh.lighting.run_in_thread();
+            }
             *render = Some(fresh);
         }
         let r = render.as_mut().ok_or(RuntimeHostError::InvalidHostState(
@@ -1885,6 +1919,10 @@ impl IsoWorld {
             for (n, m) in maps.iter().enumerate() {
                 r.lighting.set_chunk_map(n as i32, *m);
             }
+            r.lighting.lighting_fps = pz_lua_api::bind_core::shared_core()
+                .try_borrow()
+                .map_or(r.lighting.lighting_fps, |c| c.performance.lighting_fps);
+            r.lighting.begin_frame();
             // `currentCell.render()`.
             if view.player == 0 {
                 r.update_view3d(view.dir.delta());
@@ -1901,6 +1939,8 @@ impl IsoWorld {
                 designation_registry.as_ref(),
                 out,
             );
+            let playing = maps.iter().enumerate().filter(|(_, m)| m.is_some());
+            r.lighting.end_frame(playing.fold(0, |mask, (n, _)| mask | 1 << n));
             check_changed_buildings(&mut r.lighting, &mut r.caches, &mut r.pending, num_players);
             Ok(())
         })?;

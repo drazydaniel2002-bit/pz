@@ -251,7 +251,7 @@ impl IsoGridSquare {
 
     /// Keep a detached receiver alive until its host releases world/sprite guards.
     pub fn retire_object(&mut self, object: crate::ObjectSlot) {
-        self.retired_objects.0.push(object);
+        self.retired_objects.push(object, (self.x >> 3, self.y >> 3));
     }
     /// Remove the actual slot, pinning an alias for the host retirement boundary.
     pub fn remove_object_slot(&mut self, index: usize) -> crate::ObjectSlot {
@@ -264,7 +264,7 @@ impl IsoGridSquare {
         self.retire_object(old);
     }
     pub fn clear_objects(&mut self) {
-        self.retired_objects.0.append(&mut self.objects);
+        self.retired_objects.append(&mut self.objects, (self.x >> 3, self.y >> 3));
     }
     pub fn retain_objects(&mut self, mut keep: impl FnMut(&crate::ObjectSlot) -> bool) {
         let mut i = 0;
@@ -278,7 +278,7 @@ impl IsoGridSquare {
         }
     }
     pub fn take_retired_objects(&mut self) -> Vec<crate::ObjectSlot> {
-        std::mem::take(&mut self.retired_objects.0)
+        self.retired_objects.take()
     }
 
     /// `isInARoom()`: a meta-grid room, or a player room region.
@@ -396,8 +396,8 @@ pub struct IsoChunk {
     pub max_level: i32,
     /// `squares[z - minLevel][x + y*8]`.
     squares: Vec<Vec<Option<SquareSlot>>>,
-    retired_objects: Vec<crate::ObjectSlot>,
-    retired_squares: Vec<SquareSlot>,
+    retired_objects: crate::object_slot::ObjectRetirements,
+    retired_squares: crate::object_slot::Retirements<SquareSlot>,
     /// `lotheader`: header file name, set when the lot came from the
     /// top-level header.
     pub lotheader: Option<String>,
@@ -632,8 +632,8 @@ impl IsoChunk {
             min_level: 0,
             max_level: 0,
             squares: vec![(0..64).map(|_| None).collect()],
-            retired_objects: Vec::new(),
-            retired_squares: Vec::new(),
+            retired_objects: Default::default(),
+            retired_squares: Default::default(),
             lotheader: None,
             modded: false,
             generation_status: ChunkGenerationStatusSet::default(),
@@ -723,7 +723,7 @@ impl IsoChunk {
         }
         for level in &mut self.squares {
             for old in level.iter_mut().filter_map(Option::take) {
-                self.retired_squares.push(old);
+                self.retired_squares.push(old, (self.wx, self.wy));
             }
         }
         self.min_level = min_level;
@@ -750,7 +750,7 @@ impl IsoChunk {
         // Pin the incoming allocation before any indexing work can unwind.
         if let Some(sq) = &square {
             self.retired_squares
-                .push(SquareSlot::retain(&sq.ref_handle()));
+                .push(SquareSlot::retain(&sq.ref_handle()), (self.wx, self.wy));
         }
         if let Some(sq) = &square {
             let handle = sq.ref_handle();
@@ -766,7 +766,7 @@ impl IsoChunk {
         self.set_min_max_level(self.min_level.min(z), self.max_level.max(z));
         let zz = (z - self.min_level) as usize;
         if let Some(old) = std::mem::replace(&mut self.squares[zz][(x + y * 8) as usize], square) {
-            self.retired_squares.push(old);
+            self.retired_squares.push(old, (self.wx, self.wy));
         }
         Ok(())
     }
@@ -787,7 +787,7 @@ impl IsoChunk {
     /// retry queue. Only call after its last possible save. The square bodies
     /// are never borrowed, cleared or reset by this ownership transfer.
     pub fn take_square_owners_for_retirement(&mut self) -> Vec<SquareSlot> {
-        let mut squares = std::mem::take(&mut self.retired_squares);
+        let mut squares = self.retired_squares.take();
         for slot in self.squares.iter_mut().flatten() {
             if let Some(square) = slot.take() {
                 squares.push(square);
@@ -796,11 +796,22 @@ impl IsoChunk {
         squares
     }
     pub fn retire_object(&mut self, object: crate::ObjectSlot) {
-        self.retired_objects.push(object);
+        self.retired_objects.push(object, (self.wx, self.wy));
+    }
+    /// Whether an owner is or may be waiting: nothing is known of a square
+    /// in use.
+    fn holds_retired(&self) -> bool {
+        !self.retired_objects.is_empty()
+            || !self.retired_squares.is_empty()
+            || self.squares.iter().flatten().flatten().any(|slot| {
+                let handle = slot.ref_handle();
+                let square = handle.try_borrow();
+                square.map_or(true, |s| !s.retired_objects.is_empty())
+            })
     }
     pub fn take_retired_owners(&mut self) -> RetiredWorldOwners {
         let mut retired = RetiredWorldOwners {
-            objects: std::mem::take(&mut self.retired_objects),
+            objects: self.retired_objects.take(),
             squares: Vec::new(),
             components: Default::default(),
         };
@@ -809,11 +820,13 @@ impl IsoChunk {
                 retired.objects.extend(square.take_retired_objects());
             }
         }
-        crate::square_slot::drain_squares(&mut self.retired_squares, &mut retired);
+        let mut squares = self.retired_squares.take();
+        crate::square_slot::drain_squares(&mut squares, &mut retired);
+        self.retired_squares.append(&mut squares, (self.wx, self.wy));
         retired
     }
     pub fn take_retired_objects(&mut self) -> Vec<crate::ObjectSlot> {
-        let mut retired = std::mem::take(&mut self.retired_objects);
+        let mut retired = self.retired_objects.take();
         for slot in self
             .squares
             .iter()
@@ -826,6 +839,11 @@ impl IsoChunk {
             }
         }
         retired
+    }
+    /// The squares of level `z`, by x then y.
+    pub fn level_squares(&self, z: i32) -> impl Iterator<Item = &SquareSlot> {
+        let level = usize::try_from(z - self.min_level).ok().and_then(|i| self.squares.get(i));
+        level.into_iter().flatten().flatten()
     }
     pub fn squares(&self) -> impl Iterator<Item = SquareRef> + '_ {
         self.squares
@@ -1220,9 +1238,7 @@ impl IsoCell {
             components: std::mem::take(&mut self.retired_components),
         };
         crate::square_slot::drain_squares(&mut self.retired_squares, &mut retired);
-        for chunk in self.chunks.values_mut() {
-            retired.append(&mut chunk.take_retired_owners());
-        }
+        self.visit_retired(|chunk| retired.append(&mut chunk.take_retired_owners()));
         retired
     }
     pub fn take_retired_objects(&mut self) -> Vec<crate::ObjectSlot> {
@@ -1232,10 +1248,21 @@ impl IsoCell {
                 retired.extend(square.take_retired_objects());
             }
         }
-        for chunk in self.chunks.values_mut() {
-            retired.extend(chunk.take_retired_objects());
-        }
+        self.visit_retired(|chunk| retired.extend(chunk.take_retired_objects()));
         retired
+    }
+    /// Runs `take` on the loaded chunks with something retired. Chunks still
+    /// being loaded get their turn when they are here.
+    fn visit_retired(&mut self, mut take: impl FnMut(&mut IsoChunk)) {
+        for at in crate::object_slot::chunks_with_retired() {
+            let done = self.chunks.get_mut(&at).is_some_and(|chunk| {
+                take(chunk);
+                !chunk.holds_retired()
+            });
+            if !done {
+                crate::object_slot::look_again(at);
+            }
+        }
     }
 
     /// The `vehicles` of loaded chunk `(wx, wy)`.

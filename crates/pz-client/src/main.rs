@@ -16,8 +16,11 @@
 //! without a window.
 //!
 //! `--frame-gen N` shows N images for each frame of the world drawn (the
-//! ones between are generated), `--show-fps` puts the frame rate in the
-//! window title and `--fullscreen` covers the monitor without a border.
+//! ones between are generated), `--world-scale PERCENT` draws the world
+//! small and enlarges it, `--dlss QUALITY` does so with NVIDIA's DLSS where
+//! there is an RTX card (and the build has it), `--show-fps` puts the frame
+//! rate in the window title and `--fullscreen` covers the monitor without a
+//! border.
 //! `--size WIDTHxHEIGHT`, `--vsync on|off` and `--max-fps N` (0: no limit)
 //! replace what the game's own options say.
 
@@ -103,6 +106,18 @@ fn main() {
                 display.world_scale = value.parse::<u32>().ok().filter(|n| (50..=100).contains(n)).map(|n| n as f32 / 100.0)
                     .unwrap_or_else(|| usage_error("--world-scale takes a percentage from 50 to 100 (the screen's own size)"));
             }
+            "--dlss" => {
+                use pz_engine::game_window::UpscaleQuality::*;
+                display.dlss = match option_value(&mut args, &a).as_str() {
+                    "off" => None,
+                    "native" => Some(Native),
+                    "quality" => Some(Quality),
+                    "balanced" => Some(Balanced),
+                    "performance" => Some(Performance),
+                    "ultra" => Some(UltraPerformance),
+                    _ => usage_error("--dlss takes off, native, quality, balanced, performance or ultra"),
+                };
+            }
             "--show-fps" => display.show_fps = true,
             "--size" => {
                 let value = option_value(&mut args, &a);
@@ -124,7 +139,7 @@ fn main() {
             "--help" | "-h" => {
                 println!(
                     "pz-client [--game-dir DIR] [--cache-dir DIR] [--headless-frames N] [--png OUT] \
-                     [--frame-gen N] [--world-scale PERCENT] [--show-fps] [--fullscreen] [--size WxH] [--vsync on|off] [--max-fps N] \
+                     [--frame-gen N] [--world-scale PERCENT] [--dlss off|native|quality|balanced|performance|ultra] [--show-fps] [--fullscreen] [--size WxH] [--vsync on|off] [--max-fps N] \
                      [--new-game NAME [--game-mode MODE] [--map MAP] [--spawn X,Y,Z] [--seed S] | --load-game MODE/NAME]"
                 );
                 return;

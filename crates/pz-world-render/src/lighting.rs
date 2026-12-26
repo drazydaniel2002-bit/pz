@@ -3,8 +3,13 @@
 //! lighting thread's update, and decoding the results).
 
 use std::collections::{BTreeSet, HashMap};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError};
+use std::time::{Duration, Instant};
+
+use rustc_hash::FxHashMap;
 
 use pz_iso_render::color::ColorInfo as RenderColor;
+use pz_iso_render::grid::SquareGrid;
 use pz_lighting::jni::{
     detection_range, effective_fatigue, luma_inverted, update_player, ChunkInfo, ChunkLevelLight,
     Curtain, CurtainType, DecodePlayer, Door, FrameParams, GridSquare, IsoDirection, LightSource,
@@ -25,7 +30,7 @@ const META_LIGHT_SWITCH: i32 = 7;
 
 /// The lighting view of every loaded square ([`LightingWorld`]).
 #[derive(Default)]
-pub struct LightingSquares(pub HashMap<(i32, i32, i32), GridSquare>);
+pub struct LightingSquares(pub SquareGrid<GridSquare>);
 
 impl LightingWorld for LightingSquares {
     fn square(&self, x: i32, y: i32, z: i32) -> Option<&GridSquare> {
@@ -193,6 +198,8 @@ struct Lamp {
 struct ChunkLights {
     lamps: Vec<Lamp>,
     rooms: BTreeSet<i64>,
+    /// The `lightRoom` switches, with their square's room.
+    room_switches: Vec<(i64, (i32, i32, i32))>,
 }
 
 #[derive(Clone, Debug)]
@@ -294,15 +301,61 @@ pub struct LightingFrame {
     pub first_seen: Vec<(i32, i32, i32)>,
 }
 
+/// A chunk level's decoded light for one player.
+struct LitLevel {
+    light: ChunkLevelLight,
+    /// Another number, in no other level, whenever `light` changes.
+    version: u64,
+}
+
+/// `zombie.iso.LightingThread`: works the light out while the game goes on
+/// with its frame.
+struct LightingThread {
+    work: Sender<(LightingSession, u64, bool)>,
+    done: Receiver<LightingSession>,
+}
+
+impl LightingThread {
+    fn start() -> std::io::Result<Self> {
+        let (work, inbox) = std::sync::mpsc::channel::<(LightingSession, u64, bool)>();
+        let (outbox, done) = std::sync::mpsc::channel();
+        std::thread::Builder::new().name("LightingThread".into()).spawn(move || {
+            while let Ok((mut session, nanos, dirty_global)) = inbox.recv() {
+                session.do_lighting_update(nanos, dirty_global);
+                if outbox.send(session).is_err() {
+                    break;
+                }
+            }
+        })?;
+        Ok(LightingThread { work, done })
+    }
+}
+
 /// The lighting side of the world: the pz-lighting session, its inputs
 /// built from pz-world and the decoded results per player.
 pub struct WorldLighting {
-    pub session: LightingSession,
+    /// `None` while [`Self::thread`] has it.
+    session: Option<LightingSession>,
+    /// `None` works the light out within [`Self::frame`].
+    thread: Option<LightingThread>,
+    /// The time of the update some player's frame asked the thread for.
+    asked: Option<u64>,
+    /// The players, a bit each, with a frame since the thread's last
+    /// update, and whether one of them has had two.
+    framed: u8,
+    round: bool,
+    /// When the thread's last update began.
+    began: Option<Instant>,
+    /// `PerformanceSettings.getLightingFPS()`: the most updates a second
+    /// the thread makes.
+    pub lighting_fps: i32,
+    /// [`LitLevel::version`]s given.
+    versions: u64,
     pub squares: LightingSquares,
     sync: LightSync,
     cone: VisionCone,
-    chunks: HashMap<(i32, i32), ChunkState>,
-    lights: HashMap<(i32, i32), ChunkLights>,
+    chunks: FxHashMap<(i32, i32), ChunkState>,
+    lights: FxHashMap<(i32, i32), ChunkLights>,
     /// Lamp keys of removed chunks, sent once as not alive.
     removed_lamps: Vec<LightSource>,
     /// The cell's own lights, in `lamppostPositions` order.
@@ -310,7 +363,7 @@ pub struct WorldLighting {
     room_light_keys: HashMap<(i64, usize), u64>,
     lamp_keys: HashMap<(i32, i32, i32, u32, usize), u64>,
     next_key: u64,
-    levels: HashMap<(i32, i32, i32, i32), ChunkLevelLight>,
+    levels: FxHashMap<(i32, i32, i32, i32), LitLevel>,
     /// `GameTime.lightSourceUpdate`.
     light_source_update: f32,
     /// `LosUtil.cachecleared[player]`.
@@ -343,18 +396,25 @@ impl WorldLighting {
         // `LightingJNI.init`: `configure(0.005f)`.
         session.configure(0.005);
         WorldLighting {
-            session,
+            session: Some(session),
+            thread: None,
+            asked: None,
+            framed: 0,
+            round: false,
+            began: None,
+            lighting_fps: 15,
+            versions: 0,
             squares: LightingSquares::default(),
             sync: LightSync::new(),
             cone: VisionCone::default(),
-            chunks: HashMap::new(),
-            lights: HashMap::new(),
+            chunks: FxHashMap::default(),
+            lights: FxHashMap::default(),
             removed_lamps: Vec::new(),
             lampposts: Vec::new(),
             room_light_keys: HashMap::new(),
             lamp_keys: HashMap::new(),
             next_key: 1,
-            levels: HashMap::new(),
+            levels: FxHashMap::default(),
             light_source_update: 100.0,
             cache_cleared: [true; 4],
             chunk_maps: [None; 4],
@@ -363,6 +423,83 @@ impl WorldLighting {
             recalc_light_time: 0.0,
             update_counters: [0; 4],
             buildings_changed_counter: [0; 4],
+        }
+    }
+
+    /// Works the light out in its own thread from now on, at most
+    /// [`Self::lighting_fps`] times a second, as the game does: a frame
+    /// draws with the last light there is instead of waiting for the next.
+    /// Put [`Self::begin_frame`] and [`Self::end_frame`] around each
+    /// player's [`Self::frame`]. Without a thread to be had, all stays as it was.
+    pub fn run_in_thread(&mut self) {
+        if self.thread.is_none() {
+            match LightingThread::start() {
+                Ok(t) => self.thread = Some(t),
+                Err(e) => eprintln!("ERROR: LightingThread: {e}"),
+            }
+        }
+    }
+
+    /// The lighting library, unless the thread is at work with it.
+    pub fn session(&mut self) -> Option<&mut LightingSession> {
+        self.session.as_mut()
+    }
+
+    /// Picks up the thread's update if it has finished.
+    pub fn begin_frame(&mut self) {
+        if let (None, Some(thread)) = (&self.session, &self.thread) {
+            match thread.done.try_recv() {
+                Ok(session) => self.session = Some(session),
+                Err(TryRecvError::Empty) => {}
+                // It died with the session: `frame` says so.
+                Err(TryRecvError::Disconnected) => self.thread = None,
+            }
+        }
+    }
+
+    /// Waits for the thread's update.
+    pub fn wait(&mut self) {
+        if let (None, Some(thread)) = (&self.session, &self.thread) {
+            match thread.done.recv() {
+                Ok(session) => self.session = Some(session),
+                Err(_) => self.thread = None,
+            }
+        }
+    }
+
+    /// Gives the thread the update the players' frames asked for, once all
+    /// of `players` (a bit each) have had theirs since the last one.
+    pub fn end_frame(&mut self, players: u8) {
+        if self.framed & players != players && !self.round {
+            return;
+        }
+        let every = Duration::from_secs(1) / self.lighting_fps.max(1) as u32;
+        // A hair early rather than a frame late.
+        if self.began.is_some_and(|t| t.elapsed() + Duration::from_millis(1) < every) {
+            return;
+        }
+        let (Some(thread), Some(nanos)) = (&self.thread, self.asked) else { return };
+        let Some(session) = self.session.take() else { return };
+        self.asked = None;
+        (self.framed, self.round) = (0, false);
+        self.began = Some(Instant::now());
+        let dirty_global = self.dirty_global_lights > 0;
+        if let Err(lost) = thread.work.send((session, nanos, dirty_global)) {
+            // The thread is gone: from now on without it.
+            self.session = Some(lost.0 .0);
+            self.thread = None;
+            return;
+        }
+        self.dirty_lights_sent();
+    }
+
+    /// `Core.dirtyGlobalLightsCount` after an update.
+    fn dirty_lights_sent(&mut self) {
+        if self.dirty_global_lights > 3 {
+            self.dirty_global_lights = 2;
+        }
+        if self.dirty_global_lights > 0 {
+            self.dirty_global_lights -= 1;
         }
     }
 
@@ -423,15 +560,34 @@ impl WorldLighting {
         wy: i32,
         hooks: &dyn WorldHooks,
     ) -> HostResult<()> {
-        self.rebuild_squares(w, wx, wy, hooks)?;
-        for dy in -1..=1 {
-            for dx in -1..=1 {
-                if (dx, dy) != (0, 0) && self.chunks.contains_key(&(wx + dx, wy + dy)) {
-                    self.rebuild_squares(w, wx + dx, wy + dy, hooks)?;
+        self.sync_chunks(w, &[(wx, wy)], hooks)
+    }
+
+    /// [`Self::sync_chunk`] of several chunks: those they share as
+    /// neighbours are refreshed once.
+    pub fn sync_chunks(
+        &mut self,
+        w: &WorldView<'_>,
+        loaded: &[(i32, i32)],
+        hooks: &dyn WorldHooks,
+    ) -> HostResult<()> {
+        let mut around = BTreeSet::new();
+        for &(wx, wy) in loaded {
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    let c = (wx + dx, wy + dy);
+                    if loaded.contains(&c) || self.chunks.contains_key(&c) {
+                        around.insert(c);
+                    }
                 }
             }
         }
-        self.sync_chunk_lights(w, wx, wy)?;
+        for (wx, wy) in around {
+            self.rebuild_squares(w, wx, wy, hooks)?;
+        }
+        for &(wx, wy) in loaded {
+            self.sync_chunk_lights(w, wx, wy)?;
+        }
         Ok(())
     }
 
@@ -518,6 +674,7 @@ impl WorldLighting {
                     if sq.room_def(w.meta).is_some() {
                         cl.rooms.insert(sq.room_id);
                     }
+                    cl.room_switches.push((sq.room_id, (sq.x, sq.y, sq.z)));
                     continue;
                 }
                 for (i, l) in s.lights.iter().enumerate() {
@@ -578,9 +735,7 @@ impl WorldLighting {
     /// A chunk was unloaded.
     pub fn remove_chunk(&mut self, wx: i32, wy: i32) {
         self.chunks.remove(&(wx, wy));
-        self.squares
-            .0
-            .retain(|&(x, y, _), _| (x.div_euclid(8), y.div_euclid(8)) != (wx, wy));
+        self.squares.0.remove_chunk(wx, wy);
         self.levels
             .retain(|&(_, cx, cy, _), _| (cx, cy) != (wx, wy));
         if let Some(cl) = self.lights.remove(&(wx, wy)) {
@@ -840,9 +995,10 @@ impl WorldLighting {
             let mut active = def.lights_active.get();
             if hooks.hydro_power_off() {
                 let switch_has_power = self
-                    .switch_positions(w, rid)
-                    .iter()
-                    .any(|&(x, y, z)| hooks.room_switch_has_power(x, y, z));
+                    .lights
+                    .values()
+                    .flat_map(|c| &c.room_switches)
+                    .any(|&(room, (x, y, z))| room == rid && hooks.room_switch_has_power(x, y, z));
                 if !switch_has_power {
                     active = false;
                 }
@@ -880,27 +1036,6 @@ impl WorldLighting {
         out
     }
 
-    /// The loaded `lightRoom` switches of room `rid`.
-    fn switch_positions(&self, w: &WorldView<'_>, rid: i64) -> Vec<(i32, i32, i32)> {
-        let mut out = Vec::new();
-        for ch in w.cell.chunks.values() {
-            for sq_owner in ch.squares() {
-                let sq = sq_owner.borrow();
-                if sq.room_id != rid {
-                    continue;
-                }
-                if sq
-                    .objects
-                    .iter()
-                    .any(|o| matches!(&o.borrow().kind, ObjectKind::LightSwitch(s) if s.light_room))
-                {
-                    out.push((sq.x, sq.y, sq.z));
-                }
-            }
-        }
-        out
-    }
-
     /// Sets local player `player`'s chunk map, `(getWorldXMin(),
     /// getWorldYMin(), chunkGridWidth)` in chunks, or `None` when the
     /// player has left (`chunkMap[player].ignore`). [`Self::frame`] sets
@@ -915,7 +1050,7 @@ impl WorldLighting {
         let lvl = self
             .levels
             .get(&(player, x.div_euclid(8), y.div_euclid(8), z))?;
-        Some(&lvl.squares[(x.rem_euclid(8) + y.rem_euclid(8) * 8) as usize])
+        Some(&lvl.light.squares[(x.rem_euclid(8) + y.rem_euclid(8) * 8) as usize])
     }
 
     /// `square.lighting[player].getResultLight(0..resultLightCount())`:
@@ -932,8 +1067,36 @@ impl WorldLighting {
     /// last lighting update produced, then the lighting thread's update
     /// (`DoLightingUpdateNew`). Results lag one frame behind the inputs.
     /// `on_screen(wx, wy, z)` is `FBORenderLevels.isOnScreen`.
+    ///
+    /// While the thread of [`Self::run_in_thread`] is still at the last
+    /// update nothing happens: what changed waits for the next frame.
     pub fn frame(
         &mut self,
+        w: &WorldView<'_>,
+        p: &PlayerFrameInput,
+        settings: &mut dyn RenderSettingsSource,
+        hooks: &dyn WorldHooks,
+        nanos: u64,
+        on_screen: &dyn Fn(i32, i32, i32) -> bool,
+    ) -> Result<LightingFrame, LightingError> {
+        let Some(mut session) = self.session.take() else {
+            if self.thread.is_none() {
+                return Err(LightingError::IllegalState("the lighting thread died"));
+            }
+            return Ok(LightingFrame {
+                update_counter: self.update_counters[p.index as usize & 3],
+                ..Default::default()
+            });
+        };
+        let out = self.frame_with(&mut session, w, p, settings, hooks, nanos, on_screen);
+        self.session = Some(session);
+        out
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn frame_with(
+        &mut self,
+        session: &mut LightingSession,
         w: &WorldView<'_>,
         p: &PlayerFrameInput,
         settings: &mut dyn RenderSettingsSource,
@@ -948,7 +1111,7 @@ impl WorldLighting {
         let torches = hooks.torches();
         let r =
             self.sync
-                .check_lights(&mut self.session, &lamps, &rooms, &torches, self.lock_fps)?;
+                .check_lights(session, &lamps, &rooms, &torches, self.lock_fps)?;
         if r.light_source_update {
             self.light_source_update = 100.0;
         }
@@ -1011,7 +1174,7 @@ impl WorldLighting {
             light_source_update: self.light_source_update,
             sky_light_level: render.sky_light_level(),
         };
-        let res = update_player(&mut self.session, &self.squares, &frame, &params)?;
+        let res = update_player(session, &self.squares, &frame, &params)?;
         self.cache_cleared[pi as usize & 3] = false;
         self.light_source_update = 0.0;
         self.update_counters[pi as usize & 3] = res.update_counter;
@@ -1040,47 +1203,70 @@ impl WorldLighting {
         };
         for info in &infos {
             for z in info.min_level..=info.max_level {
+                let versions = &mut self.versions;
+                let mut version = || {
+                    *versions += 1;
+                    *versions
+                };
                 let lvl = self
                     .levels
                     .entry((pi, info.wx, info.wy, z))
-                    .or_insert_with(|| ChunkLevelLight::new(info.wx, info.wy, z));
-                let squares = &self.squares.0;
-                let pos = |i: usize| {
-                    (
-                        info.wx * 8 + (i % 8) as i32,
-                        info.wy * 8 + (i / 8) as i32,
-                        z,
-                    )
+                    .or_insert_with(|| LitLevel {
+                        light: ChunkLevelLight::new(info.wx, info.wy, z),
+                        version: version(),
+                    });
+                let Some(squares) = self.squares.0.level_mut(info.wx, info.wy, z) else {
+                    continue;
                 };
-                let rr = lvl.refresh(
-                    &mut self.session,
-                    pi,
-                    res.update_counter,
-                    Some(&dp),
-                    on_screen(info.wx, info.wy, z),
-                    |i| squares.contains_key(&pos(i)),
-                )?;
-                if rr.invalidate {
-                    out.dirty_levels.push((info.wx, info.wy, z));
+                // Most levels have nothing new.
+                let there = squares.mask();
+                if there & session.get_level_dirty(pi, info.wx, info.wy, z + 32)? != 0 {
+                    let rr = lvl.light.refresh(
+                        session,
+                        pi,
+                        res.update_counter,
+                        Some(&dp),
+                        on_screen(info.wx, info.wy, z),
+                        |i| there & (1 << i) != 0,
+                    )?;
+                    if rr.updated {
+                        lvl.version = version();
+                    }
+                    if rr.invalidate {
+                        out.dirty_levels.push((info.wx, info.wy, z));
+                    }
+                    out.first_seen.extend(rr.first_seen.iter().map(|&i| {
+                        (
+                            info.wx * 8 + (i % 8) as i32,
+                            info.wy * 8 + (i / 8) as i32,
+                            z,
+                        )
+                    }));
                 }
-                out.first_seen.extend(rr.first_seen.iter().map(|&i| pos(i)));
-                for (i, sl) in lvl.squares.iter().enumerate() {
-                    if let Some(g) = self.squares.0.get_mut(&pos(i)) {
-                        g.light_level = sl.light_level;
-                        if sl.seen() {
-                            g.seen_by |= 1 << (pi & 7);
-                        }
+                if squares.stamp == lvl.version {
+                    continue;
+                }
+                if squares.stamp == 0 {
+                    // A new square takes the level's light too.
+                    lvl.version = version();
+                }
+                for (i, g) in squares.iter_mut() {
+                    let sl = &lvl.light.squares[i];
+                    g.light_level = sl.light_level;
+                    if sl.seen() {
+                        g.seen_by |= 1 << (pi & 7);
                     }
                 }
+                squares.stamp = lvl.version;
             }
         }
-        self.session
-            .do_lighting_update(nanos, self.dirty_global_lights > 0);
-        if self.dirty_global_lights > 3 {
-            self.dirty_global_lights = 2;
-        }
-        if self.dirty_global_lights > 0 {
-            self.dirty_global_lights -= 1;
+        if self.thread.is_some() {
+            self.asked = Some(nanos);
+            self.round |= self.framed & (1 << (pi & 7)) != 0;
+            self.framed |= 1 << (pi & 7);
+        } else {
+            session.do_lighting_update(nanos, self.dirty_global_lights > 0);
+            self.dirty_lights_sent();
         }
         Ok(out)
     }
@@ -1089,26 +1275,31 @@ impl WorldLighting {
     /// `light_info`, `vert_lights`, `light_level` (`getLightLevel`: the
     /// brightest channel) and the cutaway visibility fields.
     pub fn apply(&self, player: i32, render: &mut RenderWorld) {
-        for (&(x, y, z), rs) in render.squares.iter_mut() {
-            let Some(l) = self.square_light(player, x, y, z) else {
+        for ((wx, wy, z), level) in render.squares.levels_mut() {
+            let Some(lvl) = self.levels.get(&(player, wx, wy, z)) else {
                 continue;
             };
-            if !self.squares.0.contains_key(&(x, y, z)) {
+            if level.stamp == lvl.version {
                 continue;
             }
-            let c = l.light_info;
-            rs.light_info = RenderColor {
-                r: c.r,
-                g: c.g,
-                b: c.b,
-                a: c.a,
-            };
-            rs.vert_lights = l.vert_light;
-            rs.light_level = c.r.max(c.g).max(c.b);
-            rs.cut.seen = l.seen();
-            rs.cut.can_see = l.can_see();
-            rs.cut.could_see = l.could_see();
-            rs.cut.dark_multi = l.dark_multi;
+            level.stamp = lvl.version;
+            let there = self.squares.0.level(wx, wy, z).map_or(0, |l| l.mask());
+            for (i, rs) in level.iter_mut().filter(|(i, _)| there & (1 << i) != 0) {
+                let l = &lvl.light.squares[i];
+                let c = l.light_info;
+                rs.light_info = RenderColor {
+                    r: c.r,
+                    g: c.g,
+                    b: c.b,
+                    a: c.a,
+                };
+                rs.vert_lights = l.vert_light;
+                rs.light_level = c.r.max(c.g).max(c.b);
+                rs.cut.seen = l.seen();
+                rs.cut.can_see = l.can_see();
+                rs.cut.could_see = l.could_see();
+                rs.cut.dark_multi = l.dark_multi;
+            }
         }
     }
 }

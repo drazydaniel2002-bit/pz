@@ -6,6 +6,7 @@ version.workspace = true
 publish.workspace = true
 
 [dependencies]
+rustc-hash.workspace = true
 pz-core = { path = "../pz-core" }
 pz-render = { path = "../pz-render" }
 pz-kahlua = { path = "../pz-kahlua" }

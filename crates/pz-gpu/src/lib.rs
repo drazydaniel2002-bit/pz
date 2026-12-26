@@ -854,7 +854,9 @@ impl Gpu {
             _ => None,
         });
         let first = worlds.next();
-        let whole = first == Some([0.0, 0.0, size[0] as f32, size[1] as f32]) && worlds.next().is_none();
+        // The camera it was drawn from is the only way to follow it.
+        let seen = segments.iter().flat_map(|(_, list)| &list.cmds).any(|c| matches!(c, DrawCmd::WorldCamera { .. }));
+        let whole = first == Some([0.0, 0.0, size[0] as f32, size[1] as f32]) && worlds.next().is_none() && seen;
         let mut t = self.temporal.take()?;
         self.upscaled = false;
         if !whole {
@@ -1382,10 +1384,7 @@ impl Gpu {
             }
             if pass_desc.target == PassTarget::Upscale {
                 let mut slot = temporal.borrow_mut();
-                let (Some(t), Some(plan), Some(o)) = (slot.as_mut(), plan, self.offscreen.as_ref()) else { continue };
-                // The camera told with the frame; without one nothing can
-                // be followed.
-                let view = world_view.unwrap_or(WorldView { offset: [0.0; 2], zoom: 1.0 });
+                let (Some(t), Some(plan), Some(o), Some(view)) = (slot.as_mut(), plan, self.offscreen.as_ref(), world_view) else { continue };
                 match t.finish(&self.device, &self.queue, enc, plan, view, &movers, &o.color, o.depth_stencil.texture()) {
                     Ok(None) => {}
                     // Its commands go between those before and those after.

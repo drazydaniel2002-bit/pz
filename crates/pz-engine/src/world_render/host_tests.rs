@@ -73,10 +73,28 @@ fn view3d_frame_makes_no_corpse_atlas_entry() {
         meta: &meta,
         sprites: &sprites,
     };
-    let mut v = RenderView {
+    let mut v = view_at(1.5, 1.5);
+    let mut out = Vec::new();
+    // No regions and no weather fx (#268's inputs): neither reaches the corpses.
+    let regions = pz_world::isoregion::IsoRegions::new(0);
+
+    renderer.view3d.mode = pz_world3d::ViewMode::FirstPerson;
+    renderer.render_player(&view, &mut v, Some(&mut models), &[], &regions, None, None, &mut out);
+    assert_eq!(renderer.corpse_error, None);
+
+    // The isometric frame does reach the corpse.
+    renderer.view3d.mode = pz_world3d::ViewMode::Iso;
+    renderer.render_player(&view, &mut v, Some(&mut models), &[], &regions, None, None, &mut out);
+    assert!(renderer.corpse_error.is_some());
+}
+
+/// A small view of the first chunk from the south.
+fn view_at(x: f32, y: f32) -> RenderView {
+    use pz_world_render::{ClimateInput, PlayerRenderInput};
+    RenderView {
         player: 0,
-        x: 1.5,
-        y: 1.5,
+        x,
+        y,
         z: 0.0,
         dir: IsoDirections::S,
         chunk_map: (0, 0, 1),
@@ -106,19 +124,7 @@ fn view3d_frame_makes_no_corpse_atlas_entry() {
         right_click_pan: (0.0, 0.0),
         tick: 0,
         multiplier: 1.0,
-    };
-    let mut out = Vec::new();
-    // No regions and no weather fx (#268's inputs): neither reaches the corpses.
-    let regions = pz_world::isoregion::IsoRegions::new(0);
-
-    renderer.view3d.mode = pz_world3d::ViewMode::FirstPerson;
-    renderer.render_player(&view, &mut v, Some(&mut models), &[], &regions, None, None, &mut out);
-    assert_eq!(renderer.corpse_error, None);
-
-    // The isometric frame does reach the corpse.
-    renderer.view3d.mode = pz_world3d::ViewMode::Iso;
-    renderer.render_player(&view, &mut v, Some(&mut models), &[], &regions, None, None, &mut out);
-    assert!(renderer.corpse_error.is_some());
+    }
 }
 
 #[test]
@@ -230,7 +236,6 @@ fn surface_passes_read_current_lua_quality_settings() {
 
 #[test]
 fn collect_object_outlines_emits_sprite_overlay_attached_and_keeps_static_highlights() {
-    use pz_iso_render::frame::ChunkInput;
     use pz_iso_render::world::{
         AttachedSprite, ObjectKind as RenderKind, Overlay, RenderObject, RenderSquare, SpriteInfo,
     };
@@ -284,18 +289,16 @@ fn collect_object_outlines_emits_sprite_overlay_attached_and_keeps_static_highli
     });
     let mut rsq = RenderSquare::new(2, 3, 0);
     rsq.objects.push(ro);
-    let mut level: [Option<&RenderSquare>; 64] = [None; 64];
-    level[0] = Some(&rsq);
-    let inputs = [ChunkInput {
-        wx: 0,
-        wy: 0,
-        min_level: 0,
-        max_level: 0,
-        levels: vec![(0, level)],
-    }];
+    let mut world = pz_world_render::RenderWorld::new();
+    world.squares.insert((2, 3, 0), rsq);
     let cam = pz_iso_render::Camera::player(2.5, 3.5, 0.0, 320, 240, 1.0);
+    let mut view = view_at(2.5, 3.5);
+    let found = super::Things::on_screen(&cell, &view, &cam);
+    assert_eq!((found.outlined.len(), found.items.len(), found.corpses.len()), (1, 0, 0));
+    view.player = 1;
+    assert!(super::Things::on_screen(&cell, &view, &cam).outlined.is_empty());
     let mut out = Vec::new();
-    super::collect_object_outlines(&inputs, &cell, 0, &cam, &mut out);
+    super::collect_object_outlines(&found.outlined, &world, 0, &cam, &mut out);
     assert_eq!(out.len(), 1);
     assert_eq!(out[0].textures.len(), 3);
     // A static object's highlight outlives the frame, even when it was set
@@ -303,6 +306,6 @@ fn collect_object_outlines_emits_sprite_overlay_attached_and_keeps_static_highli
     let cell_sq = cell.get_grid_square(2, 3, 0).unwrap();
     assert!(cell_sq.borrow().objects[0].borrow().outline.is_on(0, true));
     let mut again = Vec::new();
-    super::collect_object_outlines(&inputs, &cell, 0, &cam, &mut again);
+    super::collect_object_outlines(&found.outlined, &world, 0, &cam, &mut again);
     assert_eq!(again.len(), 1);
 }
