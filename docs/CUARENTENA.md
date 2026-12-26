@@ -305,7 +305,12 @@ Y lo que se añadió en la misma versión:
   Antes un hacha los atravesaba y talar no hacía nada. Cuántas ramas deja un árbol es aproximado.
 - **Experiencia de combate y avisos de Lua**: `OnWeaponHitCharacter`, `OnWeaponHitXp`, `OnWeaponHitTree`, `OnZombieDead` y
   `OnCharacterDeath`. Los zombis no viven como objetos de Lua: `zombies_at_hand.rs` les presta uno mientras dura el aviso.
-- **Unas 350 funciones de Lua que faltaban**, de objetos, casillas, personaje, cadáveres, sprites y vehículos. De cada una
+- **Una red de seguridad por fotograma** (`pz-engine/src/guard.rs`): jugando en ventana, si una parte falla (un zombi, los
+  coches, el sonido, el dibujo), se corta esa parte, se apunta las tres primeras veces y el juego sigue. Quien estuviera
+  prestado a otra lista vuelve a su sitio (`IsoWorld::call_back_lent`). Un dibujo que la gráfica no acepta pierde su
+  fotograma en vez de cerrar el programa. En las pruebas y sin ventana todo se para al primer fallo, como siempre. Los
+  fallos al cargar la partida o al guardar siguen siendo graves a propósito.
+- **Más de 300 funciones de Lua que faltaban**, de objetos, casillas, personaje, cadáveres, sprites y vehículos. De cada una
   se sabe la forma por las listas públicas de la API; lo que hacen por dentro lo hemos escrito nosotros.
 
 ## El launcher
