@@ -12,11 +12,11 @@
 //! positions, virtualizing them when their chunk unloads).
 
 use pz_popman::native::{Native, Zombie};
-use std::cell::Cell;
 use std::fmt::Write as _;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
+use std::sync::Arc;
 
 fn fbits(v: f32) -> String {
     format!("{:08x}", v.to_bits())
@@ -39,17 +39,17 @@ fn ints(s: &str) -> Vec<i32> {
 
 struct Exec {
     n: Native,
-    clock: Rc<Cell<i64>>,
+    clock: Arc<AtomicI64>,
     out: String,
     squares: Vec<(i32, i32, u8)>,
 }
 
 impl Exec {
     fn new() -> Exec {
-        let clock = Rc::new(Cell::new(0i64));
+        let clock = Arc::new(AtomicI64::new(0i64));
         let mut n = Native::new(5489);
         let c = clock.clone();
-        n.gs.clock = Box::new(move || c.get());
+        n.gs.clock = Arc::new(move || c.load(Relaxed));
         Exec { n, clock, out: String::new(), squares: Vec::new() }
     }
 
@@ -64,7 +64,7 @@ impl Exec {
         let i = |k: usize| t[k].parse::<i32>().unwrap();
         match t[0] {
             "seed" => n.rand = pz_popman::native::rand::NativeRand::new(t[1].parse::<i64>().unwrap() as u32),
-            "time" => self.clock.set(t[1].parse().unwrap()),
+            "time" => self.clock.store(t[1].parse().unwrap(), Relaxed),
             "gsb" => {
                 n.mcd_set_game_state_bool(t[1], t[2] == "1").unwrap();
             }

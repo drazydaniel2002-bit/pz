@@ -9,8 +9,9 @@ use pz_popman::state_flags::{ZombieStateFlag, ZombieStateFlags, ZombieStateSourc
 use pz_popman::{PopulationHost, ZombiePopulationManager};
 use pz_world::java::GameRand;
 use pz_world::square::IsoDirections;
-use std::cell::Cell;
-use std::rc::Rc;
+use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
+use std::sync::Arc;
 
 struct SeqRand(u32);
 
@@ -111,13 +112,13 @@ fn chunk_load_makes_zombies_real_and_unload_stores_them() {
     std::fs::create_dir_all(dir.join("w/zpop")).unwrap();
     std::fs::create_dir_all(dir.join("w/chunkdata")).unwrap();
 
-    let clock = Rc::new(Cell::new(1_000_000i64));
+    let clock = Arc::new(AtomicI64::new(1_000_000i64));
     let mut native = Native::new(1234);
     let c = clock.clone();
-    native.gs.clock = Box::new(move || c.get());
+    native.gs.clock = Arc::new(move || c.load(Relaxed));
     let mut m: ZombiePopulationManager<u32> = ZombiePopulationManager::new(native);
     {
-        let n = &mut m.native;
+        let n = m.library.get();
         n.mcd_set_game_state_string("Core.GameSaveWorld", "w").unwrap();
         n.mcd_set_game_state_string("GameWindow.GameModeCacheDir", &format!("{}/", dir.display())).unwrap();
         n.mcd_set_game_state_string("SavefileNaming.SUBDIR_CHUNKDATA", "chunkdata").unwrap();
@@ -153,9 +154,9 @@ fn chunk_load_makes_zombies_real_and_unload_stores_them() {
 
     // A crawler waits in chunk (3, 3) while it is unloaded.
     let state = ZombieStateFlags::from_flags(&[ZombieStateFlag::Initialized, ZombieStateFlag::Crawling]).as_int();
-    m.native.n_add_zombie(28.5, 29.5, 0.0, 4, 0, state, i32::MIN, i32::MIN, 0);
+    m.library.get().n_add_zombie(28.5, 29.5, 0.0, 4, 0, state, i32::MIN, i32::MIN, 0);
     let tick = |m: &mut ZombiePopulationManager<u32>, host: &mut Host| {
-        clock.set(clock.get() + 50);
+        clock.fetch_add(50, Relaxed);
         m.update_main(host, 1.0, 10.0, &[(0, 0)], 10, &reals).unwrap();
         m.thread_step();
     };
@@ -206,4 +207,114 @@ fn chunk_load_makes_zombies_real_and_unload_stores_them() {
     assert!(dir.join("w/zpop/zpop_0_0.bin").exists());
     assert!(dir.join("w/zpop/zpop_ids.bin").exists());
     m.stop();
+}
+
+/// How long the passes took and the main thread's part of each, how many
+/// zombies became real, and a fingerprint of where they all are.
+type City = (Vec<(std::time::Duration, std::time::Duration)>, usize, u64);
+
+/// The zombies of a big city nobody sees yet, on their way somewhere: a
+/// noise in the middle, and a player who arrives where some of them are.
+fn city(count: u32, thread: bool) -> City {
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("popman_city_{count}_{thread}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("w/zpop")).unwrap();
+    std::fs::create_dir_all(dir.join("w/chunkdata")).unwrap();
+    let clock = Arc::new(AtomicI64::new(1_000_000i64));
+    let mut native = Native::new(1234);
+    let c = clock.clone();
+    native.gs.clock = Arc::new(move || c.load(Relaxed));
+    let mut m: ZombiePopulationManager<u32> = ZombiePopulationManager::new(native);
+    let n = m.library.get();
+    n.mcd_set_game_state_string("Core.GameSaveWorld", "w").unwrap();
+    n.mcd_set_game_state_string("GameWindow.GameModeCacheDir", &format!("{}/", dir.display())).unwrap();
+    n.mcd_set_game_state_string("SavefileNaming.SUBDIR_CHUNKDATA", "chunkdata").unwrap();
+    n.mcd_set_game_state_string("SavefileNaming.SUBDIR_ZPOP", "zpop").unwrap();
+    n.mcd_set_game_state_bool("PAUSED", false).unwrap();
+    n.mcd_init_meta_grid(0, 0, 4, 4);
+    n.mcd_init(0, 0, 4, 4);
+    let cfg = ZombieConfig { population_multiplier: 0.0, follow_sound_distance: 50, ..Default::default() };
+    m.init((0, 0, 4, 4), &cfg, &["Generic01".to_string()]);
+    let mut host = Host { rand: SeqRand(7), created: Vec::new(), positions: Vec::new(), removed: Vec::new(), crawlers: Vec::new(), registered: Vec::new(), next: 0 };
+    let mut rand = SeqRand(3);
+    for i in 0..count {
+        let (mut x, mut y) = (rand.next(1024), rand.next(1024));
+        // Out of the player's chunks.
+        if x < 160 && y < 160 {
+            (x, y) = (x + 200, y + 200);
+        }
+        let to = if i % 2 == 0 { (rand.next(1024).max(200), rand.next(1024).max(200)) } else { (i32::MIN, i32::MIN) };
+        m.library.get().n_add_zombie(x as f32 + 0.5, y as f32 + 0.5, 0.0, 4, 0, ZombieStateFlags::from_flags(&[ZombieStateFlag::Initialized]).as_int(), to.0, to.1, 0);
+    }
+    // Houses of all kinds: walls, water, solid blocks and open ground.
+    for wx in 0..128 {
+        for wy in 0..128 {
+            let kind = rand.next(8);
+            let bits: [u8; 64] = std::array::from_fn(|_| match (kind, rand.next(if kind == 7 { 6 } else { 40 })) {
+                (0..4, _) => 0,
+                (4, _) => if wx % 5 == 0 { 8 } else { 0 },
+                (_, r) => [1, 2, 4, 0].get(r as usize).copied().unwrap_or(0),
+            });
+            m.library.get().mcd_chunk_update_task(wx, wy, &bits).unwrap();
+        }
+    }
+    let mut times = Vec::new();
+    if thread {
+        m.library.run_in_thread();
+    }
+    for i in 0..100 {
+        clock.fetch_add(100, Relaxed);
+        // Said while the thread is at the pass before.
+        if i == 50 {
+            m.add_world_sound(500, 500, 600, 100, false, true, 1.0);
+        }
+        if i > 60 && i < 80 {
+            for y in 40..56 {
+                m.add_chunk_to_world(i, y, false);
+            }
+        }
+        while m.is_pass_running() {
+            std::thread::yield_now();
+        }
+        let t = std::time::Instant::now();
+        m.update_main(&mut host, 3.0, 10.0 + f64::from(i) * 0.01, &[(2, 2)], 19, &[]).unwrap();
+        let main = t.elapsed();
+        let t = std::time::Instant::now();
+        m.begin_pass();
+        times.push((t.elapsed(), main));
+    }
+    let mut places = std::hash::DefaultHasher::new();
+    for z in &m.library.get().zombies {
+        (z.x.to_bits(), z.y.to_bits(), z.path_x, z.path_y, z.id).hash(&mut places);
+    }
+    for r in &host.created {
+        r.hash(&mut places);
+    }
+    m.stop();
+    (times, host.created.len(), places.finish())
+}
+
+#[test]
+#[ignore = "a measurement"]
+fn a_city_nobody_sees() {
+    let sizes = match std::env::var("VIRTUAL") {
+        Ok(n) => vec![n.parse().unwrap()],
+        Err(_) => vec![5_000, 20_000, 60_000],
+    };
+    for thread in [false, true] {
+        for &count in &sizes {
+            let (times, real, places) = city(count, thread);
+            let mean = times[2..].iter().map(|t| t.0).sum::<std::time::Duration>() / 98;
+            println!("{count}, in a thread {thread}: first {:?}, then mean {mean:?}, worst {:?}, main worst {:?}, {real} real, {places:016x}", times[0].0 + times[1].0, times[2..].iter().map(|t| t.0).max().unwrap(), times.iter().map(|t| t.1).max().unwrap());
+        }
+    }
+}
+
+/// The passes in their own thread leave everybody in the same place.
+#[test]
+fn a_thread_moves_the_same_zombies() {
+    let (_, real, places) = city(3_000, false);
+    assert!(real > 0);
+    let (_, real2, places2) = city(3_000, true);
+    assert_eq!((real2, places2), (real, places));
 }

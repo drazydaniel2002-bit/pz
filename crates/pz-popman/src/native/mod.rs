@@ -55,8 +55,15 @@ pub struct GameState {
     pub multiplier: f32,
     pub world_age_hours: f64,
     /// `System::currentTimeMillis()`.
-    pub clock: Box<dyn Fn() -> i64>,
+    pub clock: Clock,
+    /// The time of the worker's pass, while it is at one: it looks at the
+    /// clock for every square a zombie looks at, and only tells apart times
+    /// a second or more from each other.
+    pub pass_time: Option<i64>,
 }
+
+/// Where the library reads the time.
+pub type Clock = std::sync::Arc<dyn Fn() -> i64 + Send + Sync>;
 
 impl Default for GameState {
     fn default() -> Self {
@@ -76,7 +83,8 @@ impl Default for GameState {
             server: false,
             multiplier: 0.0,
             world_age_hours: 0.0,
-            clock: Box::new(system_millis),
+            clock: std::sync::Arc::new(system_millis),
+            pass_time: None,
         }
     }
 }
@@ -91,7 +99,7 @@ pub fn system_millis() -> i64 {
 
 impl GameState {
     pub fn now(&self) -> i64 {
-        (self.clock)()
+        self.pass_time.unwrap_or_else(|| (self.clock)())
     }
 
     /// `GameModeCacheDir + GameSaveWorld + '/' + subdir + '/' + name`.

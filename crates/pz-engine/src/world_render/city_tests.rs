@@ -77,6 +77,11 @@ fn dice(x: i32, y: i32, z: i32) -> u32 {
     h ^ (h >> 13)
 }
 
+/// `CITY_ZOMBIES`: the map's zombie intensity, 0 without it.
+fn zombies() -> u8 {
+    std::env::var("CITY_ZOMBIES").map_or(0, |n| n.parse().unwrap())
+}
+
 /// Storeys of the building of the block at `(bx, by)`.
 fn storeys(bx: i32, by: i32) -> i32 {
     3 + (dice(bx, by, 7) % 4) as i32
@@ -197,7 +202,7 @@ fn write_city(root: &Path) {
         h.extend(rooms);
         ints(&mut h, &[256 / BLOCK * (256 / BLOCK)]);
         h.extend(buildings);
-        h.extend(std::iter::repeat_n(0u8, 1024));
+        h.extend(std::iter::repeat_n(zombies(), 1024));
         std::fs::write(dir.join(format!("{cx}_0.lotheader")), h).unwrap();
 
         let mut p = b"LOTP".to_vec();
@@ -415,15 +420,22 @@ impl City {
     /// The population `IngameState` starts with, of a map without zombies.
     fn start_stuff(&mut self) {
         let world = &mut self.horde.world;
+        let config = pz_sandbox::ZombieConfig {
+            population_multiplier: 1.0,
+            population_start_multiplier: 1.0,
+            population_peak_multiplier: 1.0,
+            population_peak_day: 28,
+            ..Default::default()
+        };
         let mut state = pz_world_popman::world::save_game_state(&self.horde.dir.join("Saves/Sandbox/city"));
-        state.zombies_disabled = true;
+        state.zombies_disabled = zombies() == 0;
         state.no_save = true;
         world.population = with_world(|w| {
             Some(pz_world_popman::WorldPopulation::init_with_spawn_origins(
                 pz_popman::native::Native::new(1),
                 w.meta_grid.as_ref().unwrap(),
                 &state,
-                &Default::default(),
+                &config,
                 &[],
                 &[],
             ))
@@ -635,6 +647,7 @@ fn city_drive() {
     city.start_stuff();
     let mut times: Vec<FrameTime> = (0..160).map(|_| city.frame(speed, 0.0)).skip(40).collect();
     report("driving", &mut times);
+    println!("print {} zombies", city.horde.world.zombies.len());
 }
 
 /// The same walk draws the same frames.
@@ -653,4 +666,73 @@ fn city_fingerprint() {
     }
     println!("huella {prints:016x?}");
     city.assert_light_squares();
+}
+
+/// The way to the player through the streets and the rooms, looked for by
+/// zombies all around.
+#[test]
+#[ignore = "a measurement"]
+fn city_paths() {
+    use pz_pathfind::mover::{MoverClass, MoverId, MoverSnapshot};
+    use std::hash::{Hash, Hasher};
+    let mut city = City::new(180.0, 130.0);
+    city.start_stuff();
+    for _ in 0..60 {
+        city.frame(0.0, 0.0);
+    }
+    let service = city.horde.world.pathfind.as_mut().unwrap().service_mut();
+    let t = Instant::now();
+    while service.has_thread_work() {
+        service.update_thread();
+    }
+    println!("print the map in {:?}", t.elapsed());
+    // The corner of a room of the nearest building, and a square of the
+    // floor with nothing on it.
+    let corner = |v: f32| (v / BLOCK as f32).round() as i32 * BLOCK + STREET + PAVEMENT + ROOM;
+    let (rx, ry) = (corner(180.0), corner(130.0));
+    let free = |z: i32| {
+        let (x, y) = (1..ROOM)
+            .flat_map(|y| (1..ROOM).map(move |x| (rx + x, ry + y)))
+            .find(|&(x, y)| (x, y) != (rx + 1, ry + 1) && dice(x, y, z) % 8 > 3)
+            .unwrap();
+        (x as f32 + 0.5, y as f32 + 0.5, z as f32)
+    };
+    for (name, target) in [("in the street", (180.5, 130.5, 0.0)), ("in a room", free(0)), ("where there is no way", free(2))] {
+        for reach in [15.0f32, 40.0, 70.0] {
+            let (mut found, mut times) = (0, Vec::new());
+            let mut paths = std::hash::DefaultHasher::new();
+            for i in 0..60 {
+                let a = i as f32 * 2.399_963;
+                let r = reach * (0.7 + 0.3 * (i as f32 / 60.0));
+                let start = (target.0 + r * a.cos(), target.1 + r * a.sin(), 0.0);
+                let mover = MoverSnapshot {
+                    id: MoverId(1000 + i),
+                    class: MoverClass::Zombie,
+                    is_npc: false,
+                    can_crawl: false,
+                    crawling: false,
+                    ignore_crawl_cost: false,
+                    can_thump: true,
+                    can_climb_fences: true,
+                    can_climb_tall_fences: false,
+                    avoid_farming_plants: false,
+                    has_target: true,
+                    can_bend: false,
+                    queue: 2,
+                };
+                let id = service.add_request(pz_pathfind::service::FinderId(i), mover, start, target, &[]);
+                let t = Instant::now();
+                service.update_thread();
+                times.push(t.elapsed());
+                let path = &service.request(id).unwrap().path;
+                found += usize::from(path.len() > 1);
+                for n in &path.nodes {
+                    (n.x.to_bits(), n.y.to_bits(), n.z.to_bits(), n.flags).hash(&mut paths);
+                }
+            }
+            times.sort_unstable();
+            let mean = times.iter().sum::<Duration>() / times.len() as u32;
+            println!("print {name}, {reach} squares away: mean {mean:?}, worst {:?}, {found} of 60 found, {:016x}", times.last().unwrap(), paths.finish());
+        }
+    }
 }

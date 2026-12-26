@@ -86,7 +86,8 @@
 //!   moving character ([`mover::PathMover`]), implemented by the character
 //!   port.
 //! * [`service`]: `PathfindNative` and `PathfindNativeThread` (task and
-//!   request queues, priorities, cancel, delivery), single-threaded.
+//!   request queues, priorities, cancel, delivery), in its own thread if
+//!   asked to.
 //! * [`main_thread`]: `LineClearCollideMain` (`PolygonalMap2.canStandAt`,
 //!   `lineClearCollide`, ...) on live `pz-world` squares, using
 //!   `pz-world`'s square queries and `LosUtil.lineClear`.

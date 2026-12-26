@@ -8,6 +8,7 @@
 //! are read and written by [`native`], as the original library does. Real
 //! zombies are created and inspected through [`PopulationHost`].
 
+pub mod library;
 pub mod manager;
 pub mod map_collision;
 pub mod native;

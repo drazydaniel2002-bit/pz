@@ -2285,6 +2285,7 @@ dependencies = [
  "pz-clipper6",
  "pz-fs",
  "pz-world",
+ "rustc-hash 2.1.3",
 ]
 
 [[package]]

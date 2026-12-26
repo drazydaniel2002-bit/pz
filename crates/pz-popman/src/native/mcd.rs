@@ -112,6 +112,7 @@ impl NativeMetaGrid {
 pub struct McdChunk {
     /// Empty, solid, regular, water, room, null.
     pub counts: [u8; 6],
+    /// Every square's bits, or none when all are alike.
     pub squares: Vec<u8>,
 }
 
@@ -146,9 +147,9 @@ impl McdChunk {
     }
 
     pub fn get_bits(&self, x: i32, y: i32) -> u8 {
-        match self.uniform() {
-            Some(t) => type_bits(t),
-            None => self.squares[(x + y * 8) as usize],
+        match self.squares.get((x + y * 8) as usize) {
+            Some(&b) => b,
+            None => self.uniform().map_or(0, type_bits),
         }
     }
 
@@ -243,6 +244,7 @@ impl McdChunk {
             }
         }
         if self.uniform().is_some() {
+            self.squares.clear();
             return;
         }
         self.ensure_squares();
@@ -310,7 +312,10 @@ impl McdCell {
             ch.counts = [0; 6];
             let t = inp.read_byte()? as u8;
             match t {
-                0 | 1 | 3 | 4 | 5 => ch.counts[t as usize] = 64,
+                0 | 1 | 3 | 4 | 5 => {
+                    ch.counts[t as usize] = 64;
+                    ch.squares.clear();
+                }
                 _ => {
                     ch.ensure_squares();
                     for k in 0..64 {
@@ -560,23 +565,27 @@ impl Mcd {
         gs: &GameState,
         meta: &NativeMetaGrid,
     ) -> bool {
-        let b1 = self.get_bits(x1, y1, gs, meta);
-        let b2 = self.get_bits(x2, y2, gs, meta);
-        if b2 & mask != 0 {
-            return true;
-        }
-        let n = y2 < y1 && b1 & BIT_WALLN != 0;
-        let s = y1 < y2 && b2 & BIT_WALLN != 0;
-        let w = x2 < x1 && b1 & BIT_WALLW != 0;
-        let e = x1 < x2 && b2 & BIT_WALLW != 0;
-        if e || n || w || s {
+        // Of one square next to another, from the bits of both.
+        let blocked = |(x1, y1, b1): (i32, i32, u8), (x2, y2, b2): (i32, i32, u8)| {
+            let n = y2 < y1 && b1 & BIT_WALLN != 0;
+            let s = y1 < y2 && b2 & BIT_WALLN != 0;
+            let w = x2 < x1 && b1 & BIT_WALLW != 0;
+            let e = x1 < x2 && b2 & BIT_WALLW != 0;
+            b2 & mask != 0 || e || n || w || s
+        };
+        let from = (x1, y1, self.get_bits(x1, y1, gs, meta));
+        let to = (x2, y2, self.get_bits(x2, y2, gs, meta));
+        if blocked(from, to) {
             return true;
         }
         if x1 != x2 && y1 != y2 {
-            return self.is_blocked(x1, y1, x1, y2, mask, gs, meta)
-                || self.is_blocked(x1, y1, x2, y1, mask, gs, meta)
-                || self.is_blocked(x2, y2, x1, y2, mask, gs, meta)
-                || self.is_blocked(x2, y2, x2, y1, mask, gs, meta);
+            // By both of the squares between, from either side.
+            let a = (x1, y2, self.get_bits(x1, y2, gs, meta));
+            if blocked(from, a) {
+                return true;
+            }
+            let b = (x2, y1, self.get_bits(x2, y1, gs, meta));
+            return blocked(from, b) || blocked(to, a) || blocked(to, b);
         }
         false
     }

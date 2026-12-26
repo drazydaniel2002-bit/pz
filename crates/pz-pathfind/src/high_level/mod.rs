@@ -11,7 +11,7 @@ pub mod hl_chunk_region;
 pub mod hl_level_transition;
 pub mod hl_search_node;
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 use crate::pool::{Id, Pool};
 use crate::visibility::{NodeId, VGraphId};
@@ -41,9 +41,9 @@ pub struct HighLevelState {
 
     // HLAStar search state.
     pub(crate) nodes: Vec<HlSearchNode>,
-    pub(crate) node_map_region: HashMap<RegionId, u32>,
-    pub(crate) node_map_transition: HashMap<TransId, u32>,
-    pub(crate) node_map_vg: HashMap<NodeId, u32>,
+    pub(crate) node_map_region: FxHashMap<RegionId, u32>,
+    pub(crate) node_map_transition: FxHashMap<TransId, u32>,
+    pub(crate) node_map_vg: FxHashMap<NodeId, u32>,
     pub(crate) unloaded_node: Option<u32>,
     pub(crate) goal: u32,
     pub(crate) goal_in_unloaded_area: bool,

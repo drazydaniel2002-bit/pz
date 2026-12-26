@@ -699,3 +699,61 @@ fn capture_follows_path_find_request_init() {
     assert!(s.can_thump && s.can_climb_fences);
     assert!(!s.is_npc && !s.avoid_farming_plants && !s.can_climb_tall_fences);
 }
+
+/// The same requests, with the passes in their own thread.
+#[test]
+fn the_thread_finds_the_same_paths() {
+    let ask = |s: &mut PathfindService| {
+        for i in 0..12u64 {
+            let class = if i % 3 == 0 { MoverClass::Player } else { MoverClass::Zombie };
+            s.add_request(
+                FinderId(i),
+                snapshot(i, class, 1 + (i % 3) as u8),
+                (1.5 + i as f32, 2.5, 0.0),
+                (10.5, 1.5 + i as f32, if i % 5 == 4 { 3.0 } else { 0.0 }),
+                &[],
+            );
+        }
+        s.cancel_request(MoverId(4));
+    };
+    let mut here = service(3);
+    ask(&mut here);
+    let mut expected = Finder::default();
+    while here.has_thread_work() {
+        here.update_thread();
+        here.update_main(&NoCars, &mut expected);
+    }
+    assert_eq!(expected.log.len(), 11);
+
+    let mut s = service(3);
+    s.run_in_thread();
+    ask(&mut s);
+    let mut f = Finder::default();
+    let begin = std::time::Instant::now();
+    while !s.movers_with_requests().is_empty() {
+        s.update_thread();
+        s.update_main(&NoCars, &mut f);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        assert!(begin.elapsed().as_secs() < 30, "it never ends");
+    }
+    assert_eq!(f.log, expected.log);
+    // Two requests a pass, 50 ms from one to the next.
+    assert!(begin.elapsed().as_millis() >= 240, "{:?}", begin.elapsed());
+
+    // Cancelled, or asked again, while the thread is at it.
+    let late = add(&mut s, 50, MoverClass::Player, 1);
+    std::thread::sleep(pz_pathfind::service::TIME_BETWEEN_PASSES);
+    s.update_thread();
+    s.cancel_request(MoverId(50));
+    let again = add(&mut s, 50, MoverClass::Player, 1);
+    let mut f = Finder::default();
+    assert_eq!(s.wait().requests, vec![late]);
+    s.update_main(&NoCars, &mut f);
+    assert!(f.log.is_empty());
+    assert_eq!(s.request_for(MoverId(50)), Some(again));
+    std::thread::sleep(pz_pathfind::service::TIME_BETWEEN_PASSES);
+    s.update_thread();
+    s.stop();
+    assert!(s.movers_with_requests().is_empty() && !s.has_thread_work());
+    assert_eq!(s.world().loaded_chunk_count(), 9);
+}

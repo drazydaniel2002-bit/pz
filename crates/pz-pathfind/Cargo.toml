@@ -8,6 +8,7 @@ description = "Port of Project Zomboid's native pathfinder (libPZPathFind, the C
 [dependencies]
 pz-clipper6.workspace = true
 pz-world.workspace = true
+rustc-hash.workspace = true
 
 [dev-dependencies]
 pz-fs.workspace = true

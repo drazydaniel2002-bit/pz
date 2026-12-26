@@ -7,8 +7,9 @@ use pz_world::defs::room_id;
 use pz_world::meta_grid::IsoMetaCell;
 use pz_world::sprite::SpriteTables;
 use pz_world::{BuildingDef, BuildingIdx, IsoChunk, RoomDef, RoomIdx};
-use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
+use std::sync::Arc;
 
 /// Hand-authored enum tables: the names `SpriteTables` resolves plus the
 /// wall flags, in an arbitrary order.
@@ -452,13 +453,13 @@ fn manager_sits_a_zombie_against_a_wall_of_the_cell() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("w/zpop")).unwrap();
     std::fs::create_dir_all(dir.join("w/chunkdata")).unwrap();
-    let clock = Rc::new(Cell::new(1_000_000i64));
+    let clock = Arc::new(AtomicI64::new(1_000_000i64));
     let mut native = Native::new(1234);
     let c = clock.clone();
-    native.gs.clock = Box::new(move || c.get());
+    native.gs.clock = Arc::new(move || c.load(Relaxed));
     let mut m: ZombiePopulationManager<u32> = ZombiePopulationManager::new(native);
     {
-        let n = &mut m.native;
+        let n = m.library.get();
         n.mcd_set_game_state_string("Core.GameSaveWorld", "w")
             .unwrap();
         n.mcd_set_game_state_string(
@@ -498,13 +499,14 @@ fn manager_sits_a_zombie_against_a_wall_of_the_cell() {
     let mut zs = Zombies::default();
 
     let state = ZombieStateFlags::from_flags(&[ZombieStateFlag::Initialized]).as_int();
-    m.native
+    m.library
+        .get()
         .n_add_zombie(28.5, 29.5, 0.0, 4, 0, state, i32::MIN, i32::MIN, 0);
     {
         let mut host =
             WorldPopulationHost::new(&w.cell, &w.meta, &w.m, &checks, &mut rand, &mut zs);
         let mut tick = |m: &mut ZombiePopulationManager<u32>| {
-            clock.set(clock.get() + 50);
+            clock.fetch_add(50, Relaxed);
             m.update_main(&mut host, 1.0, 10.0, &[(0, 0)], 10, &[])
                 .unwrap();
             m.thread_step();

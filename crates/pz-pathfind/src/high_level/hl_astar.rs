@@ -739,12 +739,12 @@ impl World {
                 squares[xy as usize][i]
             };
             let s1 = s1.expect("edge square exists");
-            let (x, y, z) = (self.sq(s1).x, self.sq(s1).y, self.sq(s1).z);
-            if !self.hl_can_move(x, y, z, x + dir.dx(), y + dir.dy(), z) {
+            // `canMoveBetween` with both squares at hand.
+            let Some(s2) = self.adjacent_square(s1, dir) else { continue };
+            if self.can_not_move_between_m(&self.request_mover, s1, s2, false) {
                 continue;
             }
-            let s2 = self.adjacent_square(s1, dir);
-            let cost = self.hl_calculate_cost_region(n, s1, r2, s2);
+            let cost = self.hl_calculate_cost_region(n, s1, r2, Some(s2));
             self.hl_add_successor_region(cost, n, r2, out);
         }
     }
@@ -839,15 +839,17 @@ impl World {
         let (wx, wy) = (self.chunk(chunk).wx, self.chunk(chunk).wy);
         let squares1 = *self.squares_for_level(chunk, level).unwrap();
         // (edge of r1, neighbour chunk offset, edge of the neighbour region,
-        // xy, direction, repetitions as in the native code)
+        // xy, direction). The native code goes over the west and east edges
+        // eight times: from the second on nothing is new, each successor
+        // keeping its lowest cost.
         type EdgeSel = fn(&super::HlChunkRegion) -> i32;
-        let sides: [(EdgeSel, i32, i32, EdgeSel, i32, Dir, usize); 4] = [
-            (|r| r.edge_n[0], 0, -1, |r| r.edge_s[7], 0, Dir::N, 1),
-            (|r| r.edge_s[7], 0, 1, |r| r.edge_n[0], 7, Dir::S, 1),
-            (|r| r.edge_w[0], -1, 0, |r| r.edge_e[7], 0, Dir::W, 8),
-            (|r| r.edge_e[7], 1, 0, |r| r.edge_w[0], 7, Dir::E, 8),
+        let sides: [(EdgeSel, i32, i32, EdgeSel, i32, Dir); 4] = [
+            (|r| r.edge_n[0], 0, -1, |r| r.edge_s[7], 0, Dir::N),
+            (|r| r.edge_s[7], 0, 1, |r| r.edge_n[0], 7, Dir::S),
+            (|r| r.edge_w[0], -1, 0, |r| r.edge_e[7], 0, Dir::W),
+            (|r| r.edge_e[7], 1, 0, |r| r.edge_w[0], 7, Dir::E),
         ];
-        for (mine, dx, dy, theirs, xy, dir, reps) in sides {
+        for (mine, dx, dy, theirs, xy, dir) in sides {
             if mine(self.region(r1)) == 0 {
                 continue;
             }
@@ -862,10 +864,7 @@ impl World {
                 if bits == 0 {
                     continue;
                 }
-                for _ in 0..reps {
-                    let bits = mine(self.region(r1)) & theirs(self.region(r2));
-                    self.hl_add_successors_on_edge(n, r2, xy, bits, chunk, dir, level, out);
-                }
+                self.hl_add_successors_on_edge(n, r2, xy, bits, chunk, dir, level, out);
             }
         }
         let c = self.chunk(chunk);

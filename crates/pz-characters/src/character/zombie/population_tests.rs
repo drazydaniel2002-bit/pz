@@ -1,8 +1,10 @@
 //! One population tick through `pz_world_popman::WorldPopulationHost`
 //! with [`super::RealZombies`] on an invented cell.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
+use std::sync::Arc;
 
 use pz_popman::native::Native;
 use pz_popman::state_flags::{ZombieStateFlag, ZombieStateFlags};
@@ -186,13 +188,13 @@ fn population_tick_creates_a_sitting_real_zombie() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("w/zpop")).unwrap();
     std::fs::create_dir_all(dir.join("w/chunkdata")).unwrap();
-    let clock = Rc::new(Cell::new(1_000_000i64));
+    let clock = Arc::new(AtomicI64::new(1_000_000i64));
     let mut native = Native::new(1234);
     let c = clock.clone();
-    native.gs.clock = Box::new(move || c.get());
+    native.gs.clock = Arc::new(move || c.load(Relaxed));
     let mut m: ZombiePopulationManager<i32> = ZombiePopulationManager::new(native);
     {
-        let n = &mut m.native;
+        let n = m.library.get();
         n.mcd_set_game_state_string("Core.GameSaveWorld", "w")
             .unwrap();
         n.mcd_set_game_state_string(
@@ -250,13 +252,14 @@ fn population_tick_creates_a_sitting_real_zombie() {
         removed: Vec::new(),
     };
     let state = ZombieStateFlags::from_flags(&[ZombieStateFlag::Initialized]).as_int();
-    m.native
+    m.library
+        .get()
         .n_add_zombie(28.5, 29.5, 0.0, 4, 0, state, i32::MIN, i32::MIN, 0);
     {
         let mut host =
             WorldPopulationHost::new(&w.cell, &w.meta, &w.m, &checks, &mut rand, &mut ops);
         let mut tick = |m: &mut ZombiePopulationManager<i32>| {
-            clock.set(clock.get() + 50);
+            clock.fetch_add(50, Relaxed);
             m.update_main(&mut host, 1.0, 10.0, &[(0, 0)], 10, &[])
                 .unwrap();
             m.thread_step();
@@ -340,10 +343,10 @@ fn loaded_world_zpop_zombies_become_real() {
     ];
     std::fs::write(save.join("zpop/zpop_0_0.bin"), synthetic_zpop(&saved)).unwrap();
 
-    let clock = Rc::new(Cell::new(1_000_000i64));
+    let clock = Arc::new(AtomicI64::new(1_000_000i64));
     let mut native = Native::new(1234);
     let c = clock.clone();
-    native.gs.clock = Box::new(move || c.get());
+    native.gs.clock = Arc::new(move || c.load(Relaxed));
     let mut w = World::new();
     for x in 16..40 {
         for y in 16..40 {
@@ -409,7 +412,7 @@ fn loaded_world_zpop_zombies_become_real() {
             pop.update_game_state(false, false);
             pop.update(&mut host, &f).unwrap();
         }
-        clock.set(clock.get() + 33);
+        clock.fetch_add(33, Relaxed);
     };
     frame(&mut pop, &mut ops, true);
     for _ in 0..30 {

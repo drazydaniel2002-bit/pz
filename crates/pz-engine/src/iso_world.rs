@@ -1088,9 +1088,12 @@ impl IsoWorld {
                 .map(|g| (g.min_x, g.min_y, g.width, g.height))
         });
         if let Some((x, y, wd, h)) = pf {
-            self.pathfind = Some(pz_pathfind::host::PathHost::new(
-                pz_pathfind::service::PathfindService::new(x, y, wd, h, false),
-            ));
+            let mut service = pz_pathfind::service::PathfindService::new(x, y, wd, h, false);
+            // Tests follow the paths frame by frame.
+            if !cfg!(test) {
+                service.run_in_thread();
+            }
+            self.pathfind = Some(pz_pathfind::host::PathHost::new(service));
             // GlobalObjectLookup.init(metaGrid), before the cell is loaded.
             pz_lua_api::global_objects::init_lookup(pz_lua_api::global_objects::GridBounds {
                 min_x: x,
@@ -1652,6 +1655,10 @@ end
                 )
             })
         });
+        // Tests follow the population frame by frame.
+        if let Some(p) = self.population.as_mut().filter(|_| !cfg!(test)) {
+            p.run_in_thread();
+        }
     }
 
     /// `new WorldGenChunk(seed)`, the biome map and the map's `WorldGen`

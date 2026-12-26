@@ -19,6 +19,10 @@ pub fn fastfloor(x: f32) -> i32 {
 /// very large coordinates).
 #[inline]
 pub fn coorddivision(value: i32, divisor: i32) -> i32 {
+    // Up to here nothing is lost in a float: chunk sizes divide by a shift.
+    if divisor == 8 && value.unsigned_abs() <= 1 << 24 {
+        return value >> 3;
+    }
     fastfloor(value as f32 / divisor as f32)
 }
 
@@ -133,6 +137,15 @@ impl Dir {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chunk_division_by_a_shift_is_the_float_one() {
+        let float = |v: i32| fastfloor(v as f32 / 8.0);
+        let far = [1 << 24, (1 << 24) + 1, 123_456_789, i32::MAX, i32::MIN];
+        for v in (-70_000..70_000).chain((-(1 << 24)..1 << 24).step_by(997)).chain(far).chain(far.map(|v| v.wrapping_neg())) {
+            assert_eq!(coorddivision(v, 8), float(v), "{v}");
+        }
+    }
 
     #[test]
     fn floor_and_modulo() {

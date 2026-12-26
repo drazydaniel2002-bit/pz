@@ -1,7 +1,7 @@
 //! `VGAStar`, `SearchNode` and `GoalNode`: the low-level A* over squares
 //! and visibility-graph nodes.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 use crate::astar::{self, AStarHost};
 use crate::request::PmMover;
@@ -31,9 +31,9 @@ pub struct SearchNode {
 pub struct VgAStar {
     pub(crate) nodes: Vec<SearchNode>,
     /// Search nodes by visibility-graph node.
-    pub(crate) node_map: HashMap<NodeId, u32>,
+    pub(crate) node_map: FxHashMap<NodeId, u32>,
     /// Search nodes by square id.
-    pub(crate) square_map: HashMap<u32, u32>,
+    pub(crate) square_map: FxHashMap<u32, u32>,
     /// `GoalNode::searchNode`.
     pub(crate) goal: u32,
 }

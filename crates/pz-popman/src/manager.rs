@@ -10,8 +10,11 @@
 //!
 //! The original runs `updateThread` on the `MapCollisionDataJNI` thread;
 //! here [`ZombiePopulationManager::thread_step`] is one pass of that
-//! thread's loop, to be called by whoever drives the world.
+//! thread's loop, to be called by whoever drives the world, and
+//! [`ZombiePopulationManager::begin_pass`] starts one in a thread of its own
+//! once [`Library::run_in_thread`] has been called.
 
+use crate::library::Library;
 use crate::map_collision::MapCollisionData;
 use crate::native::{Native, Zombie};
 use crate::state_flags::{ZombieStateFlags, ZombieStateSource};
@@ -362,7 +365,7 @@ pub struct SpawnOrigin {
 
 /// `ZombiePopulationManager`.
 pub struct ZombiePopulationManager<H> {
-    pub native: Native,
+    pub library: Library,
     pub mcd: MapCollisionData,
     pub min_x: i32,
     pub min_y: i32,
@@ -403,7 +406,7 @@ pub struct ZombiePopulationManager<H> {
 impl<H: Copy + Eq> ZombiePopulationManager<H> {
     pub fn new(native: Native) -> Self {
         ZombiePopulationManager {
-            native,
+            library: Library::new(native),
             mcd: MapCollisionData::default(),
             min_x: 0,
             min_y: 0,
@@ -437,7 +440,7 @@ impl<H: Copy + Eq> ZombiePopulationManager<H> {
     }
 
     fn now(&self) -> i64 {
-        self.native.gs.now()
+        self.library.now()
     }
 
     fn noise(&mut self, s: String) {
@@ -453,7 +456,7 @@ impl<H: Copy + Eq> ZombiePopulationManager<H> {
             return 0;
         }
         let state = ZombieStateFlags::int_from_zombie(&z.state);
-        let id = self.native.n_register_zombie(z.x, z.y, z.z, z.dir as u8, z.outfit, state, persistent_id as u32) as i32;
+        let id = self.library.get().n_register_zombie(z.x, z.y, z.z, z.dir as u8, z.outfit, state, persistent_id as u32) as i32;
         self.real_zombies.register(z.handle, id);
         id
     }
@@ -475,7 +478,7 @@ impl<H: Copy + Eq> ZombiePopulationManager<H> {
         if !self.real_zombies.unregister(zombie, persistent_id) {
             return;
         }
-        self.native.n_release_zombie(persistent_id as u32);
+        self.library.tell(move |n| n.n_release_zombie(persistent_id as u32));
     }
 
     /// `requestSaveCell`.
@@ -484,23 +487,6 @@ impl<H: Copy + Eq> ZombiePopulationManager<H> {
             return;
         }
         self.pending_save_cells.insert(pack_cell(cx, cy));
-    }
-
-    /// `processPendingSaveCells` (on the collision thread).
-    pub fn process_pending_save_cells(&mut self) {
-        if self.client || self.pending_save_cells.is_empty() {
-            return;
-        }
-        let now = self.now();
-        let keys: Vec<i32> = self.pending_save_cells.iter().copied().collect();
-        for key in keys {
-            if now - self.last_save_cell_ms.get(&key).copied().unwrap_or(0) < SAVE_CELL_INTERVAL_MS {
-                continue;
-            }
-            self.pending_save_cells.remove(&key);
-            self.last_save_cell_ms.insert(key, now);
-            self.native.n_save_cell(key >> 16, (key & 0xFFFF) as i16 as i32);
-        }
     }
 
     /// `init(metaGrid)`: `bounds` is the meta grid's `getMinX/MinY/Width/
@@ -512,18 +498,18 @@ impl<H: Copy + Eq> ZombiePopulationManager<H> {
         }
         (self.min_x, self.min_y, self.width, self.height) = bounds;
         self.stopped = false;
-        self.native.n_init(self.client, self.server, self.min_x, self.min_y, self.width, self.height);
+        self.library.get().n_init(self.client, self.server, self.min_x, self.min_y, self.width, self.height);
         self.on_config_reloaded(config);
         let names: Vec<String> = outfit_names.iter().map(|s| s.to_lowercase()).collect();
         let refs: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
-        self.native.n_set_outfit_names(&refs);
+        self.library.get().n_set_outfit_names(&refs);
         let origins: Vec<i32> = self.spawn_origins.iter().flat_map(|o| [o.x, o.y, o.w, o.h]).collect();
-        let _ = self.native.n_set_spawn_origins(&origins);
+        let _ = self.library.get().n_set_spawn_origins(&origins);
     }
 
     /// `onConfigReloaded` (`cfg` is `SandboxOptions.zombieConfig`).
     pub fn on_config_reloaded(&mut self, cfg: &ZombieConfig) {
-        let n = &mut self.native;
+        let n = self.library.get();
         let _ = n.n_config_float("PopulationMultiplier", cfg.population_multiplier as f32);
         let _ = n.n_config_float("PopulationStartMultiplier", cfg.population_start_multiplier as f32);
         let _ = n.n_config_float("PopulationPeakMultiplier", cfg.population_peak_multiplier as f32);
@@ -567,7 +553,7 @@ impl<H: Copy + Eq> ZombiePopulationManager<H> {
         if new_chunk {
             self.new_chunks.insert(wy << 16 | wx);
         }
-        self.native.n_load_chunk(wx, wy, true);
+        self.library.tell(move |n| n.n_load_chunk(wx, wy, true));
     }
 
     /// `removeChunkFromWorld(chunk)`: `zombies` are the chunk's real
@@ -576,7 +562,7 @@ impl<H: Copy + Eq> ZombiePopulationManager<H> {
         if self.client || self.stopped {
             return;
         }
-        self.native.n_load_chunk(wx, wy, false);
+        self.library.tell(move |n| n.n_load_chunk(wx, wy, false));
         for cz in zombies {
             let z = &cz.info;
             if z.reanimated_player {
@@ -592,7 +578,7 @@ impl<H: Copy + Eq> ZombiePopulationManager<H> {
             } else {
                 (INVALID_PATH_XY, INVALID_PATH_XY)
             };
-            self.native.n_add_zombie(z.x, z.y, z.z, z.dir as u8, z.outfit, state, px, py, z.persistent_id as u32);
+            self.add_zombie(z, state, (px, py));
             host.remove_zombie(z.handle);
         }
         self.new_chunks.remove(&(wy << 16 | wx));
@@ -601,35 +587,33 @@ impl<H: Copy + Eq> ZombiePopulationManager<H> {
     /// `virtualizeZombie(realZombie)`.
     pub fn virtualize_zombie<P: PopulationHost<Zombie = H>>(&mut self, host: &mut P, z: &RealZombieInfo<H>) {
         let state = ZombieStateFlags::int_from_zombie(&z.state);
-        self.native.n_add_zombie(
-            z.x,
-            z.y,
-            z.z,
-            z.dir as u8,
-            z.outfit,
-            state,
-            z.path_target_x,
-            z.path_target_y,
-            z.persistent_id as u32,
-        );
+        self.add_zombie(z, state, (z.path_target_x, z.path_target_y));
         host.remove_zombie(z.handle);
     }
 
+    /// `n_addZombie` for a zombie that stops being real.
+    fn add_zombie(&mut self, z: &RealZombieInfo<H>, state: i32, path: (i32, i32)) {
+        let (x, y, l, dir, outfit, id) = (z.x, z.y, z.z, z.dir as u8, z.outfit, z.persistent_id as u32);
+        self.library.tell(move |n| {
+            n.n_add_zombie(x, y, l, dir, outfit, state, path.0, path.1, id);
+        });
+    }
+
     pub fn set_aggro_target(&mut self, id: i32, x: i32, y: i32) {
-        self.native.n_aggro_target(id, x, y);
+        self.library.tell(move |n| n.n_aggro_target(id, x, y));
     }
 
     pub fn create_horde_from_to(&mut self, sx: i32, sy: i32, tx: i32, ty: i32, count: i32) {
-        self.native.n_spawn_horde(sx, sy, 0, 0, tx as f32, ty as f32, count);
+        self.create_horde_in_area_to(sx, sy, 0, 0, tx, ty, count);
     }
 
     #[allow(clippy::too_many_arguments)]
     pub fn create_horde_in_area_to(&mut self, sx: i32, sy: i32, sw: i32, sh: i32, tx: i32, ty: i32, count: i32) {
-        self.native.n_spawn_horde(sx, sy, sw, sh, tx as f32, ty as f32, count);
+        self.library.tell(move |n| n.n_spawn_horde(sx, sy, sw, sh, tx as f32, ty as f32, count));
     }
 
     pub fn ready_to_pause(&mut self) -> bool {
-        self.native.n_ready_to_pause()
+        self.library.get().n_ready_to_pause()
     }
 
     /// `addWorldSound(sound, doSend)`: `hearing_multiplier` is
@@ -650,7 +634,7 @@ impl<H: Copy + Eq> ZombiePopulationManager<H> {
             return;
         }
         let r = (radius as f32 * hearing_multiplier).ceil() as i32;
-        self.native.n_world_sound(x, y, r, volume);
+        self.library.tell(move |n| n.n_world_sound(x, y, r, volume));
     }
 
     /// `packRealZombies` + `n_updateRealZombies`.
@@ -677,7 +661,7 @@ impl<H: Copy + Eq> ZombiePopulationManager<H> {
             self.log.push(format!("ZPOP: {unregistered} zombies have no persistent id and will not be saved"));
         }
         let count = (ids.len() / 2) as i32;
-        let _ = self.native.n_update_real_zombies(count, &ids, &pos);
+        let _ = self.library.get().n_update_real_zombies(count, &ids, &pos);
     }
 
     /// `updateMain()`. `chunk_maps` are the non-ignored players' chunk map
@@ -700,13 +684,14 @@ impl<H: Copy + Eq> ZombiePopulationManager<H> {
             return Ok(false);
         }
         let now = self.now();
-        self.native.n_update_main(multiplier, world_age_hours);
-        let total = self.native.n_get_add_zombie_count();
+        self.finish_pass();
+        self.library.get().n_update_main(multiplier, world_age_hours);
+        let total = self.library.get().n_get_add_zombie_count();
         let mut offset = 0;
         let (mut standing, mut moving) = (0, 0);
         while offset < total {
             let mut recs: Vec<Zombie> = Vec::new();
-            let count = self.native.n_get_add_zombie_data(offset, BYTE_BUFFER_CAPACITY, &mut recs).unwrap_or(0);
+            let count = self.library.get().n_get_add_zombie_data(offset, BYTE_BUFFER_CAPACITY, &mut recs).unwrap_or(0);
             offset += count;
             for r in recs {
                 let (fx, fy, fz) = (fastfloor(r.x), fastfloor(r.y), fastfloor(r.z));
@@ -737,13 +722,13 @@ impl<H: Copy + Eq> ZombiePopulationManager<H> {
         }
         if let Some(xy) = self.radar_xy.as_mut().filter(|_| self.radar_render_flag) {
             if self.radar_request_flag {
-                if self.native.n_has_radar_data() {
-                    self.radar_count = self.native.n_get_radar_zombie_data(xy).unwrap_or(0);
+                if self.library.get().n_has_radar_data() {
+                    self.radar_count = self.library.get().n_get_radar_zombie_data(xy).unwrap_or(0);
                     self.radar_render_flag = false;
                     self.radar_request_flag = false;
                 }
             } else {
-                self.native.n_request_radar_data();
+                self.library.get().n_request_radar_data();
                 self.radar_request_flag = true;
             }
         }
@@ -753,8 +738,8 @@ impl<H: Copy + Eq> ZombiePopulationManager<H> {
             self.real_zombie_update_ms = now;
             self.update_real_zombies(real_zombies);
         }
-        let d1 = self.native.n_has_data_for_thread();
-        let d2 = self.mcd.has_data_for_thread(&mut self.native);
+        let d1 = self.library.get().n_has_data_for_thread();
+        let d2 = self.mcd.has_data_for_thread(self.library.get());
         self.player_spawns.update(now);
         Ok(d1 || d2)
     }
@@ -778,7 +763,7 @@ impl<H: Copy + Eq> ZombiePopulationManager<H> {
         let sq = host.square(fx, fy, fz);
         let Some(sq) = sq.filter(|s| s.solid_floor) else {
             self.noise(what.to_string());
-            self.native.n_add_zombie(r.x, r.y, r.z, r.dir, r.outfit, r.state, path.0, path.1, r.id);
+            self.library.get().n_add_zombie(r.x, r.y, r.z, r.dir, r.outfit, r.state, path.0, path.1, r.id);
             return None;
         };
         if !self.last_stand && !self.player_spawns.allow_zombie(&sq.place, self.player_spawn_zombie_removal) {
@@ -917,18 +902,18 @@ impl<H: Copy + Eq> ZombiePopulationManager<H> {
         let areas = chunk_maps.iter().map(|&(x, y)| (x, y, chunk_grid_width, chunk_grid_width));
         if self.loaded_areas.set(areas) {
             let n = (self.loaded_areas.count * 4) as usize;
-            let _ = self.native.n_loaded_areas(self.loaded_areas.count, &self.loaded_areas.areas[..n], false);
+            let _ = self.library.get().n_loaded_areas(self.loaded_areas.count, &self.loaded_areas.areas[..n], false);
         }
     }
 
     /// `updateThread()`.
     pub fn update_thread(&mut self) {
-        self.native.n_update_thread();
+        self.library.get().n_update_thread();
     }
 
     /// `shouldWait()`.
     pub fn should_wait(&mut self) -> bool {
-        self.native.n_should_wait()
+        self.library.get().n_should_wait()
     }
 
     /// One pass of `MCDThread.runInner` (single player queues no path
@@ -936,30 +921,54 @@ impl<H: Copy + Eq> ZombiePopulationManager<H> {
     /// population's worker update and the due cell saves. Returns whether
     /// the thread would now wait.
     pub fn thread_step(&mut self) -> bool {
-        if self.thread_save_requested {
-            self.native.mcd_save();
-            self.save();
-            self.thread_save_requested = false;
-        }
-        self.mcd.thread_update(&mut self.native);
-        self.update_thread();
-        self.process_pending_save_cells();
-        self.native.mcd_should_wait() && self.should_wait()
+        self.begin_pass();
+        self.library.get();
+        self.finish_pass().unwrap_or(false)
+    }
+
+    /// Starts the pass of [`Self::thread_step`]; it is over when this
+    /// returns, unless the library has a thread for it
+    /// ([`Library::run_in_thread`]).
+    pub fn begin_pass(&mut self) {
+        self.library.get();
+        self.finish_pass();
+        let pass = Pass {
+            client: self.client,
+            save: std::mem::take(&mut self.thread_save_requested),
+            save_cells: std::mem::take(&mut self.pending_save_cells),
+            last_save_cell_ms: std::mem::take(&mut self.last_save_cell_ms),
+            waiting: false,
+        };
+        self.library.run(pass);
+    }
+
+    /// Whether the pass is still running.
+    pub fn is_pass_running(&mut self) -> bool {
+        self.library.is_busy()
+    }
+
+    /// Takes in the pass that is over, if there is one: whether the thread
+    /// would now wait.
+    pub fn finish_pass(&mut self) -> Option<bool> {
+        let pass = self.library.take_pass()?;
+        self.pending_save_cells.extend(pass.save_cells);
+        self.last_save_cell_ms = pass.last_save_cell_ms;
+        Some(pass.waiting)
     }
 
     /// `dbgSpawnTimeToZero` (single player).
     pub fn dbg_spawn_time_to_zero(&mut self, cx: i32, cy: i32) {
-        self.native.n_debug_command(3, cx, cy);
+        self.library.get().n_debug_command(3, cx, cy);
     }
 
     /// `dbgClearZombies` (single player).
     pub fn dbg_clear_zombies(&mut self, cx: i32, cy: i32) {
-        self.native.n_debug_command(4, cx, cy);
+        self.library.get().n_debug_command(4, cx, cy);
     }
 
     /// `dbgSpawnNow` (single player).
     pub fn dbg_spawn_now(&mut self, cx: i32, cy: i32) {
-        self.native.n_debug_command(5, cx, cy);
+        self.library.get().n_debug_command(5, cx, cy);
     }
 
     /// `save()`.
@@ -967,7 +976,7 @@ impl<H: Copy + Eq> ZombiePopulationManager<H> {
         if self.client {
             return;
         }
-        self.native.n_save();
+        self.library.get().n_save();
     }
 
     /// `stop()`.
@@ -976,7 +985,8 @@ impl<H: Copy + Eq> ZombiePopulationManager<H> {
             return;
         }
         self.stopped = true;
-        self.native.n_stop();
+        self.library.get().n_stop();
+        self.finish_pass();
         self.real_zombies.clear();
         self.pending_save_cells.clear();
         self.last_save_cell_ms.clear();
@@ -998,6 +1008,52 @@ impl<H: Copy + Eq> ZombiePopulationManager<H> {
 
     pub fn spawn_origins(&self) -> &[SpawnOrigin] {
         &self.spawn_origins
+    }
+}
+
+/// One pass of `MCDThread.runInner` and what it needs of the Java side.
+pub(crate) struct Pass {
+    client: bool,
+    /// `MCDThread.save`.
+    save: bool,
+    /// `pendingSaveCells`, and when each cell was last saved.
+    save_cells: BTreeSet<i32>,
+    last_save_cell_ms: HashMap<i32, i64>,
+    /// Whether the thread would wait after the pass.
+    waiting: bool,
+}
+
+impl Pass {
+    pub(crate) fn run(&mut self, n: &mut Native) {
+        n.gs.pass_time = Some(n.gs.now());
+        if self.save {
+            n.mcd_save();
+            if !self.client {
+                n.n_save();
+            }
+        }
+        n.mcd_n_update();
+        n.n_update_thread();
+        self.process_pending_save_cells(n);
+        self.waiting = n.mcd_should_wait() && n.n_should_wait();
+        n.gs.pass_time = None;
+    }
+
+    /// `processPendingSaveCells`.
+    fn process_pending_save_cells(&mut self, n: &mut Native) {
+        if self.client || self.save_cells.is_empty() {
+            return;
+        }
+        let now = n.gs.now();
+        let keys: Vec<i32> = self.save_cells.iter().copied().collect();
+        for key in keys {
+            if now - self.last_save_cell_ms.get(&key).copied().unwrap_or(0) < SAVE_CELL_INTERVAL_MS {
+                continue;
+            }
+            self.save_cells.remove(&key);
+            self.last_save_cell_ms.insert(key, now);
+            n.n_save_cell(key >> 16, (key & 0xFFFF) as i16 as i32);
+        }
     }
 }
 

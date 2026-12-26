@@ -139,11 +139,12 @@ pub struct PopulationFrame<'a, H> {
     pub real_zombies: &'a [RealZombieInfo<H>],
 }
 
-/// `MapCollisionData.MCDThread` run in line: a pass (`runInner`) every
+/// `MapCollisionData.MCDThread`: a pass (`runInner`) every
 /// [`WORKER_PERIOD_MS`] while it has work; once the library and the
 /// collision grid say it should wait it sleeps until the main thread
 /// notifies it (data for the thread, or `MapCollisionData.updateMain`'s
-/// ten-second wake-up).
+/// ten-second wake-up). The passes run in line, or in their own thread after
+/// [`WorldPopulation::run_in_thread`].
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PopulationWorker {
     /// `thread.isAlive()` (started by `startGame`).
@@ -162,6 +163,13 @@ impl PopulationWorker {
         self.waiting = false;
     }
 
+    /// Takes in the pass that is over, if there is one.
+    fn finish<H: Copy + Eq>(&mut self, pm: &mut ZombiePopulationManager<H>) {
+        if let Some(waiting) = pm.finish_pass() {
+            self.waiting = waiting;
+        }
+    }
+
     /// Runs the passes the thread would have run by `now`: at most one, as
     /// the thread runs at 10 fps and the game at 30 or more.
     pub fn run<H: Copy + Eq>(&mut self, pm: &mut ZombiePopulationManager<H>, now: i64) {
@@ -170,7 +178,8 @@ impl PopulationWorker {
         }
         self.next_pass_ms = now + WORKER_PERIOD_MS;
         self.passes += 1;
-        self.waiting = pm.thread_step();
+        pm.begin_pass();
+        self.finish(pm);
     }
 }
 
@@ -216,7 +225,7 @@ impl<H: Copy + Eq> WorldPopulation<H> {
         pm.last_stand = gs.last_stand;
         let mi = meta_init(meta);
         let client = pm.client;
-        pm.mcd.init(&mut pm.native, gs, &mi, client);
+        pm.mcd.init(pm.library.get(), gs, &mi, client);
         pm.init(
             (meta.min_x, meta.min_y, meta.width, meta.height),
             config,
@@ -228,8 +237,13 @@ impl<H: Copy + Eq> WorldPopulation<H> {
         }
     }
 
+    /// Runs the worker's passes in a thread of their own from now on.
+    pub fn run_in_thread(&mut self) {
+        self.manager.library.run_in_thread();
+    }
+
     fn now(&self) -> i64 {
-        self.manager.native.gs.now()
+        self.manager.library.now()
     }
 
     /// `doLoadGridsquare`'s `MapCollisionData.addChunkToWorld(chunk)` then
@@ -249,7 +263,11 @@ impl<H: Copy + Eq> WorldPopulation<H> {
         let new_chunk = chunk.add_zombies;
         let bits = chunk_collision_bits(cell, meta, m, wx, wy);
         let pm = &mut self.manager;
-        pm.mcd.add_chunk_to_world(&mut pm.native, wx, wy, &bits);
+        if !pm.mcd.client {
+            pm.library.tell(move |n| {
+                let _ = n.mcd_chunk_update_task(wx, wy, &bits);
+            });
+        }
         pm.add_chunk_to_world(wx, wy, new_chunk);
     }
 
@@ -286,7 +304,7 @@ impl<H: Copy + Eq> WorldPopulation<H> {
         }
         self.main_update(host, frame)?;
         let pm = &mut self.manager;
-        pm.mcd.thread_update(&mut pm.native);
+        pm.mcd.thread_update(pm.library.get());
         pm.update_thread();
         self.main_update(host, frame)?;
         self.worker.started = true;
@@ -299,7 +317,9 @@ impl<H: Copy + Eq> WorldPopulation<H> {
     /// `GameTime.isGamePaused()` or the current state is not `IngameState`.
     pub fn update_game_state(&mut self, no_save: bool, paused: bool) {
         let pm = &mut self.manager;
-        pm.mcd.update_game_state(&mut pm.native, no_save, paused);
+        if pm.mcd.no_save != no_save || pm.mcd.paused != paused {
+            pm.mcd.update_game_state(pm.library.get(), no_save, paused);
+        }
     }
 
     fn main_update<P: PopulationHost<Zombie = H>>(
@@ -332,6 +352,10 @@ impl<H: Copy + Eq> WorldPopulation<H> {
     /// pass if it is due. `Err` is the exception creating a real zombie
     /// threw: the rest of `updateMain` is skipped, but the worker pass still
     /// runs, because in the original it is a separate thread.
+    ///
+    /// With the passes in their thread, a frame that comes while one is at
+    /// work leaves it alone: the next one has what the library hands over
+    /// and gives it what is new.
     pub fn update<P: PopulationHost<Zombie = H>>(
         &mut self,
         host: &mut P,
@@ -340,6 +364,10 @@ impl<H: Copy + Eq> WorldPopulation<H> {
         if self.manager.client {
             return Ok(());
         }
+        if self.manager.is_pass_running() {
+            return Ok(());
+        }
+        self.worker.finish(&mut self.manager);
         let main = self.main_update(host, frame);
         let now = self.now();
         self.worker.run(&mut self.manager, now);
@@ -355,14 +383,14 @@ impl<H: Copy + Eq> WorldPopulation<H> {
             return;
         }
         pm.update_real_zombies(real_zombies);
-        pm.native.mcd_save();
+        pm.library.get().mcd_save();
         pm.save();
     }
 
     /// `MapCollisionData.stop()` then `ZombiePopulationManager.stop()`.
     pub fn stop(&mut self) {
         let pm = &mut self.manager;
-        pm.mcd.stop(&mut pm.native);
+        pm.mcd.stop(pm.library.get());
         pm.stop();
         self.worker.started = false;
     }

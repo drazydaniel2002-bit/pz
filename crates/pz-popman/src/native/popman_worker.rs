@@ -1,6 +1,9 @@
 // The worker half of the library (`popman::ManagerWorker` and friends).
 // Included into `popman.rs`.
 
+/// The place in the worker's list of a virtual zombie that has gone away.
+const RETIRED: VzId = VzId::MAX;
+
 impl Native {
     // ---- virtual zombie movement ------------------------------------------
 
@@ -111,7 +114,7 @@ impl Native {
 
     /// `VirtualZombie::DoCollide(mode)`.
     fn vz_do_collide(&mut self, v: VzId, mode: i32) -> bool {
-        let vz = self.vzs[v as usize].clone();
+        let vz = &self.vzs[v as usize];
         let (s0, s1) = vz.last;
         let (s3, s2) = vz.next;
         let lx = ffloor(s0);
@@ -394,7 +397,9 @@ impl Native {
 
     /// The common tail of `VirtualZombie::updateThread` when the virtual
     /// zombie goes away: unhook it, recycle it and drop it from the list.
-    fn vz_retire(&mut self, v: VzId, idx: i32) -> i32 {
+    /// The list closes up once, after the pass over it: a noise makes
+    /// thousands go away together.
+    fn vz_retire(&mut self, v: VzId, idx: usize) {
         {
             let vz = &mut self.vzs[v as usize];
             vz.zombie = None;
@@ -407,16 +412,12 @@ impl Native {
         vz.sound = None;
         vz.is_real = false;
         self.vz_free.push(v);
-        if idx >= 0 && (idx as usize) < self.worker.vzs.len() {
-            self.worker.vzs.remove(idx as usize);
-        }
+        self.worker.vzs[idx] = RETIRED;
         self.worker.vz_dirty = true;
-        idx - 1
     }
 
-    /// `VirtualZombie::updateThread(index)`: returns the index to continue
-    /// from.
-    fn vz_update_thread(&mut self, v: VzId, idx: i32) -> i32 {
+    /// `VirtualZombie::updateThread(index)`.
+    fn vz_update_thread(&mut self, v: VzId, idx: usize) {
         if self.vzs[v as usize].cell.is_none() {
             self.vz_update_current_cell(v);
         }
@@ -425,7 +426,8 @@ impl Native {
             let (fx, fy) = (ffloor(x), ffloor(y));
             if self.worker.cells[c].is_chunk_loaded_world(fx, fy) && !self.on_edge_of_loaded_area(fx, fy) {
                 self.vz_pass_to_main(v, true);
-                return self.vz_retire(v, idx);
+                self.vz_retire(v, idx);
+                return;
             }
         }
         let pos = self.leader_pos(v);
@@ -445,31 +447,32 @@ impl Native {
             self.vz_update_current_cell(v);
             true
         };
-        let Some(c) = self.vzs[v as usize].cell else { return idx };
+        let Some(c) = self.vzs[v as usize].cell else { return };
         self.load_if_needed(c);
         let (x, y) = self.leader_pos(v);
         let (fx, fy) = (ffloor(x), ffloor(y));
         if !collided {
             let vz = &mut self.vzs[v as usize];
             if vz.sound.is_none() {
-                return idx;
+                return;
             }
             if ffloor(vz.last.0) == fx && ffloor(vz.last.1) == fy {
-                return idx;
+                return;
             }
             vz.sound_steps = vz.sound_steps.wrapping_add(1);
             if (vz.sound_steps as i32) < self.worker.config.follow_sound_distance {
-                return idx;
+                return;
             }
         } else {
             let c = self.vzs[v as usize].cell.unwrap();
             if self.worker.cells[c].is_chunk_loaded_world(fx, fy) && self.on_edge_of_loaded_area(fx, fy) {
                 self.vz_pass_to_main(v, false);
-                return self.vz_retire(v, idx);
+                self.vz_retire(v, idx);
+                return;
             }
         }
         if !self.worker.aggro_targets.is_empty() && self.closest_aggro_target(fx, fy).is_some() {
-            return idx;
+            return;
         }
         if let Some(c2) = self.cell_from_world(fx, fy) {
             self.load_if_needed(c2);
@@ -491,7 +494,7 @@ impl Native {
                 self.worker.cells[c2].stored = self.worker.cells[c2].stored.wrapping_add(members.len() as i16);
             }
         }
-        self.vz_retire(v, idx)
+        self.vz_retire(v, idx);
     }
 
     // ---- worker queries ------------------------------------------------------
@@ -1111,9 +1114,12 @@ impl Native {
                     let (fx, fy) = (ffloor(lx), ffloor(ly));
                     let ox = (if fx < 0 { fx + 7 } else { fx }) & !7;
                     let oy = (if fy < 0 { fy + 7 } else { fy }) & !7;
-                    let mut ff = std::mem::replace(&mut self.ff_sound, FloodFill::new(0));
-                    self.flood_one_chunk(&mut ff, fx, fy, ox, oy);
                     li += 1;
+                    let mut ff = std::mem::replace(&mut self.ff_sound, FloodFill::new(0));
+                    // Where it can walk to only matters to who may go along.
+                    if li < cand.len() {
+                        self.flood_one_chunk(&mut ff, fx, fy, ox, oy);
+                    }
                     let mut m = li;
                     while m < cand.len() {
                         let r = self.zombies[cand[m] as usize];
@@ -1453,11 +1459,12 @@ impl Native {
             }
             return;
         }
-        let mut i = 0i32;
-        while (i as usize) < self.worker.vzs.len() {
-            let v = self.worker.vzs[i as usize];
-            i = self.vz_update_thread(v, i) + 1;
+        let mut i = 0usize;
+        while i < self.worker.vzs.len() {
+            self.vz_update_thread(self.worker.vzs[i], i);
+            i += 1;
         }
+        self.worker.vzs.retain(|&v| v != RETIRED);
         for &d in &b.debug {
             self.exec_debug(d);
         }

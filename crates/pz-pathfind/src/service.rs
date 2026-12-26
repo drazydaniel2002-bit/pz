@@ -12,7 +12,7 @@
 //! time and collects finished requests in `updateMain()` once per frame, so
 //! how many frames a request takes depends on wall-clock timing.
 //!
-//! [`PathfindService`] runs both halves on the caller's thread:
+//! [`PathfindService`] starts with both halves on the caller's thread:
 //! [`PathfindService::update_thread`] is one pass of `updateThread()` and
 //! [`PathfindService::update_main`] is `updateMain()`. The order of work
 //! inside a pass (at most 10 chunk updates, then all square, vehicle and
@@ -23,9 +23,14 @@
 //! ([`PathfindService::has_thread_work`], the inverse of `shouldWait()`),
 //! and `update_main()` every frame. Running `update_thread()` right before
 //! `update_main()` every frame gives the shortest latency the game can
-//! produce. No real-thread wrapper is provided: the world, the queues and
-//! the request map would all have to be shared, and nothing in the port
-//! needs it yet.
+//! produce.
+//!
+//! After [`PathfindService::run_in_thread`] the passes run in a thread of
+//! their own, as in the game, with the game's 50 ms between them: a search
+//! that finds no way looks through everything there is, for milliseconds,
+//! and must not hold a frame up. Nothing is shared: a pass leaves with the
+//! native world and its part of the queues, and `update_thread()` picks both
+//! up when it is back. Requests made or cancelled meanwhile stay here.
 //!
 //! # Differences from the Java side
 //!
@@ -45,7 +50,10 @@
 //!   `PolygonalMap2`, which is not ported) and rendering are left out.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use pz_world::chunk::{IsoChunk, IsoGridSquare};
 use pz_world::{GetSquare, IsoDirections};
@@ -65,6 +73,8 @@ pub const PATH_BUFFER_CAPACITY: usize = 3072;
 pub const CHUNK_UPDATES_PER_PASS: usize = 10;
 /// `updateThread`: requests per pass.
 pub const REQUESTS_PER_PASS: usize = 2;
+/// `PathfindNativeThread.sync`: from one pass to the next in the thread.
+pub const TIME_BETWEEN_PASSES: Duration = Duration::from_millis(50);
 
 /// Names the `IPathfinder` (usually a `PathFindBehavior2`) a request reports
 /// to.
@@ -214,6 +224,15 @@ impl RequestQueue {
             _ => self.other.push_back(id),
         }
     }
+
+    /// Puts back what [`Self::remove_first`] gave.
+    fn put_back(&mut self, id: RequestId, queue: u8) {
+        match queue {
+            1 => self.player.push_front(id),
+            2 => self.aggro_zombie.push_front(id),
+            _ => self.other.push_front(id),
+        }
+    }
 }
 
 /// The square-update input of one running pathfinder. Chunk streaming and
@@ -253,10 +272,61 @@ impl SquareChanges {
     }
 }
 
-/// `PathfindNative` plus `PathfindNativeThread`, single-threaded (see the
-/// module doc).
-pub struct PathfindService {
+/// What only the worker touches.
+struct Native {
     world: World,
+    path_buffer: Vec<u8>,
+}
+
+/// The part of the queues a pass takes, and what became of it.
+#[derive(Default)]
+struct Pass {
+    chunk_tasks: VecDeque<ChunkTask>,
+    square_tasks: VecDeque<SquareTask>,
+    vehicle_tasks: VecDeque<VehicleTask>,
+    /// `None`: cancelled before its turn.
+    requests: Vec<(RequestId, Option<PendingRequest>)>,
+    report: ThreadPass,
+}
+
+/// `PathfindNativeThread`.
+struct Worker {
+    work: Sender<(Box<Native>, Pass)>,
+    done: Receiver<(Box<Native>, Pass)>,
+    handle: JoinHandle<()>,
+}
+
+impl Worker {
+    fn start() -> std::io::Result<Self> {
+        let (work, inbox) = std::sync::mpsc::channel::<(Box<Native>, Pass)>();
+        let (outbox, done) = std::sync::mpsc::channel();
+        let handle = std::thread::Builder::new().name("PathfindNativeThread".into()).spawn(move || {
+            while let Ok((mut native, mut pass)) = inbox.recv() {
+                native.run(&mut pass);
+                if outbox.send((native, pass)).is_err() {
+                    break;
+                }
+            }
+        })?;
+        Ok(Worker { work, done, handle })
+    }
+
+    /// The thread is gone, and the native world with it: its panic goes on here.
+    fn died(self) -> ! {
+        match self.handle.join() {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(()) => unreachable!("the pathfinding thread ends with its channels"),
+        }
+    }
+}
+
+/// `PathfindNative` plus `PathfindNativeThread` (see the module doc).
+pub struct PathfindService {
+    /// `None` while [`Self::thread`] has it.
+    native: Option<Box<Native>>,
+    thread: Option<Worker>,
+    /// When the thread's last pass began.
+    began: Option<Instant>,
     chunk_tasks: VecDeque<ChunkTask>,
     square_changes: SquareChanges,
     vehicle_tasks: VecDeque<VehicleTask>,
@@ -270,7 +340,6 @@ pub struct PathfindService {
     /// `PathfindNative.vehicleState`: the last `polyPlusRadius` sent, by
     /// `vehicleId`.
     vehicle_state: HashMap<i16, VehiclePoly>,
-    path_buffer: Vec<u8>,
 }
 
 impl PathfindService {
@@ -278,7 +347,12 @@ impl PathfindService {
     /// height, GameServer.server)` and a fresh worker.
     pub fn new(min_x: i32, min_y: i32, width: i32, height: i32, is_server: bool) -> Self {
         PathfindService {
-            world: World::new(min_x, min_y, width, height, is_server),
+            native: Some(Box::new(Native {
+                world: World::new(min_x, min_y, width, height, is_server),
+                path_buffer: Vec::new(),
+            })),
+            thread: None,
+            began: None,
             chunk_tasks: VecDeque::new(),
             square_changes: SquareChanges::default(),
             vehicle_tasks: VecDeque::new(),
@@ -289,25 +363,46 @@ impl PathfindService {
             live: HashMap::new(),
             next_request: 0,
             vehicle_state: HashMap::new(),
-            path_buffer: Vec::new(),
         }
     }
 
-    /// The native world.
-    pub fn world(&self) -> &World {
-        &self.world
+    /// Runs the passes in their own thread from now on (see the module
+    /// doc). Without a thread to be had, all stays as it was.
+    pub fn run_in_thread(&mut self) {
+        if self.thread.is_none() {
+            match Worker::start() {
+                Ok(t) => self.thread = Some(t),
+                Err(e) => eprintln!("ERROR: PathfindNativeThread: {e}"),
+            }
+        }
     }
 
-    /// The native world, mutably (for tests and tools; the game only
-    /// touches it from the worker).
+    /// Waits for the pass the thread is at, if any.
+    pub fn wait(&mut self) -> ThreadPass {
+        if self.native.is_some() {
+            return ThreadPass::default();
+        }
+        let back = self.thread.as_ref().and_then(|t| t.done.recv().ok());
+        self.back(back)
+    }
+
+    /// The native world (for tests and tools; the game only touches it from
+    /// the worker). It is not here while the thread is at a pass:
+    /// [`Self::wait`] first.
+    pub fn world(&self) -> &World {
+        &self.native.as_ref().expect("the pathfinding thread is at work").world
+    }
+
+    /// [`Self::world`], mutably.
     pub fn world_mut(&mut self) -> &mut World {
-        &mut self.world
+        &mut self.native.as_mut().expect("the pathfinding thread is at work").world
     }
 
     /// `PathfindNative.stop()` without destroying the world:
     /// `PathfindNativeThread.cleanup()` (drops every queued task and
     /// request) and the vehicle states.
     pub fn stop(&mut self) {
+        self.wait();
         self.chunk_tasks.clear();
         self.square_changes.0.lock().unwrap().tasks.clear();
         self.vehicle_tasks.clear();
@@ -539,27 +634,142 @@ impl PathfindService {
     /// `update()`, then up to [`REQUESTS_PER_PASS`] requests by priority.
     /// A cancelled request is passed straight back and does not count
     /// against the limit.
+    ///
+    /// After [`Self::run_in_thread`]: picks up the pass the thread has
+    /// finished, if any (it is the one returned), and gives it the next when
+    /// there is something to do and [`TIME_BETWEEN_PASSES`] has gone by.
     pub fn update_thread(&mut self) -> ThreadPass {
-        let mut pass = ThreadPass::default();
-        if let Err(e) = self.run_tasks(&mut pass) {
-            pass.error = Some(e);
-            return pass;
+        if self.thread.is_none() {
+            let mut pass = self.next_pass();
+            self.native.as_mut().expect("no thread has it").run(&mut pass);
+            return self.finish(pass);
+        }
+        let mut report = ThreadPass::default();
+        if self.native.is_none() {
+            let back = match self.thread.as_ref().unwrap().done.try_recv() {
+                Err(TryRecvError::Empty) => return report,
+                back => back.ok(),
+            };
+            report = self.back(back);
+        }
+        // A hair early rather than a frame late.
+        let early = |t: Instant| t.elapsed() + Duration::from_millis(1) < TIME_BETWEEN_PASSES;
+        if self.has_thread_work() && !self.began.is_some_and(early) {
+            self.began = Some(Instant::now());
+            let pass = self.next_pass();
+            let native = self.native.take().expect("the thread has nothing to do");
+            if self.thread.as_ref().unwrap().work.send((native, pass)).is_err() {
+                self.back(None);
+            }
+        }
+        report
+    }
+
+    /// The thread is back from a pass, or `None`: it died.
+    fn back(&mut self, back: Option<(Box<Native>, Pass)>) -> ThreadPass {
+        match back {
+            Some((native, pass)) => {
+                self.native = Some(native);
+                self.finish(pass)
+            }
+            None => self.thread.take().expect("only the thread takes the world").died(),
+        }
+    }
+
+    /// Takes the next pass's part off the queues.
+    fn next_pass(&mut self) -> Pass {
+        let mut pass = Pass::default();
+        let mut update = CHUNK_UPDATES_PER_PASS;
+        while update > 0 {
+            let Some(task) = self.chunk_tasks.pop_front() else { break };
+            update -= usize::from(matches!(task, ChunkTask::Update { .. }));
+            pass.chunk_tasks.push_back(task);
+        }
+        pass.square_tasks = std::mem::take(&mut self.square_changes.0.lock().unwrap().tasks);
+        pass.vehicle_tasks = std::mem::take(&mut self.vehicle_tasks);
+        while let Some((id, queue)) = self.request_tasks.pop_front() {
+            pass.report.request_tasks += 1;
+            self.requests.add(id, queue);
+        }
+        let mut left = REQUESTS_PER_PASS;
+        while left > 0 {
+            let Some(id) = self.requests.remove_first() else { break };
+            let Some(r) = self.live.get(&id) else { continue };
+            left -= usize::from(!r.cancel);
+            pass.requests.push((id, (!r.cancel).then(|| r.clone())));
+        }
+        pass
+    }
+
+    /// Takes in what a pass did.
+    fn finish(&mut self, pass: Pass) -> ThreadPass {
+        let Pass { chunk_tasks, square_tasks, vehicle_tasks, requests, mut report } = pass;
+        // What an exception left undone waits for the next pass.
+        for t in chunk_tasks.into_iter().rev() {
+            self.chunk_tasks.push_front(t);
+        }
+        for t in vehicle_tasks.into_iter().rev() {
+            self.vehicle_tasks.push_front(t);
+        }
+        if !square_tasks.is_empty() {
+            let mut changes = self.square_changes.0.lock().unwrap();
+            for t in square_tasks.into_iter().rev() {
+                changes.tasks.push_front(t);
+            }
+        }
+        if report.error.is_some() {
+            for (id, _) in requests.into_iter().rev() {
+                if let Some(r) = self.live.get(&id) {
+                    self.requests.put_back(id, r.mover.queue);
+                }
+            }
+            return report;
+        }
+        for (id, searched) in requests {
+            if let (Some(s), Some(r)) = (searched, self.live.get_mut(&id)) {
+                r.path = s.path;
+                (r.target_x, r.target_y, r.target_z) = (s.target_x, s.target_y, s.target_z);
+            }
+            self.request_to_main.push_back(id);
+            report.requests.push(id);
+        }
+        report
+    }
+
+    /// The queued chunk tasks (for tests and diagnostics).
+    pub fn queued_chunk_tasks(&self) -> &VecDeque<ChunkTask> {
+        &self.chunk_tasks
+    }
+
+    /// Snapshot of the queued square tasks for diagnostics.
+    pub fn queued_square_tasks(&self) -> VecDeque<SquareTask> {
+        self.square_changes.0.lock().unwrap().tasks.clone()
+    }
+
+    /// The queued vehicle tasks.
+    pub fn queued_vehicle_tasks(&self) -> &VecDeque<VehicleTask> {
+        &self.vehicle_tasks
+    }
+
+    /// Movers with a request in flight (`requestMap` keys).
+    pub fn movers_with_requests(&self) -> HashSet<MoverId> {
+        self.request_map.keys().copied().collect()
+    }
+}
+
+impl Native {
+    /// `PathfindNativeThread.updateThread()` with what `pass` took.
+    fn run(&mut self, pass: &mut Pass) {
+        if let Err(e) = self.run_tasks(pass) {
+            pass.report.error = Some(e);
+            return;
         }
         self.world.update();
-        let mut left = REQUESTS_PER_PASS;
-        while let Some(id) = self.requests.remove_first() {
-            pass.requests.push(id);
-            let Some(mut r) = self.live.remove(&id) else {
-                continue;
-            };
-            if r.cancel {
-                self.live.insert(id, r);
-                self.request_to_main.push_back(id);
-                continue;
-            }
-            let found = self.find_path(&mut r).and_then(|()| {
+        for (_, r) in &mut pass.requests {
+            let Some(r) = r else { continue };
+            let found = self.find_path(r).and_then(|()| {
                 if !r.target_xyz.is_empty() {
-                    self.find_shortest_path_of_multiple(&mut r)
+                    self.find_shortest_path_of_multiple(r)
                 } else {
                     Ok(())
                 }
@@ -568,39 +778,24 @@ impl PathfindService {
                 // ExceptionLogger.logException(t); request.path.clear();
                 r.path.clear();
             }
-            self.live.insert(id, r);
-            self.request_to_main.push_back(id);
-            left -= 1;
-            if left == 0 {
-                break;
-            }
         }
-        pass
     }
 
-    fn run_tasks(&mut self, pass: &mut ThreadPass) -> Result<(), PathfindError> {
-        let mut update = CHUNK_UPDATES_PER_PASS;
-        while let Some(task) = self.chunk_tasks.pop_front() {
-            pass.chunk_tasks += 1;
+    fn run_tasks(&mut self, pass: &mut Pass) -> Result<(), PathfindError> {
+        while let Some(task) = pass.chunk_tasks.pop_front() {
+            pass.report.chunk_tasks += 1;
             match task {
                 ChunkTask::Update {
                     load_id,
                     wx,
                     wy,
                     buffer,
-                } => {
-                    self.world.update_chunk(load_id as i32, wx, wy, &buffer)?;
-                    update -= 1;
-                    if update == 0 {
-                        break;
-                    }
-                }
+                } => self.world.update_chunk(load_id as i32, wx, wy, &buffer)?,
                 ChunkTask::Remove { wx, wy } => self.world.remove_chunk(wx, wy)?,
             }
         }
-        let mut changes = self.square_changes.0.lock().unwrap();
-        for t in changes.tasks.drain(..) {
-            pass.square_tasks += 1;
+        for t in pass.square_tasks.drain(..) {
+            pass.report.square_tasks += 1;
             let u = t.update;
             self.world.update_square(
                 t.load_id as i32,
@@ -614,18 +809,13 @@ impl PathfindService {
                 u.slope_max,
             );
         }
-        drop(changes);
-        while let Some(t) = self.vehicle_tasks.pop_front() {
-            pass.vehicle_tasks += 1;
+        for t in pass.vehicle_tasks.drain(..) {
+            pass.report.vehicle_tasks += 1;
             match t {
                 VehicleTask::Add(v) => self.world.add_vehicle_typed(v),
                 VehicleTask::Update(v) => self.world.teleport_vehicle_typed(v),
                 VehicleTask::Remove(id) => self.world.remove_vehicle(id as i32),
             }
-        }
-        while let Some((id, queue)) = self.request_tasks.pop_front() {
-            pass.request_tasks += 1;
-            self.requests.add(id, queue);
         }
         Ok(())
     }
@@ -700,26 +890,6 @@ impl PathfindService {
         r.target_y = ty;
         r.target_z = tz;
         Ok(())
-    }
-
-    /// The queued chunk tasks (for tests and diagnostics).
-    pub fn queued_chunk_tasks(&self) -> &VecDeque<ChunkTask> {
-        &self.chunk_tasks
-    }
-
-    /// Snapshot of the queued square tasks for diagnostics.
-    pub fn queued_square_tasks(&self) -> VecDeque<SquareTask> {
-        self.square_changes.0.lock().unwrap().tasks.clone()
-    }
-
-    /// The queued vehicle tasks.
-    pub fn queued_vehicle_tasks(&self) -> &VecDeque<VehicleTask> {
-        &self.vehicle_tasks
-    }
-
-    /// Movers with a request in flight (`requestMap` keys).
-    pub fn movers_with_requests(&self) -> HashSet<MoverId> {
-        self.request_map.keys().copied().collect()
     }
 }
 
