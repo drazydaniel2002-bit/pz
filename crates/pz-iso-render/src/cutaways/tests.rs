@@ -44,7 +44,7 @@ fn from_scratch(world: &dyn CutawayWorld, player: &CutawayPlayer) -> Naive {
         ..Default::default()
     };
     st.points_of_interest = points_of_interest(world, player, psq);
-    calculate_buildings_to_collapse(world, &mut st);
+    calculate_buildings_to_collapse(world, &mut Occluders::default(), &mut st);
     st.cutaway_room_ids = cutaway_rooms_for_player(world, player, psq);
     let chunks = world.on_screen_chunks();
     let mut orphans = OrphanCache::default();

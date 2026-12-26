@@ -3,8 +3,6 @@
 //! `getCurrentState`, `isCurrentState`, `setDefaultState`, the
 //! action-state-changed callback, `getStateMachineParams`).
 
-use std::collections::HashMap;
-
 use pz_anim::AnimEventRecord;
 
 use super::action::{ActionContext, ActionGroup};
@@ -82,7 +80,7 @@ pub struct StateMachineComponent<I: 'static> {
     /// `defaultState` (`GenericDefaultState` from the constructor).
     pub default_state: Option<StateRef<I>>,
     /// `aiStateMap` (lowercase action state name to AI state).
-    pub ai_state_map: HashMap<String, StateRef<I>>,
+    pub ai_state_map: super::AiStates<I>,
     /// `stateMachineParams`.
     pub params: StateParams,
     /// `actionContext`.
@@ -98,7 +96,7 @@ impl<I: 'static> Default for StateMachineComponent<I> {
         StateMachineComponent {
             machine: StateMachine::default(),
             default_state: Some(crate::character::states::generic_default::instance()),
-            ai_state_map: HashMap::new(),
+            ai_state_map: Default::default(),
             params: StateParams::default(),
             action_context: ActionContext::new(),
             anim_state_hook: None,
@@ -322,12 +320,12 @@ impl<I: 'static> GameCharacter<I> {
 
     /// `registerAIState(name, state)`.
     pub fn register_ai_state(&mut self, name: &str, s: StateRef<I>) {
-        self.state.ai_state_map.insert(name.to_lowercase(), s);
+        std::rc::Rc::make_mut(&mut self.state.ai_state_map).insert(name.to_lowercase(), s);
     }
 
     /// `clearAIStateMap()`.
     pub fn clear_ai_state_map(&mut self) {
-        self.state.ai_state_map.clear();
+        self.state.ai_state_map = Default::default();
     }
 
     /// `tryGetAIState(name)`.

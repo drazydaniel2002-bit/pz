@@ -676,6 +676,10 @@ impl CutawayWorld for RenderWorld {
         self.squares.top()
     }
 
+    fn changes(&self) -> Option<u64> {
+        Some(self.changes)
+    }
+
     fn building(&self, id: BuildingId) -> Option<BuildingDef> {
         self.buildings.get(&id).copied()
     }

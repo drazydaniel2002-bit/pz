@@ -145,6 +145,19 @@ impl ModelResources for AssetResources {
         mesh
     }
 
+    fn look_at_mesh(&self, name: &str, is_static: bool, look: &mut dyn FnMut(&LoadedMesh)) {
+        let i = usize::from(is_static);
+        if let Some(m) = self.spelled_meshes.borrow().get(name).and_then(|m| m[i].as_ref()) {
+            if let Some(m) = m {
+                look(m);
+            }
+            return;
+        }
+        if let Some(m) = self.mesh(name, is_static) {
+            look(&m);
+        }
+    }
+
     fn texture(&self, source: &TextureSource) -> Option<Texture> {
         match source {
             TextureSource::File(name) => self.texture_file(name),

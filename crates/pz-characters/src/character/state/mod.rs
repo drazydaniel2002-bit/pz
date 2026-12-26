@@ -52,6 +52,9 @@ pub use machine::{StateMachine, StateMachineComponent, SubstateSlot};
 pub use params::{Param, StateParams};
 pub use vars::{CharVar, CharacterVars, ClimbData};
 
+use std::collections::HashMap;
+use std::rc::Rc;
+
 use pz_anim::AnimEventRecord;
 
 use super::GameCharacter;
@@ -262,11 +265,17 @@ impl<I: 'static> State<I> for OpaqueState {
 /// classes): ported states first, then stand-ins.
 pub struct StateRegistry<I: 'static> {
     states: rustc_hash::FxHashMap<&'static str, StateRef<I>>,
+    /// The `aiStateMap`s made so far, by the address of their last list.
+    maps: rustc_hash::FxHashMap<usize, AiStates<I>>,
 }
+
+/// `aiStateMap` (lowercase action state name to AI state), the same one for
+/// all the characters of a kind until one registers a state of its own.
+pub type AiStates<I> = Rc<HashMap<String, StateRef<I>>>;
 
 impl<I: 'static> Default for StateRegistry<I> {
     fn default() -> Self {
-        StateRegistry { states: Default::default() }
+        StateRegistry { states: Default::default(), maps: Default::default() }
     }
 }
 
@@ -282,6 +291,20 @@ impl<I: 'static> StateRegistry<I> {
 
     pub fn add(&mut self, s: StateRef<I>) {
         self.states.insert(s.id().0, s);
+        self.maps.clear();
+    }
+
+    /// The map of the states in `lists` of names and classes, of which the
+    /// last says which map it is.
+    pub fn ai_states(&mut self, lists: &[&'static [(&'static str, &'static str)]]) -> AiStates<I> {
+        let key = lists.last().map_or(0, |l| l.as_ptr() as usize);
+        if let Some(m) = self.maps.get(&key) {
+            return m.clone();
+        }
+        let map = lists.iter().flat_map(|l| l.iter()).map(|(name, class)| (name.to_lowercase(), self.get_or_opaque(class)));
+        let map: AiStates<I> = Rc::new(map.collect());
+        self.maps.insert(key, map.clone());
+        map
     }
 
     /// The singleton of `class` (`a.b.C` or `a/b/C`); classes without a

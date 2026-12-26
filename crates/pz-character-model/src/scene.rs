@@ -16,11 +16,16 @@ use crate::render::{render_character, CharacterFrame, ModelResources};
 /// `Model.vectorToWorldCoords(x, y, z, angle, vec)`: a model-space vector
 /// of a character at `(x, y, z)` drawn at `angle` in world coordinates.
 pub fn vector_to_world(x: f32, y: f32, z: f32, angle: f32, v: [f32; 3]) -> [f32; 3] {
+    let a = angle as f64;
+    turned_to_world(x, y, z, (a.sin(), a.cos()), v)
+}
+
+/// [`vector_to_world`] by the angle's sine and cosine.
+fn turned_to_world(x: f32, y: f32, z: f32, (sin, cos): (f64, f64), v: [f32; 3]) -> [f32; 3] {
     // Vector3.rotatey after mirroring x.
     let (vx, vz) = (-v[0] as f64, v[2] as f64);
-    let a = angle as f64;
-    let rx = (vx * a.cos() - vz * a.sin()) as f32;
-    let rz = (vx * a.sin() + vz * a.cos()) as f32;
+    let rx = (vx * cos - vz * sin) as f32;
+    let rz = (vx * sin + vz * cos) as f32;
     // y and z swap: model up is world z.
     [rx * 1.5 + x, rz * 1.5 + y, v[1] * 0.612_372_34 + z]
 }
@@ -34,15 +39,19 @@ pub fn bone_to_world(
     animal_size: f32,
     bone: i32,
 ) -> [f32; 3] {
+    vector_to_world(x, y, z, player.rendered_angle(), bone_place(player, animal_size, bone))
+}
+
+/// Where a bone is in model space.
+fn bone_place(player: &AnimationPlayer, animal_size: f32, bone: i32) -> [f32; 3] {
     // getModelTransformAt(-1) is out of range in the original too; every
     // body has the bones asked for.
     let m = player.model_transform(bone.max(0) as usize);
-    let v = [
+    [
         m.m03 * animal_size,
         m.m13 * animal_size,
         m.m23 * animal_size,
-    ];
-    vector_to_world(x, y, z, player.rendered_angle(), v)
+    ]
 }
 
 /// `IsoGameCharacter.closestpointonline` (in doubles).
@@ -73,15 +82,11 @@ pub fn shadow_params(
 ) -> ShadowParams {
     let mut sp = ShadowParams::default();
     let Some(p) = player else { return sp };
+    let turn = p.rendered_angle() as f64;
+    let turn = (turn.sin(), turn.cos());
     let bone = |name: &str| {
-        bone_to_world(
-            p,
-            0.0,
-            0.0,
-            0.0,
-            animal_size,
-            p.skinning_bone_index(name, -1),
-        )
+        let v = bone_place(p, animal_size, p.skinning_bone_index(name, -1));
+        turned_to_world(0.0, 0.0, 0.0, turn, v)
     };
     let mut points = [
         bone("Bip01_Head"),

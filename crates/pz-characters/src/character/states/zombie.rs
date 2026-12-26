@@ -1669,12 +1669,8 @@ impl<I: 'static> GameCharacter<I> {
     /// `IsoZombie.initializeStates()`: clears the map and registers the
     /// zombie's states (crawler or walker) from `registry`.
     pub fn initialize_zombie_states(&mut self, registry: &mut crate::character::state::StateRegistry<I>) {
-        self.clear_ai_state_map();
         let rest = if self.vars.crawling { AI_CRAWLER } else { AI_WALKER };
-        for (name, class) in AI_COMMON.iter().chain(rest.iter()) {
-            let s = registry.get_or_opaque(class);
-            self.register_ai_state(name, s);
-        }
+        self.state.ai_state_map = registry.ai_states(&[AI_COMMON, rest]);
         self.set_default_state_to(Some(super::generic_default::instance()));
     }
 

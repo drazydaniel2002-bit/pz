@@ -60,13 +60,10 @@ impl ModelCamera {
     }
 
     /// The model-view for a model at world `(ox, oy, oz)`.
-    // The original writes the angles as float literals.
-    #[allow(clippy::approx_constant)]
     pub fn model_view(&self, ox: f32, oy: f32, oz: f32, basis: ModelBasis) -> Mat4 {
-        let ts = iso::TILE_SCALE as f32 / 2.0;
         let mv = match self.view3d {
             Some(view) => view.translate(-(ox - self.cx), (oz - self.cz) * LEVEL_HEIGHT, -(oy - self.cy)),
-            None => self.iso_model_view(ox, oy, oz, ts),
+            None => self.iso_model_view(ox, oy, oz),
         };
         match basis {
             ModelBasis::Character { angle } => mv.scale(-1.5, 1.5, 1.5).rotate_y(angle + std::f32::consts::PI).translate(0.0, -0.48, 0.0),
@@ -74,20 +71,25 @@ impl ModelCamera {
         }
     }
 
-    #[allow(clippy::approx_constant)]
-    fn iso_model_view(&self, ox: f32, oy: f32, oz: f32, ts: f32) -> Mat4 {
-        Mat4::scaling(core_scale())
-            .scale(ts, ts, ts)
-            .rotate_x(0.523_598_8)
-            .rotate_y(2.356_194_5)
-            .translate(-(ox - self.cx), (oz - self.cz) * LEVEL_HEIGHT, -(oy - self.cy))
+    fn iso_model_view(&self, ox: f32, oy: f32, oz: f32) -> Mat4 {
+        // The same for every model of every frame. The original writes the
+        // angles as float literals.
+        #[allow(clippy::approx_constant)]
+        static ISO: std::sync::LazyLock<Mat4> = std::sync::LazyLock::new(|| {
+            let ts = iso::TILE_SCALE as f32 / 2.0;
+            Mat4::scaling(core_scale())
+                .scale(ts, ts, ts)
+                .rotate_x(0.523_598_8)
+                .rotate_y(2.356_194_5)
+        });
+        ISO.translate(-(ox - self.cx), (oz - self.cz) * LEVEL_HEIGHT, -(oy - self.cy))
     }
 
     /// What this camera shows.
     pub fn frustum(&self) -> Frustum {
         let view = match self.view3d {
             Some(view) => view,
-            None => self.iso_model_view(self.cx, self.cy, self.cz, iso::TILE_SCALE as f32 / 2.0),
+            None => self.iso_model_view(self.cx, self.cy, self.cz),
         };
         let m = self.projection.mul_mat(&view).0;
         let row = |i: usize| -> [f32; 4] { std::array::from_fn(|c| m[c][i]) };
@@ -223,7 +225,7 @@ mod tests {
                 let (x, y, z) = (60.0 + (i % 80) as f32, 160.0 + (i / 80 % 80) as f32, (i / 6400) as f32);
                 let view = match mc.view3d {
                     Some(v) => v,
-                    None => mc.iso_model_view(mc.cx, mc.cy, mc.cz, iso::TILE_SCALE as f32 / 2.0),
+                    None => mc.iso_model_view(mc.cx, mc.cy, mc.cz),
                 };
                 let at = view.translate(-(x - mc.cx), (z - mc.cz) * LEVEL_HEIGHT, -(y - mc.cy));
                 let c = mc.mvp(&at).transform([0.0, 0.0, 0.0]);

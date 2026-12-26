@@ -551,7 +551,8 @@ impl Moodles {
 
     /// The moodle of `t`.
     pub fn moodle(&self, t: &RegistryKey) -> Option<&Moodle> {
-        self.moodles.iter().find(|m| m.moodle_type.location == t.location)
+        let same = self.moodles.iter().find(|m| std::ptr::eq(&*m.moodle_type, t));
+        same.or_else(|| self.moodles.iter().find(|m| m.moodle_type.location == t.location))
     }
 
     /// Mutable [`Moodles::moodle`].

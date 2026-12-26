@@ -91,7 +91,10 @@ impl CharacterTraits {
 
     fn position(&self, t: Option<&Rc<RegistryKey>>) -> Option<usize> {
         let t = t?;
-        self.traits.iter().position(|(k, _)| Rc::ptr_eq(k, t) || k.location == t.location)
+        // Every zombie asks for some of the player's: the key itself is
+        // almost always the one in the list.
+        let same = self.traits.iter().position(|(k, _)| Rc::ptr_eq(k, t));
+        same.or_else(|| self.traits.iter().position(|(k, _)| k.location == t.location))
     }
 
     /// `get`; a trait not in the map unboxes `null` (`NullPointerException`).

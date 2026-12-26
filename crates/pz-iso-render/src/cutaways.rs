@@ -20,6 +20,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use pz_render::iso::fastfloor;
+use rustc_hash::FxHashMap;
 
 use crate::grid::ChunkTable;
 use crate::occlusion::{chunk_of, OccludedGrid};
@@ -80,6 +81,10 @@ pub trait CutawayWorld {
     /// (`can_see`, `could_see`); `None` when the world does not keep track.
     /// A chunk that is not loaded has one too.
     fn revision(&self, _wx: i32, _wy: i32) -> Option<u64> {
+        None
+    }
+    /// Another number whenever any [`Self::revision`] may be another.
+    fn changes(&self) -> Option<u64> {
         None
     }
     /// `IsoCell.maxHeight`.
@@ -453,15 +458,39 @@ impl OcclusionData {
     }
 }
 
+/// [`OcclusionData`] of the squares asked for so far, good until the world
+/// changes: every point of interest looks at those next to its own, both to
+/// its left and to its right, and most again in the next frame.
+#[derive(Clone, Debug, Default)]
+struct Occluders {
+    changes: Option<u64>,
+    known: FxHashMap<(i32, i32, i32), OcclusionData>,
+}
+
+impl Occluders {
+    /// Forgets what another state of the world had.
+    fn renew(&mut self, world: &dyn CutawayWorld) {
+        let changes = world.changes();
+        if changes.is_none() || changes != self.changes || self.known.len() > 4096 {
+            self.known.clear();
+        }
+        self.changes = changes;
+    }
+}
+
 /// `IsoCell.GetBuildingsInFrontOfCharacter`: the buildings that could
 /// hide `square` from the camera, and `occludedByOrphanStructureFlag`.
 pub fn buildings_in_front_of_character(world: &dyn CutawayWorld, square: Option<&RenderSquare>, right_of_square: bool) -> (Vec<BuildingId>, bool) {
+    in_front_of_character(world, &mut Occluders::default(), square, right_of_square)
+}
+
+fn in_front_of_character(world: &dyn CutawayWorld, seen: &mut Occluders, square: Option<&RenderSquare>, right_of_square: bool) -> (Vec<BuildingId>, bool) {
     let mut out = Vec::new();
     let mut orphan = false;
     let Some(sq) = square else { return (out, orphan) };
     let (x, y, z) = (sq.x, sq.y, sq.z);
     let top = world.top().min(world.max_height());
-    let mut visit = |x: i32, y: i32, z: i32, right: bool| buildings_in_front_of_square(world, top, (x, y, z), right, &mut out, &mut orphan);
+    let mut visit = |x: i32, y: i32, z: i32, right: bool| buildings_in_front_of_square(world, seen, top, (x, y, z), right, &mut out, &mut orphan);
     visit(x, y, z, right_of_square);
     if z < world.max_height() {
         visit(x - 1 + 3, y - 1 + 3, z + 1, right_of_square);
@@ -478,14 +507,14 @@ pub fn buildings_in_front_of_character(world: &dyn CutawayWorld, square: Option<
 }
 
 /// `GetBuildingsInFrontOfCharacterSquare`.
-fn buildings_in_front_of_square(world: &dyn CutawayWorld, top: i32, (x, y, z): (i32, i32, i32), right: bool, out: &mut Vec<BuildingId>, orphan: &mut bool) {
+fn buildings_in_front_of_square(world: &dyn CutawayWorld, seen: &mut Occluders, top: i32, (x, y, z): (i32, i32, i32), right: bool, out: &mut Vec<BuildingId>, orphan: &mut bool) {
     if world.square(x, y, z).is_none() {
         if z < top {
-            buildings_in_front_of_square(world, top, (x + 3, y + 3, z + 1), right, out, orphan);
+            buildings_in_front_of_square(world, seen, top, (x + 3, y + 3, z + 1), right, out, orphan);
         }
         return;
     }
-    let data = OcclusionData::below(world, top, x, y, z);
+    let data = seen.known.entry((x, y, z)).or_insert_with(|| OcclusionData::below(world, top, x, y, z));
     let filter = if right { OcclusionFilter::Right } else { OcclusionFilter::Left };
     *orphan |= data.orphan(filter);
     for b in data.buildings(filter) {
@@ -833,11 +862,12 @@ pub struct Cutaways {
     pub occlusion_enabled: bool,
     /// What the frames share, for the chunks of the last one.
     facts: ChunkTable<Rc<ChunkFacts>>,
+    occluders: Occluders,
 }
 
 impl Default for Cutaways {
     fn default() -> Self {
-        Cutaways { occlusion_enabled: true, facts: ChunkTable::default() }
+        Cutaways { occlusion_enabled: true, facts: ChunkTable::default(), occluders: Occluders::default() }
     }
 }
 
@@ -864,7 +894,7 @@ impl Cutaways {
             ..Default::default()
         };
         st.points_of_interest = points_of_interest(world, player, psq);
-        calculate_buildings_to_collapse(world, &mut st);
+        calculate_buildings_to_collapse(world, &mut self.occluders, &mut st);
         st.cutaway_room_ids = cutaway_rooms_for_player(world, player, psq);
         let chunks = self.chunk_facts(world);
         for &((wx, wy), ref facts) in &chunks {
@@ -1154,15 +1184,16 @@ fn squares_around_player<'w>(world: &'w dyn CutawayWorld, player: &CutawayPlayer
 }
 
 /// `CalculateBuildingsToCollapse`.
-fn calculate_buildings_to_collapse(world: &dyn CutawayWorld, st: &mut CutawayState) {
+fn calculate_buildings_to_collapse(world: &dyn CutawayWorld, seen: &mut Occluders, st: &mut CutawayState) {
+    seen.renew(world);
     let mut out = Vec::new();
     let mut orphan = false;
     for poi in st.points_of_interest.iter().filter(|p| !p.mouse_pointer) {
         let sq = world.square(poi.x, poi.y, poi.z);
-        let (mut b, o) = buildings_in_front_of_character(world, sq, false);
+        let (mut b, o) = in_front_of_character(world, seen, sq, false);
         orphan |= o;
         if b.is_empty() {
-            let (b2, o2) = buildings_in_front_of_character(world, sq, true);
+            let (b2, o2) = in_front_of_character(world, seen, sq, true);
             b = b2;
             orphan |= o2;
         }

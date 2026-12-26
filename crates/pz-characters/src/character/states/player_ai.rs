@@ -105,10 +105,6 @@ impl<I: 'static> GameCharacter<I> {
     /// `IsoPlayer.initializeStates()`: clears the map and registers the
     /// player's states (from `registry`, stand-ins for unported ones).
     pub fn initialize_player_states(&mut self, registry: &mut StateRegistry<I>, in_vehicle: bool) {
-        self.clear_ai_state_map();
-        for (name, class) in if in_vehicle { IN_VEHICLE } else { ON_FOOT } {
-            let s = registry.get_or_opaque(class);
-            self.register_ai_state(name, s);
-        }
+        self.state.ai_state_map = registry.ai_states(&[if in_vehicle { IN_VEHICLE } else { ON_FOOT }]);
     }
 }

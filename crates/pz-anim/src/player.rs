@@ -494,7 +494,7 @@ impl AnimationPlayer {
 
     /// `getSkinningBoneIndex`.
     pub fn skinning_bone_index(&self, name: &str, default: i32) -> i32 {
-        self.rig.skinning.bone_indices.get(name).copied().unwrap_or(default)
+        self.skeleton.bone_indices.get(name).copied().unwrap_or(default)
     }
 
     /// Adds (or replaces) a clip the player can play by name, alongside the

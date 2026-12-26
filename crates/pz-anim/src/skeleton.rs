@@ -2,9 +2,8 @@
 //! [`pz_model::SkinningData`], plus the skeleton matrices converted to the
 //! original's [`Matrix4f`] layout.
 
-use std::collections::HashMap;
-
 use pz_model::SkinningData;
+use rustc_hash::FxHashMap;
 
 use crate::math::Matrix4f;
 
@@ -25,7 +24,7 @@ pub struct Skeleton {
     pub bones: Vec<SkinningBone>,
     pub root_bones: Vec<usize>,
     /// `boneIndices` (exact-case names, like the original's `HashMap`).
-    pub bone_indices: HashMap<String, i32>,
+    pub bone_indices: FxHashMap<String, i32>,
     pub bind_pose: Vec<Matrix4f>,
     pub inverse_bind_pose: Vec<Matrix4f>,
     pub bone_offset: Vec<Matrix4f>,
@@ -61,7 +60,7 @@ impl Skeleton {
         Skeleton {
             bones,
             root_bones,
-            bone_indices: data.bone_indices.clone(),
+            bone_indices: data.bone_indices.iter().map(|(name, &i)| (name.clone(), i)).collect(),
             bind_pose: conv(&data.bind_pose),
             inverse_bind_pose: conv(&data.inverse_bind_pose),
             bone_offset: conv(&data.bone_offset),

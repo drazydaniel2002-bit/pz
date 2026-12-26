@@ -8,6 +8,7 @@
 //! state's index in it), which compares like the original's object
 //! identity.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -851,11 +852,11 @@ impl ActionContext {
         g.find_state(name).map(|i| StateHandle { group: g.clone(), index: i })
     }
 
-    fn transition_to(&self, t: &ActionTransition) -> Option<String> {
+    fn transition_to<'a>(&self, t: &'a ActionTransition) -> Option<Cow<'a, str>> {
         if t.transition_out {
-            return Some(self.peek_previous_state_name());
+            return Some(self.peek_previous_state_name().into());
         }
-        t.transition_to.clone()
+        t.transition_to.as_deref().map(Cow::Borrowed)
     }
 
     /// `updateInternal`'s evaluation: the next container from the current

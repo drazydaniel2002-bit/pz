@@ -36,6 +36,13 @@ pub trait ModelResources {
     /// `media/models_X/<mesh_name>` (static or skinned); `None` while not
     /// loaded (the instance is skipped, `isReady() == false`).
     fn mesh(&self, mesh_name: &str, is_static: bool) -> Option<LoadedMesh>;
+    /// `look` at [`Self::mesh`], if it is loaded, where it is. It must not
+    /// ask for another one meanwhile.
+    fn look_at_mesh(&self, mesh_name: &str, is_static: bool, look: &mut dyn FnMut(&LoadedMesh)) {
+        if let Some(m) = self.mesh(mesh_name, is_static) {
+            look(&m);
+        }
+    }
     /// The texture an instance shows.
     fn texture(&self, source: &TextureSource) -> Option<Texture>;
     /// [`Self::texture`] of [`TextureSource::File`].
@@ -318,6 +325,8 @@ pub fn render_slot(
     draws
 }
 
+/// The draws of [`init_render_data`]'s instances, without keeping their
+/// data: a horde has thousands of them in every frame.
 fn each_draw(
     slot: &ModelSlot,
     player: &AnimationPlayer,
@@ -325,26 +334,55 @@ fn each_draw(
     res: &dyn ModelResources,
     mut draw: impl FnMut(ModelDraw),
 ) {
-    for d in init_render_data(slot, player, res) {
-        let inst = slot.instance(d.instance);
-        if inst.tex == TextureSource::None && inst.model_texture.is_none() {
-            continue;
-        }
-        let texture = res.texture(&inst.tex).or_else(|| {
+    let body = Drawn { slot, player, u, res }.instance(slot.model, None, &mut draw);
+    let parent = body.map(|x| (slot.model, x));
+    Drawn { slot, player, u, res }.list(&slot.sub, parent.as_ref(), &mut draw);
+}
+
+/// What the draws of a slot have in common.
+struct Drawn<'a> {
+    slot: &'a ModelSlot,
+    player: &'a AnimationPlayer,
+    u: &'a SlotUniforms,
+    res: &'a dyn ModelResources,
+}
+
+impl Drawn<'_> {
+    /// Draws instance `i`; its transform, for those on it, if its mesh is
+    /// loaded.
+    fn instance(&self, i: usize, parent: Option<&(usize, Xfrm)>, draw: &mut dyn FnMut(ModelDraw)) -> Option<Xfrm> {
+        let (slot, u) = (self.slot, self.u);
+        let inst = slot.instance(i);
+        let shown = inst.tex != TextureSource::None || inst.model_texture.is_some();
+        let mut found = None;
+        self.res.look_at_mesh(&inst.mesh_name, inst.is_static, &mut |mesh| {
+            // Skinned meshes go where the bones are: only what hangs from
+            // one needs to know.
+            let x = if inst.is_static || !inst.sub.is_empty() {
+                transform_to_parent(inst, Some(mesh), parent.map(|(p, x)| (slot.instance(*p), x)), self.player)
+            } else {
+                IDENT
+            };
+            let palette = (!inst.is_static).then(|| self.player.shared_palette(mesh.skeleton.as_ref()));
+            found = Some((x, palette, shown.then(|| mesh.mesh.clone())));
+        });
+        let (x, palette, mesh) = found?;
+        let Some(mesh) = mesh else { return Some(x) };
+        let texture = self.res.texture(&inst.tex).or_else(|| {
             inst.model_texture
                 .as_ref()
-                .and_then(|t| res.texture_file(t))
+                .and_then(|t| self.res.texture_file(t))
         });
         let cull = inst
             .model_script
             .as_ref()
             .is_none_or(|s| s.borrow().cull_face != 0);
         draw(ModelDraw {
-            mesh: d.mesh.mesh,
+            mesh,
             texture,
             mvp: u.mvp,
-            transform: if inst.is_static { d.xfrm } else { IDENT },
-            palette: d.palette.unwrap_or_default(),
+            transform: if inst.is_static { x } else { IDENT },
+            palette: palette.unwrap_or_default(),
             target_depth: u.target_depth,
             final_scale: u.final_scale,
             uv_scale: [1.0, 1.0],
@@ -355,6 +393,15 @@ fn each_draw(
             alpha: u.alpha,
             pass: ModelPass::Character { cull },
         });
+        Some(x)
+    }
+
+    /// Draws the instances of `list` and what hangs from each.
+    fn list(&self, list: &[usize], parent: Option<&(usize, Xfrm)>, draw: &mut dyn FnMut(ModelDraw)) {
+        for &i in list {
+            let Some(x) = self.instance(i, parent, draw) else { continue };
+            self.list(&self.slot.instance(i).sub, Some(&(i, x)), draw);
+        }
     }
 }
 
