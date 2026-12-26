@@ -129,8 +129,7 @@ impl World {
             .get_grid_square(x, y, 0)
             .unwrap()
             .borrow_mut()
-            .static_moving
-            .push(std::rc::Rc::new(std::cell::RefCell::new(IsoDeadBody {
+            .push_corpse(std::rc::Rc::new(std::cell::RefCell::new(IsoDeadBody {
                 base: MovingBase {
                     offset_x: 0.0,
                     offset_y: 0.0,

@@ -216,20 +216,25 @@ impl Things {
         let margin = (2.0 * MARGIN as f32 / cam.zoom).ceil() as u32;
         let (width, height) = (v.width + margin, v.height + margin);
         let (x0, y0, n) = v.chunk_map;
+        // The squares of the highlighted objects; `None`: look at them all.
+        let highlighted = if render_hl { pz_world::object_slot::outlined_squares(v.player) } else { Some(Default::default()) };
         for (wx, wy) in (x0..x0 + n).flat_map(|wx| (y0..y0 + n).map(move |wy| (wx, wy))) {
             let Some(chunk) = cell.chunks.get(&(wx, wy)) else { continue };
             let levels = (chunk.min_level..=chunk.max_level)
                 .filter(|&z| pz_iso_render::cache::level_on_screen(&wide, width, height, wx, wy, z));
             for slot in levels.flat_map(|z| chunk.level_squares(z)) {
                 let square = slot.borrow();
-                let (mut item, mut mannequin, mut outlined) = (false, false, false);
-                for object in &square.objects {
+                let (mut item, mut mannequin) = (false, false);
+                for object in square.objects.iter().filter(|o| o.stands_alone()) {
                     if let Ok(o) = object.try_borrow() {
                         item |= matches!(o.kind, ObjectKind::WorldInventory(_));
                         mannequin |= matches!(o.kind, ObjectKind::Mannequin(_));
-                        outlined |= o.outline.is_on(v.player, render_hl);
                     }
                 }
+                let outlined = match &highlighted {
+                    Some(squares) => !squares.is_empty() && squares.contains(&(square.x, square.y, square.z)),
+                    None => square.objects.iter().any(|o| o.try_borrow().is_ok_and(|o| o.outline.is_on(v.player, render_hl))),
+                };
                 let mut push = |there: bool, list: &mut Vec<_>| {
                     if there {
                         list.push(slot.ref_handle());

@@ -235,7 +235,7 @@ fn population_tick_creates_a_sitting_real_zombie() {
     let mut next_id = 100;
     let mut nw = NullWorld;
     let mut survivor = || Ok(desc.clone());
-    let water = |_: (i32, i32, i32)| false;
+    let water = |_: &NullWorld, _: (i32, i32, i32)| false;
     let mut ops = RealZombies {
         sm: &sm,
         chars: &chars,
@@ -372,7 +372,7 @@ fn loaded_world_zpop_zombies_become_real() {
     let mut next_id = 100;
     let mut nw = NullWorld;
     let mut survivor = || Ok(desc.clone());
-    let water = |_: (i32, i32, i32)| false;
+    let water = |_: &NullWorld, _: (i32, i32, i32)| false;
     let mut ops = RealZombies {
         sm: &sm,
         chars: &chars,

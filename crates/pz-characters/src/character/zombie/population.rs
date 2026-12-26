@@ -223,8 +223,8 @@ pub struct RealZombies<'a, I: 'static, W: crate::character::state::StateWorld<I>
     pub next_id: &'a mut i32,
     /// `SurvivorFactory.CreateSurvivor()` (`Err`: the exception it threw).
     pub create_survivor: &'a mut dyn FnMut() -> pz_scripts::ScriptResult<SurvivorDescRef<I>>,
-    /// `isWaterSquare()`.
-    pub water: &'a dyn Fn((i32, i32, i32)) -> bool,
+    /// `isWaterSquare()`, of [`world`](Self::world).
+    pub water: &'a dyn Fn(&W, (i32, i32, i32)) -> bool,
     /// `getKeySpawnChanceD100()`.
     pub key_spawn_chance_d100: f32,
     /// Zombies whose `trySpawnBuildingKey` roll passed (the world spawns
@@ -295,7 +295,8 @@ impl<I: 'static, W: crate::character::state::StateWorld<I>> pz_world_popman::Zom
     /// `Err` is the Java exception the constructor threw.
     fn create_real_zombie(&mut self, outfit: i32, dir: IsoDirections, _persistent_id: i32, square: (i32, i32, i32)) -> Result<Option<i32>, String> {
         let spawn = ZombieSpawn { descriptor: None, create_survivor: &mut *self.create_survivor };
-        let r = create_real_zombie_always(self.sm, self.ctx, &[square], self.water, dir, false, outfit, self.key_spawn_chance_d100, spawn)
+        let water = |square| (self.water)(&*self.world, square);
+        let r = create_real_zombie_always(self.sm, self.ctx, &[square], &water, dir, false, outfit, self.key_spawn_chance_d100, spawn)
             .map_err(|e| e.to_string())?;
         let Some(r) = r else {
             return Ok(None);

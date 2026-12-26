@@ -14,12 +14,14 @@
 use std::collections::{HashMap, HashSet};
 
 use pz_core::weather::manager::HeatSource;
+use pz_iso_render::cutaways::CutawayWorld;
 use pz_iso_render::fire::RandSource;
 use pz_render::Texture;
 use pz_sound::emitter::{FmodSoundEmitter, ParentObject};
 use pz_world::objects::ObjectKind;
-use pz_world::{IsoCell, IsoSpriteManager};
+use pz_world::{IsoCell, IsoChunk, IsoSpriteManager};
 use pz_world_render::HearthLink;
+use rustc_hash::FxHashMap;
 
 use crate::world_render::WorldRender;
 
@@ -116,6 +118,27 @@ impl HearthEntry {
 #[derive(Default)]
 pub struct WorldHearths {
     entries: HashMap<HearthKey, HearthEntry>,
+    /// Each drawn chunk's squares with hearths, and the renderer's revision
+    /// of the chunk they were looked for at: a hearth comes and goes with a
+    /// change of what its chunk draws, and a city has a hundred thousand
+    /// objects to look through.
+    squares: FxHashMap<(i32, i32), (u64, Vec<(i32, i32, i32)>)>,
+}
+
+/// The chunk's squares with a fireplace or a barbecue.
+fn hearth_squares(chunk: &IsoChunk) -> Vec<(i32, i32, i32)> {
+    let hearth = |object: &pz_world::ObjectSlot| {
+        object.try_borrow().map_or(true, |o| {
+            matches!(o.kind, ObjectKind::Fireplace(_) | ObjectKind::Barbecue(_))
+        })
+    };
+    chunk
+        .squares()
+        .filter_map(|sq| {
+            let sq = sq.try_borrow().ok()?;
+            sq.objects.iter().any(hearth).then_some((sq.x, sq.y, sq.z))
+        })
+        .collect()
 }
 
 impl WorldHearths {
@@ -155,8 +178,17 @@ impl WorldHearths {
             })
         };
 
-        for chunk in cell.chunks.values() {
-            for sq_ref in chunk.squares() {
+        let mut known = std::mem::take(&mut self.squares);
+        for (&at, chunk) in &cell.chunks {
+            let revision = render.as_deref().and_then(|r| r.world.revision(at.0, at.1));
+            let squares = match revision {
+                None => hearth_squares(chunk),
+                Some(revision) => match known.remove(&at).filter(|&(then, _)| then == revision) {
+                    Some((_, squares)) => squares,
+                    None => hearth_squares(chunk),
+                },
+            };
+            for sq_ref in squares.iter().filter_map(|&(x, y, z)| cell.get_grid_square(x, y, z)) {
                 let Ok(sq) = sq_ref.try_borrow() else {
                     continue;
                 };
@@ -250,6 +282,9 @@ impl WorldHearths {
                     }
                 }
             }
+            if let Some(revision) = revision {
+                self.squares.insert(at, (revision, squares));
+            }
         }
 
         // Prune hearths whose chunks/objects were unloaded or removed.
@@ -297,6 +332,7 @@ impl WorldHearths {
 
     /// Removes all fireplace lights and stops all looping hearth emitters.
     pub fn reset(&mut self, mut render: Option<&mut WorldRender>) {
+        self.squares.clear();
         for (_, mut entry) in self.entries.drain() {
             if let Some(wr) = render.as_deref_mut() {
                 entry.link.remove(&mut wr.lighting);
@@ -310,7 +346,7 @@ impl WorldHearths {
 mod tests {
     use super::*;
     use pz_world::objects::{IsoBarbecue, IsoFireplace, IsoObject};
-    use pz_world::{IsoChunk, IsoGridSquare};
+    use pz_world::IsoGridSquare;
 
     #[test]
     fn fireplace_and_barbecue_update_fuel_heat_sources_and_cleanup_on_unload() {

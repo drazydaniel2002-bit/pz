@@ -1,6 +1,7 @@
 //! `IsoDeadBody.updateBodies()`: corpse decomposition, skeleton transition,
 //! burn removal, `HoursForCorpseRemoval` cleanup, and timed reanimation.
 
+use super::corpses::{chunks_with_corpses, none_in};
 use crate::save::visual::DeadBodyRef;
 use crate::IsoCell;
 
@@ -39,21 +40,24 @@ pub struct DeadBodyUpdateReport {
     pub dirty_chunks: Vec<(i32, i32)>,
 }
 
-/// Runs one `IsoDeadBody.updateBodies()` pass over all loaded squares in `cell`.
+/// Runs one `IsoDeadBody.updateBodies()` pass over the corpses in `cell`.
 pub fn update_bodies(cell: &mut IsoCell, cfg: DeadBodyUpdateConfig) -> DeadBodyUpdateReport {
     let mut report = DeadBodyUpdateReport::default();
     let removal_hours = cfg.hours_for_corpse_removal;
 
-    for (&(wx, wy), chunk) in &cell.chunks {
+    for (wx, wy) in chunks_with_corpses(cell) {
+        let Some(chunk) = cell.chunks.get(&(wx, wy)) else { continue };
         let mut chunk_dirty = false;
+        let mut bodies_left = false;
         for sq_ref in chunk.squares() {
             let has_bodies = sq_ref
                 .try_borrow()
-                .is_ok_and(|sq| !sq.static_moving.is_empty());
-            if !has_bodies {
+                .map(|sq| !sq.static_moving.is_empty());
+            if !has_bodies.unwrap_or(true) {
                 continue;
             }
             let Ok(mut sq) = sq_ref.try_borrow_mut() else {
+                bodies_left = true;
                 continue;
             };
             let (sx, sy, sz) = (sq.x, sq.y, sq.z);
@@ -115,6 +119,10 @@ pub fn update_bodies(cell: &mut IsoCell, cfg: DeadBodyUpdateConfig) -> DeadBodyU
                     }
                 }
             }
+            bodies_left |= !sq.static_moving.is_empty();
+        }
+        if !bodies_left {
+            none_in((wx, wy));
         }
         if chunk_dirty {
             report.dirty_chunks.push((wx, wy));
@@ -136,7 +144,7 @@ mod tests {
         let mut chunk = IsoChunk::new(0, 0);
         let mut sq = IsoGridSquare::new(3, 4, 0);
         let body_ref = Rc::new(RefCell::new(body));
-        sq.static_moving.push(body_ref.clone());
+        sq.push_corpse(body_ref.clone());
         chunk.set_square(3, 4, 0, Some(sq.into()));
         cell.chunks.insert((0, 0), chunk);
         (cell, body_ref)
@@ -203,6 +211,35 @@ mod tests {
             .borrow()
             .static_moving
             .is_empty());
+    }
+
+    /// The pass goes by the chunks that were given a corpse: it finds those
+    /// of chunks that come and go, and archive copies' own.
+    #[test]
+    fn corpses_are_found_wherever_their_chunk_is() {
+        let cfg = DeadBodyUpdateConfig { world_age_hours: 50.0, hours_for_corpse_removal: 100.0 };
+        let mut body = IsoDeadBody::for_tests(3.5, 4.5, 0.0);
+        body.death_time = 1.0;
+        body.reanimate_time = -1.0;
+        let (mut cell, _) = cell_with_body(body);
+        let chunk = cell.chunks.remove(&(0, 0)).unwrap();
+        assert!(update_bodies(&mut cell, cfg).dirty_chunks.is_empty());
+        let copy = {
+            let sq = chunk.get_grid_square(3, 4, 0).unwrap();
+            let copy = sq.borrow().try_archive_copy().unwrap();
+            copy
+        };
+        cell.chunks.insert((0, 0), chunk);
+        assert_eq!(update_bodies(&mut cell, cfg).dirty_chunks, vec![(0, 0)]);
+        // The corpse goes: the chunk is no longer looked at, until it is
+        // given another.
+        cell.get_grid_square(3, 4, 0).unwrap().borrow_mut().static_moving.remove(0);
+        assert!(update_bodies(&mut cell, cfg).dirty_chunks.is_empty());
+        assert!(chunks_with_corpses(&cell).is_empty());
+        let body = copy.static_moving[0].clone();
+        cell.get_grid_square(3, 4, 0).unwrap().borrow_mut().push_corpse(body);
+        assert_eq!(update_bodies(&mut cell, cfg).dirty_chunks, vec![(0, 0)]);
+        assert_eq!(chunks_with_corpses(&cell), vec![(0, 0)]);
     }
 
     #[test]

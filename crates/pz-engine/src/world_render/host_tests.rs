@@ -62,8 +62,7 @@ fn view3d_frame_makes_no_corpse_atlas_entry() {
         .get_grid_square(1, 2, 0)
         .unwrap()
         .borrow_mut()
-        .static_moving
-        .push(Rc::new(RefCell::new(IsoDeadBody::for_tests(1.5, 2.5, 0.0))));
+        .push_corpse(Rc::new(RefCell::new(IsoDeadBody::for_tests(1.5, 2.5, 0.0))));
     let mut cell = IsoCell::default();
     cell.chunks.insert((0, 0), chunk);
     let meta = IsoMetaGrid::with_bounds(0, 0, 1, 1);
@@ -308,4 +307,16 @@ fn collect_object_outlines_emits_sprite_overlay_attached_and_keeps_static_highli
     let mut again = Vec::new();
     super::collect_object_outlines(&found.outlined, &world, 0, &cam, &mut again);
     assert_eq!(again.len(), 1);
+    // The same once the object knows its square, as a loaded one does.
+    view.player = 0;
+    let object = cell_sq.borrow().objects[0].ref_handle();
+    object.borrow_mut().replace_square(Some(&cell_sq), &mut pz_entity::RetiredComponents::new());
+    assert_eq!(pz_world::object_slot::outlined_squares(0), Some([(2, 3, 0)].into_iter().collect()));
+    let outlined = |cell: &_| super::Things::on_screen(cell, &view, &cam).outlined.len();
+    assert_eq!(outlined(&cell), 1);
+    for on in [false, true] {
+        object.borrow_mut().outline.set(0, on, (0, 0));
+        pz_world::object_slot::outline_changed(&object);
+        assert_eq!(outlined(&cell), usize::from(on));
+    }
 }

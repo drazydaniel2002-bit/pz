@@ -406,7 +406,7 @@ pub fn load_square(
                     // IsoObject field initialisers: offsetX = 32 * tileScale,
                     // offsetY = 96 * tileScale.
                     let ts = ctx.settings.tile_scale as f32;
-                    sq.static_moving.push(std::rc::Rc::new(std::cell::RefCell::new(IsoDeadBody::load(
+                    sq.push_corpse(std::rc::Rc::new(std::cell::RefCell::new(IsoDeadBody::load(
                         r,
                         wv,
                         ctx.tables,

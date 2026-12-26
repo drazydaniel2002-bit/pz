@@ -289,11 +289,15 @@ pub(crate) struct City {
     /// Time as the renderer reads it, one sixtieth of a second a frame.
     ticks: i64,
     out: Vec<DrawCmd>,
+    /// Whether a frame runs `IngameState.UpdateStuff`'s world systems too.
+    stuff: bool,
 }
 
 /// What a frame took.
 #[derive(Clone, Copy, Default)]
 struct FrameTime {
+    /// Sounds, hearths, population, path finding, flies.
+    stuff: Duration,
     /// Moving the chunk map and loading its chunks.
     stream: Duration,
     /// The rest of the simulation.
@@ -305,7 +309,7 @@ struct FrameTime {
 
 impl FrameTime {
     fn total(&self) -> Duration {
-        self.stream + self.update + self.render
+        self.stuff + self.stream + self.update + self.render
     }
 }
 
@@ -356,7 +360,7 @@ impl City {
                 textures.share(&name, t);
             }
         }
-        let mut city = City { horde, ticks: 0, out: Vec::new() };
+        let mut city = City { horde, ticks: 0, out: Vec::new(), stuff: false };
         city.place(x, y);
         let (wx, wy) = ((x / 8.0) as i32, (y / 8.0) as i32);
         let world = &mut city.horde.world;
@@ -389,6 +393,11 @@ impl City {
         self.place(x + dx, y + dy);
         self.ticks += 1;
         let mut time = FrameTime::default();
+        if self.stuff {
+            let t = Instant::now();
+            self.update_stuff();
+            time.stuff = t.elapsed();
+        }
         let Horde { world, lua, .. } = &mut self.horde;
         let t = Instant::now();
         world.process_chunk_pos(lua);
@@ -401,6 +410,39 @@ impl City {
         time.render = self.render();
         time.commands = self.out.len();
         time
+    }
+
+    /// The population `IngameState` starts with, of a map without zombies.
+    fn start_stuff(&mut self) {
+        let world = &mut self.horde.world;
+        let mut state = pz_world_popman::world::save_game_state(&self.horde.dir.join("Saves/Sandbox/city"));
+        state.zombies_disabled = true;
+        state.no_save = true;
+        world.population = with_world(|w| {
+            Some(pz_world_popman::WorldPopulation::init_with_spawn_origins(
+                pz_popman::native::Native::new(1),
+                w.meta_grid.as_ref().unwrap(),
+                &state,
+                &Default::default(),
+                &[],
+                &[],
+            ))
+        });
+        world.start_population(&FrameSim::capture());
+        self.stuff = true;
+    }
+
+    /// `IngameState.UpdateStuff`'s systems of the world.
+    fn update_stuff(&mut self) {
+        let world = &mut self.horde.world;
+        let sim = FrameSim::capture();
+        world.update_world_sounds(2);
+        world.update_hearths(&sim);
+        world.update_meta(&sim);
+        world.update_population(&sim).unwrap();
+        world.update_pathfinding();
+        world.update_flies_sound(&sim, 3, false);
+        pz_lua_api::loot_respawn::update_from_sandbox(&mut self.horde.lua.thread);
     }
 
     fn render(&mut self) -> Duration {
@@ -499,15 +541,16 @@ fn report(name: &str, times: &mut [FrameTime]) {
     let ms = |d: Duration| d.as_secs_f64() * 1e3;
     let n = times.len() as u32;
     let mean = |f: fn(&FrameTime) -> Duration| ms(times.iter().map(f).sum::<Duration>() / n);
-    let (stream, update, render) = (mean(|t| t.stream), mean(|t| t.update), mean(|t| t.render));
+    let (stuff, stream, update, render) = (mean(|t| t.stuff), mean(|t| t.stream), mean(|t| t.update), mean(|t| t.render));
     let commands = times.iter().map(|t| t.commands).sum::<usize>() / times.len();
     times.sort_by_key(|t| std::cmp::Reverse(t.total()));
     let worst = times[0];
     println!(
-        "print {name}: mean {:.2} ms (loading {stream:.2}, update {update:.2}, drawing {render:.2}), 1 % slowest {:.2}, worst {:.2} (loading {:.2}, update {:.2}, drawing {:.2}), {commands} commands",
-        stream + update + render,
+        "print {name}: mean {:.2} ms (systems {stuff:.2}, loading {stream:.2}, update {update:.2}, drawing {render:.2}), 1 % slowest {:.2}, worst {:.2} (systems {:.2}, loading {:.2}, update {:.2}, drawing {:.2}), {commands} commands",
+        stuff + stream + update + render,
         ms(times[times.len() / 100].total()),
         ms(worst.total()),
+        ms(worst.stuff),
         ms(worst.stream),
         ms(worst.update),
         ms(worst.render),
@@ -530,6 +573,7 @@ fn city_measure() {
         city.horde.world.render.borrow_mut().as_mut().unwrap().lighting.run_in_thread();
     }
     city.horde.world.streamer_time = Some(Duration::from_millis(3));
+    city.start_stuff();
     for _ in 0..60 {
         city.frame(0.0, 0.0);
     }

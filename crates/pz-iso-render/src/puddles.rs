@@ -328,15 +328,16 @@ pub fn render_puddles(r: &ChunkRenderer<'_>, s: &Surfaces<'_>, squares: &[&Rende
         return;
     }
     let cv = r.cutaways.as_ref();
-    let mut max_z = squares.iter().map(|s| s.z).max().unwrap_or(0);
+    let squares: Vec<&RenderSquare> = squares.iter().copied().filter(|sq| has_puddles(sq)).collect();
+    let mut max_z = squares.iter().map(|s| s.z).max().unwrap_or(-1);
     if s.settings.perf_puddles > 0 {
-        max_z = 0;
+        max_z = max_z.min(0);
     }
     for z in 0..=max_z {
         let at: Vec<&RenderSquare> = squares
             .iter()
             .copied()
-            .filter(|sq| sq.z == z && !sq.objects.is_empty() && visible(cv, sq) && has_puddles(sq))
+            .filter(|sq| sq.z == z && !sq.objects.is_empty() && visible(cv, sq))
             .filter(|sq| match floor_layer(cv, sq) {
                 None => false,
                 Some(l) => !(s.settings.puddles_quality < 2 && l == Layer::TranslucentFloor),
@@ -353,7 +354,7 @@ pub fn render_puddles_translucent_floors(r: &ChunkRenderer<'_>, s: &Surfaces<'_>
         return;
     }
     let cv = r.cutaways.as_ref();
-    let at: Vec<&RenderSquare> = squares.iter().copied().filter(|sq| sq.z == z && !sq.objects.is_empty() && visible(cv, sq) && has_puddles(sq) && floor_layer(cv, sq) == Some(Layer::TranslucentFloor)).collect();
+    let at: Vec<&RenderSquare> = squares.iter().copied().filter(|sq| sq.z == z && has_puddles(sq) && !sq.objects.is_empty() && visible(cv, sq) && floor_layer(cv, sq) == Some(Layer::TranslucentFloor)).collect();
     render(r, s, &at, z, out);
 }
 

@@ -46,6 +46,61 @@ pub struct ObjectBindingFailure {
 #[derive(Debug)]
 pub struct ObjectSlot {
     object: IsoObjectRef,
+    /// See [`Self::stands_alone`].
+    stands_alone: bool,
+}
+
+/// An item on the floor or a mannequin: the renderer draws these by
+/// themselves, not into the chunk textures. A bound object never becomes
+/// one, nor stops being one.
+fn stands_alone(object: &IsoObject) -> bool {
+    use crate::ObjectKind::{Mannequin, WorldInventory};
+    matches!(object.kind, WorldInventory(_) | Mannequin(_))
+}
+
+thread_local! {
+    /// The objects given an outline highlight, until a visit finds it gone.
+    static OUTLINED: RefCell<Vec<std::rc::Weak<RefCell<IsoObject>>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// `object`'s outline may have changed. Whoever changes the outline of an
+/// object bound to its allocation says so: [`outlined_squares`] looks at
+/// those objects only.
+pub fn outline_changed(object: &IsoObjectRef) {
+    if object.try_borrow().is_ok_and(|o| !o.outline.is_any()) {
+        return;
+    }
+    OUTLINED.with_borrow_mut(|list| {
+        if !list.iter().any(|o| std::ptr::eq(o.as_ptr(), Rc::as_ptr(object))) {
+            list.push(Rc::downgrade(object));
+        }
+    });
+}
+
+/// The squares of the objects highlighted for `player`; `None` when some
+/// highlighted object does not say which its square is.
+pub fn outlined_squares(player: usize) -> Option<rustc_hash::FxHashSet<(i32, i32, i32)>> {
+    OUTLINED.with_borrow_mut(|list| {
+        let mut squares = rustc_hash::FxHashSet::default();
+        let mut known = true;
+        list.retain(|object| {
+            let Some(object) = object.upgrade() else { return false };
+            let Ok(o) = object.try_borrow() else {
+                known = false;
+                return true;
+            };
+            if o.outline.is_on(player, true) {
+                match o.square_slot().and_then(|sq| sq.try_borrow().ok()) {
+                    Some(sq) => {
+                        squares.insert((sq.x, sq.y, sq.z));
+                    }
+                    None => known = false,
+                }
+            }
+            o.outline.is_any()
+        });
+        known.then_some(squares)
+    })
 }
 impl ObjectSlot {
     pub fn new(object: IsoObject) -> Self {
@@ -62,6 +117,7 @@ impl ObjectSlot {
     /// require the guard-free host coordinator at their real call sites.
     pub fn try_new(mut object: IsoObject) -> Result<Self, ObjectBindingFailure> {
         let native_class = object.kind.native_class_name();
+        let (stands_alone, outlined) = (stands_alone(&object), object.outline.is_any());
         if object.components.is_bound() {
             let object = Rc::new(RefCell::new(object));
             observe_object(&object, native_class);
@@ -106,7 +162,10 @@ impl ObjectSlot {
             let former = body.replace_owner(Some(&owner));
             debug_assert!(former.is_none());
         }
-        Ok(Self { object })
+        if outlined {
+            outline_changed(&object);
+        }
+        Ok(Self { object, stands_alone })
     }
     pub fn ref_handle(&self) -> IsoObjectRef {
         Rc::clone(&self.object)
@@ -118,7 +177,14 @@ impl ObjectSlot {
     pub fn retain(object: &IsoObjectRef) -> Self {
         Self {
             object: Rc::clone(object),
+            // An object in use may be one.
+            stands_alone: object.try_borrow().map_or(true, |o| stands_alone(&o)),
         }
+    }
+    /// Whether the object may be an item on the floor or a mannequin,
+    /// without going to look at it.
+    pub fn stands_alone(&self) -> bool {
+        self.stands_alone
     }
     pub fn borrow(&self) -> Ref<'_, IsoObject> {
         self.object.borrow()

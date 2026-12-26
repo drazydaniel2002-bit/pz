@@ -276,7 +276,7 @@ fn sample_chunk(m: &IsoSpriteManager, t: &SaveTables) -> IsoChunk {
         ))
         .into(),
     );
-    sq.static_moving.push(std::rc::Rc::new(std::cell::RefCell::new(body(t.blood_body_parts))));
+    sq.push_corpse(std::rc::Rc::new(std::cell::RefCell::new(body(t.blood_body_parts))));
     sq.burnt_out = true;
     ch
 }

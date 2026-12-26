@@ -2675,18 +2675,10 @@ impl IsoWorld {
             let (Some(meta), Some(cell)) = (w.meta_grid.as_ref(), w.cell.as_mut()) else {
                 return None;
             };
-            // `isWaterSquare()`: read before the adapter takes the cell.
-            let water_squares: std::collections::HashSet<(i32, i32, i32)> = cell
-                .chunks
-                .values()
-                .flat_map(|c| c.squares())
-                .filter(|s| s.borrow().has(water_flag))
-                .map(|s| {
-                    let s = s.borrow();
-                    (s.x, s.y, s.z)
-                })
-                .collect();
-            let water = |p: (i32, i32, i32)| water_squares.contains(&p);
+            // `isWaterSquare()`.
+            let water = |world: &StatesWorldAdapter<'_>, (x, y, z): (i32, i32, i32)| {
+                world.cell.get_grid_square(x, y, z).is_some_and(|sq| sq.borrow().has(water_flag))
+            };
             let mut create = || create_survivor(&chars);
             let animation_time_delta = sim
                 .game_time
@@ -4893,7 +4885,7 @@ mod quit_save_tests {
             let cell = w.cell.as_mut().unwrap();
             let mut chunk = pz_world::IsoChunk::new(0, 0);
             let mut sq = pz_world::IsoGridSquare::new(5, 6, 0);
-            sq.static_moving.push(Rc::new(RefCell::new(body)));
+            sq.push_corpse(Rc::new(RefCell::new(body)));
             chunk.set_square(5, 6, 0, Some(sq.into()));
             cell.chunks.insert((0, 0), chunk);
         });
@@ -5013,7 +5005,7 @@ mod quit_save_tests {
         for y in 0..3 {
             for x in 0..7 {
                 let sq = chunk.get_grid_square(x, y, 0).unwrap();
-                sq.borrow_mut().static_moving.push(Rc::new(RefCell::new(IsoDeadBody {
+                sq.borrow_mut().push_corpse(Rc::new(RefCell::new(IsoDeadBody {
                     base: MovingBase {
                         offset_x: 0.0,
                         offset_y: 0.0,

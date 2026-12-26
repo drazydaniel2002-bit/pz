@@ -1109,7 +1109,7 @@ impl MutationEnv<'_> {
             return;
         };
         let mut sq = sq_owner.borrow_mut();
-        sq.static_moving.push(Rc::new(RefCell::new(body)));
+        sq.push_corpse(Rc::new(RefCell::new(body)));
         let i = sq.static_moving.len() - 1;
         drop(sq);
         self.world.corpse_added_to_world(sq_owner.clone(), i);
@@ -1137,7 +1137,7 @@ impl MutationEnv<'_> {
         };
         let (x, y, z) = (body.base.x.floor() as i32, body.base.y.floor() as i32, body.base.z.floor() as i32);
         let body = Rc::new(RefCell::new(body));
-        sq_owner.borrow_mut().static_moving.push(body.clone());
+        sq_owner.borrow_mut().push_corpse(body.clone());
         crate::dead_body::corpse_count::corpse_added(self.cell, self.meta, x, y, z)?;
         self.invalidate_render(pos, dirty::CORPSE_ADDED);
         Ok(Some(body))

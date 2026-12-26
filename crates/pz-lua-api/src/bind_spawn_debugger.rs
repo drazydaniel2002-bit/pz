@@ -363,7 +363,7 @@ pub fn register(thread: &mut Thread) {
         };
         let body_ref = Rc::new(RefCell::new(body));
         with_cell_square_mut(sx, sy, sz, |sq| {
-            sq.static_moving.push(body_ref.clone());
+            sq.push_corpse(body_ref.clone());
         });
         Ok(c.push(dead_body_value(&body_ref)))
     });

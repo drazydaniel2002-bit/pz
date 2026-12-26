@@ -343,7 +343,7 @@ fn static_moving_objects_are_the_square_corpses() {
         let mut c = pz_inventory::ItemContainer::new(Some("inventorymale"));
         c.id = 3;
         body.container = Some(c);
-        sq.static_moving.push(Rc::new(RefCell::new(body)));
+        sq.push_corpse(Rc::new(RefCell::new(body)));
     });
     f.run(
         r#"
@@ -408,7 +408,7 @@ fn corpse_inventory_weight_counts_worn_and_attached_items() {
         c.items.push(item("Knife", 1.0, 0));
         body.container = Some(c);
         body.worn_items = vec![("Shirt".into(), 1)];
-        sq.static_moving.push(Rc::new(RefCell::new(body)));
+        sq.push_corpse(Rc::new(RefCell::new(body)));
     });
     f.run(
         r#"
@@ -433,7 +433,7 @@ fn corpse_has_the_iso_object_methods() {
     object.method("parentMethod", |c| Ok(c.push(Value::Num(7.0))));
     f.square(|sq| {
         let body = pz_world::save::visual::IsoDeadBody::for_tests(1.5, 1.5, 0.0);
-        sq.static_moving.push(Rc::new(RefCell::new(body)));
+        sq.push_corpse(Rc::new(RefCell::new(body)));
     });
     f.run(
         r#"
@@ -452,7 +452,7 @@ fn special_objects_floor_stairs_dead_body_and_vehicle_queries() {
     crate::bind_dead_body::register(&mut f.thread);
     f.square(|sq| {
         let body = pz_world::save::visual::IsoDeadBody::for_tests(1.5, 1.5, 0.0);
-        sq.static_moving.push(Rc::new(RefCell::new(body)));
+        sq.push_corpse(Rc::new(RefCell::new(body)));
     });
     f.run(
         r#"

@@ -223,9 +223,11 @@ pub fn render_water(r: &ChunkRenderer<'_>, s: &Surfaces<'_>, squares: &[&RenderS
     }
     let cv = r.cutaways.as_ref();
     let shader = s.settings.water_shader();
-    let max_z = squares.iter().map(|s| s.z).max().unwrap_or(0);
+    // Few squares have any, of the thousands on screen.
+    let squares: Vec<&RenderSquare> = squares.iter().copied().filter(|sq| sq.water.is_some() && classified(cv, sq)).collect();
+    let max_z = squares.iter().map(|s| s.z).max().unwrap_or(-1);
     for z in 0..=max_z {
-        let at: Vec<&RenderSquare> = squares.iter().copied().filter(|sq| sq.z == z && classified(cv, sq)).collect();
+        let at: Vec<&RenderSquare> = squares.iter().copied().filter(|sq| sq.z == z).collect();
         let mut quads = Vec::new();
         let mut fish = Vec::new();
         for sq in &at {
@@ -263,9 +265,10 @@ pub fn render_water_shore(r: &ChunkRenderer<'_>, s: &Surfaces<'_>, squares: &[&R
         return;
     }
     let cv = r.cutaways.as_ref();
-    let max_z = squares.iter().map(|s| s.z).max().unwrap_or(0);
+    let squares: Vec<&RenderSquare> = squares.iter().copied().filter(|sq| sq.water.is_some_and(|w| w.shore) && classified(cv, sq)).collect();
+    let max_z = squares.iter().map(|s| s.z).max().unwrap_or(-1);
     for z in 0..=max_z {
-        let at: Vec<&RenderSquare> = squares.iter().copied().filter(|sq| sq.z == z && classified(cv, sq) && sq.water.is_some_and(|w| w.shore)).collect();
+        let at: Vec<&RenderSquare> = squares.iter().copied().filter(|sq| sq.z == z).collect();
         let quads = at.iter().map(|sq| add_square(r, sq, sq.water.as_ref().expect("water"))).collect();
         draw(r, s, quads, out);
         render_water_attached(r, &at, out);

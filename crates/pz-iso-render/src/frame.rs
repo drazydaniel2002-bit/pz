@@ -8,7 +8,7 @@
 
 use pz_render::{gl, DrawCmd, ScreenParams, Texture};
 
-use crate::cell::{ChunkRenderer, LevelSquares};
+use crate::cell::{ChunkRenderer, Layer, LevelSquares};
 use crate::chunk::{pow2, ChunkTexture};
 use crate::models::ModelCamera;
 use crate::objects::FrameObjects;
@@ -315,15 +315,33 @@ pub fn world_frame_for_player_extras(r: &ChunkRenderer<'_>, size: FrameSize, vie
         levels.extend(m.levels());
     }
     if let (Some(&lo), Some(&hi)) = (levels.iter().min(), levels.iter().max()) {
-        let mut by_level: std::collections::HashMap<i32, Vec<&crate::world::RenderSquare>> = Default::default();
-        for &s in &squares {
-            by_level.entry(s.z).or_default().push(s);
+        // Each level's squares with a translucent floor and with a
+        // translucent object: few of those on screen, so the layers of each
+        // object are worked out once and not by every pass.
+        let mut of_level = vec![(Vec::new(), Vec::new()); (hi - lo + 1) as usize];
+        let cv = r.cutaways.as_ref();
+        for &s in squares.iter().filter(|s| cv.is_none_or(|cv| cv.is_visible(s))) {
+            let (floors, others) = &mut of_level[(s.z - lo) as usize];
+            let (mut floor, mut other) = (false, false);
+            for o in &s.objects {
+                match crate::alpha::render_layer(cv, s, o) {
+                    Layer::TranslucentFloor => floor = true,
+                    Layer::Translucent | Layer::TranslucentSE => other = true,
+                    _ => {}
+                }
+            }
+            if floor {
+                floors.push(s);
+            }
+            if other {
+                others.push(s);
+            }
         }
         for z in lo..=hi {
-            let of_level = by_level.remove(&z).unwrap_or_default();
-            r.render_translucent_floors(&of_level, z, &mut out);
+            let (floors, others) = &of_level[(z - lo) as usize];
+            r.render_translucent_floors(floors, z, &mut out);
             if let Some(s) = r.surfaces.as_ref() {
-                crate::puddles::render_puddles_translucent_floors(r, s, &of_level, z, &mut out);
+                crate::puddles::render_puddles_translucent_floors(r, s, floors, z, &mut out);
                 if z == 0 {
                     crate::water::render_water_shore(r, s, &squares, &mut out);
                 }
@@ -346,7 +364,7 @@ pub fn world_frame_for_player_extras(r: &ChunkRenderer<'_>, size: FrameSize, vie
             if let Some(m) = extras.markers.as_mut() {
                 m.render_level(r, &model_cam, z, &mut out);
             }
-            r.render_translucent_objects(&of_level, z, &mut out);
+            r.render_translucent_objects(others, z, &mut out);
         }
     }
     shadows.end_render();

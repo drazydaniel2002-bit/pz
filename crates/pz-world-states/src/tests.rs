@@ -1554,7 +1554,7 @@ fn population_host_reads_the_adapter_real_zombies_hold() {
     let mut survivor = || -> pz_scripts::ScriptResult<SurvivorDescRef<()>> {
         unreachable!("no zombie is created")
     };
-    let water = |_: (i32, i32, i32)| false;
+    let water = |_: &StatesWorldAdapter<'_>, _: (i32, i32, i32)| false;
     let mut adapter = w.adapter();
     let mut ops = RealZombies {
         sm: &sm,

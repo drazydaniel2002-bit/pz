@@ -11,9 +11,12 @@
 //! square/index or ID.
 
 pub mod corpse_count;
+mod corpses;
 pub mod inventory;
 pub mod flies_sound;
 pub mod update;
+
+pub use corpses::Corpses;
 
 #[cfg(test)]
 mod count_flies_tests;

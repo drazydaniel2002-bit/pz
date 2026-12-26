@@ -482,7 +482,7 @@ pub(super) fn register(b: &ClassBuilder) {
     // `getStaticMovingObjects()`: the corpses on the square.
     get(b, "getStaticMovingObjects", |c| {
         let (x, y, z) = self_square(c)?;
-        let bodies = with_square(x, y, z, |square| Ok(square.static_moving.clone()))?;
+        let bodies = with_square(x, y, z, |square| Ok(square.static_moving.to_vec()))?;
         let values = bodies.iter().map(crate::bind_dead_body::dead_body_value).collect();
         Ok(crate::bind_java_util::list_value(values))
     });

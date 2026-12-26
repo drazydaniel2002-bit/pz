@@ -35,10 +35,12 @@ fn with_outline<R>(
     f: impl FnOnce(&mut ObjectOutlineState) -> R,
 ) -> LuaResult<R> {
     let obj_ref = receiver_object(c)?;
-    let mut obj = obj_ref
+    let done = f(&mut obj_ref
         .try_borrow_mut()
-        .map_err(|_| super::borrowed("IsoObject outline"))?;
-    Ok(f(&mut obj.outline))
+        .map_err(|_| super::borrowed("IsoObject outline"))?
+        .outline);
+    pz_world::object_slot::outline_changed(&obj_ref);
+    Ok(done)
 }
 
 fn ui_now() -> (i64, i64) {

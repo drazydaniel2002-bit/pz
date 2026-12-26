@@ -15,7 +15,7 @@
 //! `IsoWorld.update` (`ImprovedFog.update`) from the climate; the frame
 //! reads it with the player and camera ([`FogFrame`]).
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 use pz_render::iso::{fastfloor, square_depth, TILE_SCALE};
 use pz_render::{DrawCmd, FogDraw, FogRect, Texture};
@@ -575,19 +575,15 @@ pub fn render_fog(
     out: &mut Vec<DrawCmd>,
 ) {
     let cv = r.cutaways.as_ref();
-    let mut known: HashMap<(i32, i32, i32), FogSquare> = HashMap::new();
-    for c in chunks {
-        for (_, l) in &c.levels {
-            for sq in l.iter().flatten() {
-                known.insert((sq.x, sq.y, sq.z), FogSquare::of(sq));
-            }
-        }
-    }
-    let lookup = |x: i32, y: i32, z: i32| {
-        known.get(&(x, y, z)).copied().or_else(|| {
-            cv.and_then(|cv| cv.world.square(x, y, z))
-                .map(FogSquare::of)
-        })
+    // The cut-away view's world holds the frame's squares too.
+    let known: std::cell::OnceCell<FxHashMap<(i32, i32, i32), FogSquare>> = Default::default();
+    let of_frame = || {
+        let squares = chunks.iter().flat_map(|c| c.levels.iter().flat_map(|(_, l)| l.iter().flatten()));
+        squares.map(|sq| ((sq.x, sq.y, sq.z), FogSquare::of(sq))).collect()
+    };
+    let lookup = |x: i32, y: i32, z: i32| match cv {
+        Some(cv) => cv.world.square(x, y, z).map(FogSquare::of),
+        None => known.get_or_init(of_frame).get(&(x, y, z)).copied(),
     };
     let behind = |z: i32| {
         let mut v = Vec::new();

@@ -73,7 +73,7 @@ pub struct IsoGridSquare {
     /// not agree with the main objects list or item/object backlinks.
     pub world_objects: crate::WorldObjectsRef,
     /// `staticMovingObjects`: corpses.
-    pub static_moving: Vec<DeadBodyRef>,
+    pub static_moving: crate::dead_body::Corpses,
     /// `movingObjects`: the ids of the characters whose moving square
     /// (`IsoMovingObject.movingSq`) this is. Not saved.
     pub moving_objects: Vec<i32>,
@@ -153,11 +153,13 @@ impl IsoGridSquare {
             erosion: self.erosion.clone(),
             world_objects: copied.world_objects,
             // New corpse objects: an archive copy shares no live corpse.
-            static_moving: self
-                .static_moving
-                .iter()
-                .map(|b| std::rc::Rc::new(std::cell::RefCell::new(b.borrow().clone())))
-                .collect(),
+            static_moving: crate::dead_body::Corpses::of(
+                self.static_moving
+                    .iter()
+                    .map(|b| std::rc::Rc::new(std::cell::RefCell::new(b.borrow().clone())))
+                    .collect(),
+                (self.x, self.y),
+            ),
             moving_objects: Vec::new(),
             mod_data: self.mod_data.clone(),
             overlay_done: self.overlay_done,
@@ -179,6 +181,11 @@ impl IsoGridSquare {
         })
     }
 
+    /// `staticMovingObjects.add(corpse)`.
+    pub fn push_corpse(&mut self, corpse: DeadBodyRef) {
+        self.static_moving.push(corpse, (self.x, self.y));
+    }
+
     pub fn new(x: i32, y: i32, z: i32) -> Self {
         IsoGridSquare {
             x,
@@ -197,7 +204,7 @@ impl IsoGridSquare {
             next_object_id: 0,
             erosion: None,
             world_objects: crate::WorldObjects::new_ref(),
-            static_moving: Vec::new(),
+            static_moving: Default::default(),
             moving_objects: Vec::new(),
             mod_data: None,
             overlay_done: false,
