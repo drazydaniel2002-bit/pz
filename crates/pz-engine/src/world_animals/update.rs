@@ -315,6 +315,11 @@ impl IsoWorld {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn animals_become_corpses_for_tests(&mut self, lua: &mut LuaManager, dying: Vec<i32>) {
+        self.animals_become_corpses(lua, &FrameSim::capture(), dying);
+    }
+
     /// What the animals left for when nothing of the world is borrowed,
     /// and the hour of the ones in the hutches.
     fn settle_animals(&mut self, lua: &mut LuaManager, live: &LiveAnimals) {

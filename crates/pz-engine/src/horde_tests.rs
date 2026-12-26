@@ -78,9 +78,11 @@ pub(crate) struct Horde {
 
 /// Time spent per phase, summed over the measured frames.
 #[derive(Default)]
-struct Phases {
+pub(crate) struct Phases {
     update: Duration,
     postupdate: Duration,
+    /// The live animals' update and postupdate.
+    pub(crate) animals: Duration,
     models: Duration,
     paths: Duration,
     draw: Duration,
@@ -157,7 +159,7 @@ fn install_registries() {
     pz_lua_api::bind_characters::install_characters(Rc::new(RefCell::new(chars)));
 }
 
-fn skinning() -> pz_model::SkinningData {
+pub(crate) fn skinning() -> pz_model::SkinningData {
     let mut ident = [[0.0f32; 4]; 4];
     for (i, row) in ident.iter_mut().enumerate() {
         row[i] = 1.0;
@@ -213,8 +215,7 @@ fn skinning() -> pz_model::SkinningData {
 }
 
 fn anim_set(name: &str) -> pz_anim::AnimationSet {
-    let mut set = pz_anim::AnimationSet { name: name.into(), ..Default::default() };
-    for (state, clip) in [
+    let states = [
         ("idle", "Idle"),
         ("walktoward", "Walk"),
         ("walktoward-network", "Walk"),
@@ -222,7 +223,14 @@ fn anim_set(name: &str) -> pz_anim::AnimationSet {
         ("lunge", "Walk"),
         ("attack", "Idle"),
         ("turnalerted", "Idle"),
-    ] {
+    ];
+    anim_set_of(name, &states)
+}
+
+/// One node for each state, with its clip of [`skinning`].
+pub(crate) fn anim_set_of(name: &str, states: &[(&str, &str)]) -> pz_anim::AnimationSet {
+    let mut set = pz_anim::AnimationSet { name: name.into(), ..Default::default() };
+    for &(state, clip) in states {
         let mut s = pz_anim::AnimState::new(state);
         let xml = pz_anim::xml::parse(&format!(
             "<animNode><m_Name>{state}</m_Name><m_AnimName>{clip}</m_AnimName>\
@@ -412,14 +420,20 @@ impl Horde {
         Horde { dir, old_core, old_time, old_world, world, lua }
     }
 
-    fn frame(&mut self, phases: &mut Phases) {
+    pub(crate) fn frame(&mut self, phases: &mut Phases) {
         let sim = FrameSim::capture();
         let t = Instant::now();
         self.world.update_characters(&mut self.lua, &sim).unwrap();
         phases.update += t.elapsed();
         let t = Instant::now();
+        self.world.update_animals(&mut self.lua, &sim).unwrap();
+        phases.animals += t.elapsed();
+        let t = Instant::now();
         self.world.postupdate_characters(&mut self.lua, &sim).unwrap();
         phases.postupdate += t.elapsed();
+        let t = Instant::now();
+        self.world.postupdate_animals(&mut self.lua, &sim).unwrap();
+        phases.animals += t.elapsed();
         let t = Instant::now();
         self.world.update_models(&mut self.lua, &sim).unwrap();
         phases.models += t.elapsed();
@@ -547,7 +561,7 @@ fn place(c: &mut LuaGameCharacter, x: f32, y: f32) {
     c.path.current_square = Some((x as i32, y as i32, 0));
 }
 
-fn mesh() -> pz_character_model::render::LoadedMesh {
+pub(crate) fn mesh() -> pz_character_model::render::LoadedMesh {
     pz_character_model::render::LoadedMesh {
         mesh: Rc::new(pz_render::model::MeshData {
             id: u64::MAX,

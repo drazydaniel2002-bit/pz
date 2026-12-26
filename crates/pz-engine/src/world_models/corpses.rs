@@ -614,11 +614,11 @@ mod tests {
         assert!(fresh.dead.animal);
         assert_eq!(fresh.dead.animal_size, 0.75);
         assert_eq!(fresh.dead.anim_state(), ("testanimset", "deadbody", 0.0));
-        assert_eq!(fresh.mesh_name, "Skinned/TestAnimalBody");
-        assert_eq!(fresh.skeleton_mesh, "Skinned/TestAnimalBody");
-        assert_eq!(fresh.anim_dirs, vec!["TestAnimalDir"]);
+        assert_eq!(fresh.model.mesh, "Skinned/TestAnimalBody");
+        assert_eq!(fresh.model.skeleton_mesh, "Skinned/TestAnimalBody");
+        assert_eq!(fresh.model.anim_dirs, vec!["TestAnimalDir"]);
         assert_eq!(fresh.skin_path, "Body/TestAnimalCoat");
-        assert_eq!(fresh.shader_name, "animalEffect");
+        assert_eq!(fresh.model.shader, "animalEffect");
 
         b.rotten_texture = "TestAnimalRottenSaved".into();
         let rotten = resolve_animal_corpse(&b, "TestAnimalCoat", 1, &sq, &defs, &sm).unwrap();
@@ -629,14 +629,14 @@ mod tests {
         b.base.mod_data = Some(md);
         let skel = resolve_animal_corpse(&b, "TestAnimalCoat", 2, &sq, &defs, &sm).unwrap();
         assert!(skel.dead.skeleton);
-        assert_eq!(skel.model_name, "TestAnimalSkel");
-        assert_eq!(skel.mesh_name, "Skinned/TestAnimalSkel");
-        assert_eq!(skel.skeleton_mesh, "Skinned/TestAnimalBody");
+        assert_eq!(skel.model.name, "TestAnimalSkel");
+        assert_eq!(skel.model.mesh, "Skinned/TestAnimalSkel");
+        assert_eq!(skel.model.skeleton_mesh, "Skinned/TestAnimalBody");
         assert_eq!(skel.skin_path, "Body/TestAnimalSkeletonTex");
-        assert_eq!(skel.shader_name, "animalEffect");
+        assert_eq!(skel.model.shader, "animalEffect");
         assert_ne!(
-            animal_body_key(&fresh.dead, Some(&fresh.model_name), Some(&fresh.skin_texture), &[]),
-            animal_body_key(&skel.dead, Some(&skel.model_name), Some(&skel.skin_texture), &[]),
+            animal_body_key(&fresh.dead, Some(&fresh.model.name), Some(&fresh.skin_texture), &[]),
+            animal_body_key(&skel.dead, Some(&skel.model.name), Some(&skel.skin_texture), &[]),
         );
     }
 }

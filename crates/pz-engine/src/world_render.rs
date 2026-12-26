@@ -27,7 +27,7 @@ use pz_lighting::jni::{
     detection_range, effective_fatigue, player_torch_id, IsoDirection, PlayerInput, TorchInfo,
     VisionConeInput,
 };
-use pz_lua_api::bind_character_sim::LuaGameCharacter;
+use pz_lua_api::bind_character_sim::{LuaGameCharacter, LuaGameCharacterRef};
 use pz_render::tile_depth::{
     TileDepthTextureAssignmentManager, TileDepthTextureManager, TileGeometryManager,
 };
@@ -1114,7 +1114,19 @@ impl WorldRender {
                         && view.cell.get_grid_square(square.0, square.1, square.2).is_some()
                 })
                 .collect();
-            models.pose_characters(&shown.iter().map(|&i| zombies[i].id).collect());
+            // The animals too, but for the ones inside a vehicle.
+            let animals: Vec<LuaGameCharacterRef> = pz_lua_api::live_animals::current().map_or_else(Vec::new, |live| {
+                let inside = live.vehicles.borrow();
+                let mut list = live.list();
+                list.retain(|a| {
+                    let a = a.borrow();
+                    !inside.contains_key(&a.id) && frustum.sees(a.vars.x, a.vars.y, a.vars.z, CHARACTER_REACH)
+                });
+                list
+            });
+            let mut posed: rustc_hash::FxHashSet<i32> = shown.iter().map(|&i| zombies[i].id).collect();
+            posed.extend(animals.iter().map(|a| a.borrow().id));
+            models.pose_characters(&posed);
             let mut draw = |chr: &LuaGameCharacter| {
                 let (x, y, z) = (
                     chr.vars.x.floor() as i32,
@@ -1209,6 +1221,7 @@ impl WorldRender {
                     self.drawn_zombies.push(i);
                 }
             }
+            objects.moving.extend(animals.iter().filter_map(|a| draw(&a.borrow())));
             // Port extension: the 3D view draws no corpses, and its frame
             // does not carry the atlas jobs, so it must not make atlas
             // entries ready.

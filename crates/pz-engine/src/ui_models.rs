@@ -311,6 +311,15 @@ impl Assets {
         self.sets.insert(name, Rc::new(set));
     }
 
+    /// An animal's body: its mesh, its bones and its anim set.
+    #[cfg(test)]
+    pub(crate) fn insert_test_animal(&mut self, name: &str, set: AnimationSet, sd: SkinningData, mesh: LoadedMesh) {
+        let set_name = set.name.to_lowercase();
+        self.mesh_skeletons.insert((name.to_lowercase(), set_name.clone()), SharedRig::new(Rc::new(sd)));
+        self.sets.insert(set_name, Rc::new(set));
+        self.insert_test_mesh(name, mesh);
+    }
+
     #[cfg(test)]
     pub(crate) fn insert_test_mesh(&mut self, name: &str, mesh: LoadedMesh) {
         self.res.meshes.borrow_mut().insert((name.into(), false), Some(mesh));
