@@ -20,7 +20,6 @@
 //! client player sends `VariableSync` packets; neither is modelled.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 
 use pz_anim::{AnimationVariableHandle, AnimationVariableSource, VariableValue};
 use pz_anim::vars::{equals_ignore_case, java_float_to_string, AnimationVariableType};

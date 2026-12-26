@@ -481,7 +481,7 @@ impl StatesEngine for EngineStates<'_> {
     }
 
     fn thumps_this_frame(&mut self, chr: i32) -> i32 {
-        let dt = self.animation_time_delta;
+        let dt = self.animation_time_delta * self.sim.map_or(1.0, FrameSim::share);
         self.models
             .with(|m| {
                 let (player, animator) = m.animation_mut(chr)?;
@@ -629,8 +629,14 @@ fn player_squares() -> Vec<(i32, i32, i32)> {
         .collect()
 }
 
+/// The zombies that update this frame, in list order, and how many frames
+/// each one advances ([`IsoWorld::share_out_turns`]).
+fn zombie_turns(zombies: &pz_characters::CharacterList<LuaItem>) -> Vec<(i32, f32)> {
+    zombies.iter().filter(|z| z.zombie.turn.share > 0.0).map(|z| (z.id, z.zombie.turn.share)).collect()
+}
+
 /// The local players, `IsoPlayer.players[0..MAX]`.
-fn local_players() -> [Option<LuaGameCharacterRef>; MAX_PLAYERS] {
+pub(crate) fn local_players() -> [Option<LuaGameCharacterRef>; MAX_PLAYERS] {
     std::array::from_fn(pz_lua_api::bind_players::player)
 }
 
@@ -1208,9 +1214,8 @@ impl IsoWorld {
 
     /// `ProcessObjects` through `MovingObjectUpdateScheduler.update`: each
     /// moving object's `preupdate`, `frameStep` and `update`, local players
-    /// first, then the zombies, in list order. TODO(port): the simulation
-    /// levels (`frameMod` buckets by distance); everything updates every
-    /// frame.
+    /// first, then the zombies, in list order, those whose turn it is
+    /// ([`Self::share_out_turns`]).
     pub(crate) fn update_characters(&mut self, lua: &mut LuaManager, sim: &FrameSim) -> pz_characters::character::state::StateResult<()> {
         let input = sim.player_input();
         let sm = pz_lua_api::bind_registry::shared_script_manager();
@@ -1378,7 +1383,8 @@ impl IsoWorld {
         }
         // Each zombie is out of the list while it updates; the others and
         // the lent players stay reachable by id.
-        let zombie_ids: Vec<i32> = self.zombies.iter().map(|z| z.id).collect();
+        self.share_out_turns(sim);
+        let turns = zombie_turns(&self.zombies);
         let players: Vec<LuaGameCharacterRef> = local_players().into_iter().flatten().collect();
         let lent = self.lend_players(&players);
         let IsoWorld {
@@ -1408,8 +1414,9 @@ impl IsoWorld {
                 pz_lua_api::bind_states::with_state_registry(|reg| {
                     let chars = chars.borrow();
                     let mut errors = Vec::new();
-                    for &id in &zombie_ids {
+                    for &(id, share) in &turns {
                         let Some(mut z) = StateWorld::<LuaItem>::take_character(w, id) else { continue };
+                        sim.set_share(share);
                         z.preupdate_zombie();
                         if let Err(error) = fill_square_environment(
                             &mut z,
@@ -1443,6 +1450,7 @@ impl IsoWorld {
                 })
             },
         ));
+        sim.set_share(1.0);
         self.return_players(&players, lent);
         match errors {
             Some(Ok(errors)) => {
@@ -1494,7 +1502,7 @@ impl IsoWorld {
         }
         let mut dying = Vec::new();
         // The zombies count themselves on the player they chase.
-        let zombie_ids: Vec<i32> = self.zombies.iter().map(|z| z.id).collect();
+        let turns = zombie_turns(&self.zombies);
         let players: Vec<LuaGameCharacterRef> = local_players().into_iter().flatten().collect();
         let lent = self.lend_players(&players);
         let IsoWorld { sprites, states_runtime, zombies, models, floor_world, .. } = self;
@@ -1507,8 +1515,9 @@ impl IsoWorld {
             Some(zombies),
             |w| {
                 let chars = chars.borrow();
-                for &id in &zombie_ids {
+                for &(id, share) in &turns {
                     let Some(mut z) = StateWorld::<LuaItem>::take_character(w, id) else { continue };
+                    sim.set_share(share);
                     let from = sim.events.borrow().len();
                     let mut cx = StateCx::new(&sm, &chars, sim, &mut *w);
                     z.postupdate_zombie(&mut cx);
@@ -1523,6 +1532,7 @@ impl IsoWorld {
                 Ok::<_, pz_characters::character::state::StateFailure>(())
             },
         ));
+        sim.set_share(1.0);
         self.return_players(&players, lent);
         if let Some(Err(error)) = result {
             return self.finish_state_host_fault(lua, None, sim, Vec::new(), error);
@@ -2513,7 +2523,7 @@ impl IsoWorld {
         let mut host_error = None;
         // A zombie's attack events reach its target player: the players are
         // lent to the list and each zombie is out of it for its events.
-        let zombie_ids: Vec<i32> = self.zombies.iter().map(|z| z.id).collect();
+        let turns = zombie_turns(&self.zombies);
         let players: Vec<LuaGameCharacterRef> = local_players().into_iter().flatten().collect();
         let lent = self.lend_players(&players);
         let mut dying = Vec::new();
@@ -2526,7 +2536,7 @@ impl IsoWorld {
                 }
             }
         }
-        ids.extend(&zombie_ids);
+        ids.extend(self.zombies.iter().map(|z| z.id));
         // One view of the world for the whole horde: it finds a character by
         // its id, and making it costs a walk over all of them.
         let shared_models = RefCell::new(models);
@@ -2542,15 +2552,17 @@ impl IsoWorld {
                 None,
                 None,
                 |w| {
-                    for &id in &zombie_ids {
+                    for &(id, share) in &turns {
                         let Some(mut chr) = StateWorld::<LuaItem>::take_character(w, id) else { continue };
+                        sim.set_share(share);
+                        let dt = dt * share;
                         let updated = {
                             let mut models = shared_models.borrow_mut();
                             models.update_character_before_action_modifiers(&mut chr, dt, days).and_then(|()| {
                                 let chars = chars.borrow();
                                 let ragdoll = ragdolls
                                     .as_mut()
-                                    .map(|wr| (wr, StateCx::new(&sm, &chars, sim, &mut *w), sim.multiplier));
+                                    .map(|wr| (wr, StateCx::new(&sm, &chars, sim, &mut *w), sim.multiplier * share));
                                 models.finish_character_update_with_ragdoll(&mut chr, dt, None, ragdoll)
                             })
                         };
@@ -2581,14 +2593,15 @@ impl IsoWorld {
                 },
             )
         });
+        sim.set_share(1.0);
         let mut models = shared_models.into_inner();
         match ran {
             Some(Ok(())) => {}
             Some(Err(error)) => host_error = Some(error),
             // No cell loaded: the animations still advance.
             None => {
-                for chr in zombies.iter_mut().filter(|c| !c.is_player()) {
-                    if let Err(e) = models.update_character(chr, dt, days) {
+                for chr in zombies.iter_mut().filter(|c| !c.is_player() && c.zombie.turn.share > 0.0) {
+                    if let Err(e) = models.update_character(chr, dt * chr.zombie.turn.share, days) {
                         errors.push(e);
                     }
                 }

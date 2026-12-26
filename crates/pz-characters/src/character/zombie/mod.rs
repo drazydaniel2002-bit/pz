@@ -168,6 +168,25 @@ impl Default for SeenFields {
     }
 }
 
+/// When the zombie updates (`MovingObjectUpdateScheduler`), in seconds of
+/// the game's clock.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ZombieTurn {
+    /// `GameTime.PerObjectMultiplier` of its update: how many frames it
+    /// advances in this one, or 0 if it waits.
+    pub share: f32,
+    /// The time gone by since it last updated.
+    pub owed: f32,
+    /// How long it still waits.
+    pub left: f32,
+}
+
+impl Default for ZombieTurn {
+    fn default() -> Self {
+        ZombieTurn { share: 1.0, owed: 0.0, left: 0.0 }
+    }
+}
+
 /// `IsoZombie`'s fields (those not in `CharacterVars`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ZombieFields {
@@ -325,6 +344,7 @@ pub struct ZombieFields {
     /// What the variable slots read about the target (refreshed before the
     /// action context runs).
     pub target_view: vars::TargetView,
+    pub turn: ZombieTurn,
 }
 
 impl ZombieFields {
@@ -448,6 +468,7 @@ impl Default for ZombieFields {
             thump_clear_requested: std::cell::Cell::new(false),
             lunge_timer_reset_requested: std::cell::Cell::new(false),
             target_view: vars::TargetView::default(),
+            turn: ZombieTurn::default(),
         }
     }
 }

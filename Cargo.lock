@@ -2085,6 +2085,7 @@ dependencies = [
  "pz-render",
  "pz-ui",
  "raw-window-handle",
+ "rustc-hash 2.1.3",
  "wgpu",
  "winit",
 ]

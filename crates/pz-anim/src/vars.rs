@@ -12,7 +12,6 @@
 //! callback slots of the original become computed values there.
 
 use rustc_hash::FxHashMap;
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
 

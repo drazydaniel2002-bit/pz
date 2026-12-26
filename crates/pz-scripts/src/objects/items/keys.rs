@@ -30,6 +30,8 @@ pub struct BuiltinConstants {
     ids: FxHashMap<String, FxHashMap<String, (String, Option<ResourceLocation>)>>,
     /// `(registry, field)` in declaration order.
     order: Vec<(String, String)>,
+    /// Another one for each change, whichever table it is in.
+    generation: u64,
 }
 
 impl BuiltinConstants {
@@ -57,6 +59,8 @@ impl BuiltinConstants {
 
     /// Adds one constant (for callers that build the table themselves).
     pub fn insert(&mut self, registry: &str, field: &str, id: &str) {
+        static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        self.generation = GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let value = (id.to_string(), ResourceLocation::of(id).ok());
         if self.ids.entry(registry.to_string()).or_default().insert(field.to_string(), value).is_none() {
             self.order.push((registry.to_string(), field.to_string()));
@@ -116,7 +120,8 @@ pub fn registry_constant(sm: &ScriptManager, registry: &str, field: &str) -> Opt
         }
     }
     let items = sm.statics.items.borrow();
-    registry_get(sm, registry, items.constants.location(registry, field)?)
+    let keys = sm.registries.get(registry).expect("known registry").borrow();
+    keys.get_field(field, items.constants.generation, || items.constants.location(registry, field))
 }
 
 fn registry_values(sm: &ScriptManager, registry: &str) -> Vec<Rc<RegistryKey>> {

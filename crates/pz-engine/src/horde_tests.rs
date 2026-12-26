@@ -353,10 +353,11 @@ impl Horde {
             .unwrap();
         }
         let mut models = crate::world_models::WorldModels::new(&dir, fs, pz_lua_api::bind_render::textures());
-        for set in ["zombie", "player"] {
-            models.test_assets().insert_test_body(anim_set(set), skinning(), mesh());
-        }
+        // The body and the clothes have the same bones, as in the game.
         let clothes = mesh();
+        for set in ["zombie", "player"] {
+            models.test_assets().insert_test_body(anim_set(set), skinning(), clothes.clone());
+        }
         for c in 0..5 {
             models.test_assets().insert_test_mesh(&format!("skinned/clothes_{c}"), clothes.clone());
         }
@@ -472,6 +473,12 @@ impl Horde {
         phases.draw += t.elapsed();
     }
 
+    /// The option "tiered zombie updates".
+    fn tiered(self, on: bool) -> Self {
+        pz_lua_api::bind_core::shared_core().borrow_mut().set_option_tiered_zombie_updates(on);
+        self
+    }
+
     /// Every zombie's bones at the last update, as drawing them needs.
     fn pose(&mut self) {
         let models = self.world.models.as_mut().unwrap();
@@ -579,13 +586,16 @@ fn horde_cost_per_phase() {
         Ok(n) => vec![n.parse().unwrap()],
         Err(_) => vec![100, 500, 1000, 2000],
     };
+    // `TIERED=0`: every zombie in every frame.
+    let tiered = std::env::var("TIERED").map_or(true, |v| v != "0");
     for count in sizes {
-        let mut h = Horde::new(count);
+        let mut h = Horde::new(count).tiered(tiered);
         let mut warm = Phases::default();
         for _ in 0..3 {
             h.frame(&mut warm);
         }
-        let frames = if count > 600 { 6 } else { 20 };
+        // Enough for the longest wait between turns to come up twice.
+        let frames = if count > 600 { 16 } else { 32 };
         let mut p = Phases::default();
         for _ in 0..frames {
             h.frame(&mut p);
@@ -611,7 +621,7 @@ fn horde_cost_per_phase() {
 #[test]
 #[ignore = "prints fingerprints, checks nothing"]
 fn horde_fingerprints() {
-    let mut h = Horde::new(250);
+    let mut h = Horde::new(250).tiered(false);
     let mut p = Phases::default();
     for second in 1..=10 {
         for _ in 0..60 {
@@ -626,16 +636,57 @@ fn horde_fingerprints() {
 #[test]
 fn a_horde_does_the_same_unseen() {
     let mut p = Phases::default();
-    let mut seen = Horde::new(60);
+    let mut seen = Horde::new(60).tiered(false);
     for _ in 0..200 {
         seen.frame(&mut p);
         seen.pose();
     }
     let did = seen.fingerprint(false);
     drop(seen);
-    let mut unseen = Horde::new(60);
+    let mut unseen = Horde::new(60).tiered(false);
     for _ in 0..200 {
         unseen.frame(&mut p);
     }
     assert_eq!(unseen.fingerprint(false), did);
+}
+
+/// Zombies that take turns get as far as ones that update every frame, with
+/// far fewer updates.
+#[test]
+fn a_horde_gets_as_far_taking_turns() {
+    const FAR: f32 = 32.0;
+    let from_player = |z: &LuaGameCharacter| (z.vars.x - CENTRE).hypot(z.vars.y - CENTRE);
+    let run = |tiered: bool| {
+        let mut h = Horde::new(300).tiered(tiered);
+        for z in h.world.zombies.iter_mut().filter(|z| from_player(z) >= FAR) {
+            z.zombie.spotted_last = Some(1);
+            z.zombie.bonus_spot_time = 720.0;
+        }
+        let start: Vec<(i32, f32)> = h.world.zombies.iter().map(|z| (z.id, from_player(z))).collect();
+        let mut p = Phases::default();
+        let mut updates = 0;
+        for _ in 0..480 {
+            h.frame(&mut p);
+            updates += h.world.zombies.iter().filter(|z| z.zombie.turn.share > 0.0).count();
+        }
+        assert!(h.world.errors.is_empty(), "{:?}", h.world.errors);
+        // How much closer each distant zombie is.
+        let went: std::collections::BTreeMap<i32, f32> = start
+            .into_iter()
+            .filter(|(_, d)| *d >= FAR)
+            .map(|(id, d)| (id, d - from_player(h.world.zombies.iter().find(|z| z.id == id).unwrap())))
+            .collect();
+        (went, updates)
+    };
+    let (every, updates) = run(false);
+    let (turns, fewer) = run(true);
+    let walked: Vec<(f32, f32)> = every.iter().filter(|(_, d)| **d > 1.0).map(|(id, d)| (*d, turns[id])).collect();
+    let (n, sum) = (walked.len() as f32, walked.iter().fold((0.0, 0.0), |s, w| (s.0 + w.0, s.1 + w.1)));
+    println!("{n} distant zombies went {:.2} tiles, {:.2} taking turns; {updates} updates, {fewer} taking turns", sum.0 / n, sum.1 / n);
+    assert!(n >= 20.0, "{n} walked");
+    assert!((sum.0 - sum.1).abs() < sum.0 * 0.03, "{} is not {}", sum.1 / n, sum.0 / n);
+    for (a, b) in &walked {
+        assert!((a - b).abs() < 0.6, "one went {b}, not {a}");
+    }
+    assert!(fewer * 2 < updates, "{fewer} updates of {updates}");
 }

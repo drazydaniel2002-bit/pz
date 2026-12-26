@@ -54,6 +54,9 @@ fn each_model_and_quad_draws_with_its_own_state() {
     // Bones that move the model two and four of its own half sizes right.
     let bones: Vec<_> = [2.0, 4.0].iter().map(|x| Rc::new(vec![at(0.0, 0.0, 0.0), at(*x, 0.0, 1.0)])).collect();
     let mut dl = DrawList::default();
+    // Clears the depth the models test.
+    dl.cmds.push(DrawCmd::Scene3DBegin { view_proj: at(0.0, 0.0, 1.0), clear: Some([0.0, 0.0, 0.0, 1.0]) });
+    dl.cmds.push(DrawCmd::Scene3DEnd);
     let mut expected = Vec::new();
     let mut lfsr = 0x5EEDu32;
     for cell in 0..64u32 {
@@ -77,8 +80,7 @@ fn each_model_and_quad_draws_with_its_own_state() {
         }
         expected.push(colour);
     }
-    let clear = FrameParams { clear: Some([0.0, 0.0, 0.0, 1.0]), ..FrameParams::ui(SIDE, SIDE) };
-    g.render_frame(&[(clear, &dl)], &mut TextureManager::new());
+    g.render_frame(&[(FrameParams::ui(SIDE, SIDE), &dl)], &mut TextureManager::new());
     let p = g.read_pixels();
     for (cell, colour) in expected.iter().enumerate() {
         for (dx, dy) in [(1, 1), (6, 1), (4, 4), (1, 6), (6, 6)] {

@@ -36,5 +36,6 @@ pub mod world_update;
 pub mod world_vehicles;
 pub mod zone_clipper;
 mod zombie_dress;
+mod zombie_turns;
 
 pub use pz_core::core;

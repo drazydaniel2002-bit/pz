@@ -38,6 +38,10 @@ pub trait ModelResources {
     fn mesh(&self, mesh_name: &str, is_static: bool) -> Option<LoadedMesh>;
     /// The texture an instance shows.
     fn texture(&self, source: &TextureSource) -> Option<Texture>;
+    /// [`Self::texture`] of [`TextureSource::File`].
+    fn texture_file(&self, name: &str) -> Option<Texture> {
+        self.texture(&TextureSource::File(name.to_string()))
+    }
 }
 
 /// The character state one frame's draws need.
@@ -335,7 +339,7 @@ pub fn render_slot(
         let texture = res.texture(&inst.tex).or_else(|| {
             inst.model_texture
                 .as_ref()
-                .and_then(|t| res.texture(&TextureSource::File(t.clone())))
+                .and_then(|t| res.texture_file(t))
         });
         let cull = inst
             .model_script

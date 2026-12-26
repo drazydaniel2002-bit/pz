@@ -36,6 +36,8 @@ pub struct FrameSim {
     /// `PerformanceSettings.getLockFPS()`.
     pub lock_fps: i32,
     pub events: RefCell<Vec<SimEvent>>,
+    /// `GameTime.PerObjectMultiplier`.
+    share: std::cell::Cell<f32>,
 }
 
 impl FrameSim {
@@ -74,6 +76,7 @@ impl FrameSim {
                 realworld_seconds: g.realworld_seconds_since_last_update(),
                 lock_fps,
                 events: RefCell::default(),
+                share: std::cell::Cell::new(1.0),
             }
         };
         s
@@ -81,6 +84,19 @@ impl FrameSim {
 
     pub(crate) fn player_input(&self) -> &pz_player_input::EnginePlayerInput {
         self.input.get_or_init(pz_player_input::EnginePlayerInput::capture)
+    }
+
+    /// `GameTime.PerObjectMultiplier`: the clocks from here on are those of
+    /// an object that advances `share` frames; 1 is everyone else's.
+    pub(crate) fn set_share(&self, share: f32) {
+        if self.share.replace(share) != share {
+            self.game_time.borrow_mut().per_object_multiplier = share;
+        }
+    }
+
+    /// The current [`Self::set_share`].
+    pub(crate) fn share(&self) -> f32 {
+        self.share.get()
     }
 
     /// The events raised since the last call.
@@ -246,13 +262,13 @@ impl SimContext for FrameSim {
         &self.game_mode
     }
     fn multiplier(&self) -> f32 {
-        self.multiplier
+        self.multiplier * self.share.get()
     }
     fn minutes_per_day(&self) -> f32 {
         self.minutes_per_day
     }
     fn thirty_fps_multiplier(&self) -> f32 {
-        self.multiplier / 1.6
+        self.multiplier() / 1.6
     }
     fn minutes(&self) -> i32 {
         self.minutes
@@ -379,13 +395,13 @@ impl SimContext for FrameSim {
         self.lock_fps
     }
     fn inv_multiplier(&self) -> f32 {
-        1.0 / self.multiplier
+        1.0 / self.multiplier()
     }
     fn realworld_seconds_since_last_update(&self) -> f32 {
         self.realworld_seconds
     }
     fn true_multiplier(&self) -> f32 {
-        self.true_multiplier
+        self.true_multiplier * self.share.get()
     }
     fn wind_intensity(&self) -> f32 {
         self.game_time

@@ -126,7 +126,14 @@ pub struct Registry {
     /// Actual Registry.byObject owner slots, keyed by physical identity.
     by_object: std::collections::HashMap<usize, Rc<RegistryKey>>,
     native_identity: bool,
+    /// The keys last asked for by their static field, which the simulation
+    /// does for every character of every frame.
+    by_field: RefCell<FieldKeys>,
 }
+
+/// Key class fields already looked up: by where the text of the field's name
+/// is in memory, checked against what it says.
+type FieldKeys = rustc_hash::FxHashMap<(usize, usize), (Box<str>, u64, Rc<RegistryKey>)>;
 
 impl fmt::Debug for Registry {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -136,7 +143,7 @@ impl fmt::Debug for Registry {
 
 impl Registry {
     pub fn new(name: &str) -> Self {
-        Registry { name: name.to_string(), by_location: JHashMap::with_hasher(ResourceLocation::hash_id), values: Vec::new(), by_object: Default::default(), native_identity: false }
+        Registry { name: name.to_string(), by_location: JHashMap::with_hasher(ResourceLocation::hash_id), values: Vec::new(), by_object: Default::default(), native_identity: false, by_field: RefCell::default() }
     }
 
     pub(crate) fn native(name: &str) -> Self {
@@ -154,6 +161,7 @@ impl Registry {
         name: &str,
         item_key: Option<&str>,
     ) -> ScriptResult<Rc<RegistryKey>> {
+        self.by_field.get_mut().clear();
         let id = location.id();
         let duplicate = self.by_location.contains_key(&id);
         if duplicate && !self.native_identity {
@@ -182,6 +190,30 @@ impl Registry {
         self.by_location.get_hashed(location.java_hash(), is).cloned()
     }
 
+    /// [`Self::get`] of the location that `field`, a static of the key class,
+    /// has in the constants of `generation`.
+    pub(crate) fn get_field<'a>(
+        &self,
+        field: &str,
+        generation: u64,
+        location: impl FnOnce() -> Option<&'a ResourceLocation>,
+    ) -> Option<Rc<RegistryKey>> {
+        let at = (field.as_ptr() as usize, field.len());
+        if let Some((name, seen, key)) = self.by_field.borrow().get(&at) {
+            if *seen == generation && **name == *field {
+                return Some(key.clone());
+            }
+        }
+        let key = self.get(location()?)?;
+        let mut fields = self.by_field.borrow_mut();
+        // Names built on the fly, each somewhere else.
+        if fields.len() > 1024 {
+            fields.clear();
+        }
+        fields.insert(at, (field.into(), generation, key.clone()));
+        Some(key)
+    }
+
     /// `X.get(ResourceLocation.of(id))`, the form script loaders use.
     pub fn get_id(&self, id: &str) -> ScriptResult<Option<Rc<RegistryKey>>> {
         Ok(self.get(&ResourceLocation::of(id)?))
@@ -203,6 +235,7 @@ impl Registry {
 
     /// `reset()`: drops everything outside the `base` namespace.
     pub fn reset(&mut self) {
+        self.by_field.get_mut().clear();
         let removed: Vec<String> = self
             .by_location
             .iter()
@@ -327,5 +360,24 @@ mod tests {
         r.reset();
         assert_eq!(r.values().len(), 1);
         assert!(r.get_id("mod:beta").unwrap().is_none());
+    }
+
+    #[test]
+    fn a_field_finds_the_key_of_now() {
+        let mut r = Registry::new("moodle_type");
+        let first = r.register_id("Tired", true).unwrap();
+        let (tired, bored) = (ResourceLocation::of("tired").unwrap(), ResourceLocation::of("bored").unwrap());
+        assert!(Rc::ptr_eq(&r.get_field("TIRED", 1, || Some(&tired)).unwrap(), &first));
+        // From memory: nobody asks where it is.
+        assert!(Rc::ptr_eq(&r.get_field("TIRED", 1, || None).unwrap(), &first));
+        // Other constants, a key registered later, another name in the same place.
+        let second = r.register_id("Bored", true).unwrap();
+        assert!(r.get_field("TIRED", 1, || None).is_none());
+        assert!(Rc::ptr_eq(&r.get_field("TIRED", 2, || Some(&bored)).unwrap(), &second));
+        assert!(r.get_field("TIRED", 3, || None).is_none());
+        let mut name = String::from("AAAA");
+        assert!(r.get_field(&name, 3, || Some(&tired)).is_some());
+        name.replace_range(.., "BBBB");
+        assert!(r.get_field(&name, 3, || None).is_none());
     }
 }

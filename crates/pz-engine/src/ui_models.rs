@@ -35,6 +35,7 @@ use pz_model::assets::{resolve_model_file, AssetKind, MediaIndex};
 use pz_model::loader::{load_animation, load_mesh, MeshParams};
 use pz_model::SkinningData;
 use pz_render::image::ImageData;
+use rustc_hash::FxHashMap;
 use pz_render::{flags, DrawCmd, Texture, TextureManager};
 
 /// `GameTime.getTimeDelta()` with `fpsMultiplier` at 100, as
@@ -115,7 +116,7 @@ pub(crate) struct Assets {
     rigs: HashMap<*const SkinningData, Rc<pz_anim::SharedRig>>,
     /// Arbitrary skinned mesh skeletons (animals, etc.) with an anim set's clips.
     mesh_skeletons: HashMap<(String, String), Rc<SkinningData>>,
-    clothing: rustc_hash::FxHashMap<String, Option<Rc<ClothingItem>>>,
+    clothing: FxHashMap<String, Option<Rc<ClothingItem>>>,
 }
 
 /// Own the index and file cache together without a self-referential
@@ -127,10 +128,43 @@ pub(crate) struct AssetResources {
     meshes: RefCell<HashMap<(String, bool), Option<LoadedMesh>>>,
     /// The different skeletons the meshes loaded so far are skinned to.
     skeletons: RefCell<Vec<Rc<pz_anim::skeleton::Skeleton>>>,
+    /// What each name led to, as it is written: every piece of every
+    /// character asks for its mesh and its texture in every frame. (A file
+    /// that is not there stays that way: neither the index nor the caches
+    /// ever look again.)
+    spelled_meshes: RefCell<FxHashMap<String, [Option<Option<LoadedMesh>>; 2]>>,
+    spelled_textures: RefCell<FxHashMap<String, Option<Texture>>>,
 }
 
 impl ModelResources for AssetResources {
     fn mesh(&self, name: &str, is_static: bool) -> Option<LoadedMesh> {
+        if let Some(m) = self.spelled_meshes.borrow().get(name).and_then(|m| m[usize::from(is_static)].as_ref()) {
+            return m.clone();
+        }
+        let mesh = self.find_mesh(name, is_static);
+        self.spelled_meshes.borrow_mut().entry(name.to_string()).or_default()[usize::from(is_static)] = Some(mesh.clone());
+        mesh
+    }
+
+    fn texture(&self, source: &TextureSource) -> Option<Texture> {
+        match source {
+            TextureSource::File(name) => self.texture_file(name),
+            _ => MediaModelResources::new(&self.media, &self.files).texture(source),
+        }
+    }
+
+    fn texture_file(&self, name: &str) -> Option<Texture> {
+        if let Some(t) = self.spelled_textures.borrow().get(name) {
+            return t.clone();
+        }
+        let t = MediaModelResources::new(&self.media, &self.files).texture(&TextureSource::File(name.to_string()));
+        self.spelled_textures.borrow_mut().insert(name.to_string(), t.clone());
+        t
+    }
+}
+
+impl AssetResources {
+    fn find_mesh(&self, name: &str, is_static: bool) -> Option<LoadedMesh> {
         let key = (name.to_lowercase(), is_static);
         if let Some(m) = self.meshes.borrow().get(&key) {
             return m.clone();
@@ -157,10 +191,6 @@ impl ModelResources for AssetResources {
         });
         self.meshes.borrow_mut().insert(key, loaded.clone());
         loaded
-    }
-
-    fn texture(&self, source: &TextureSource) -> Option<Texture> {
-        MediaModelResources::new(&self.media, &self.files).texture(source)
     }
 }
 
@@ -245,6 +275,8 @@ impl Assets {
                 files,
                 meshes: RefCell::default(),
                 skeletons: RefCell::default(),
+                spelled_meshes: RefCell::default(),
+                spelled_textures: RefCell::default(),
             },
             pop,
             actions: ActionGroups::from_media(game_dir.join("media")),
