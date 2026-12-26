@@ -43,6 +43,8 @@ Qué se cambió:
 - **El mapa se carga a ratos**: 3 ms por fotograma como mucho, y los cuatro trozos de cada bloque se montan de una vez.
 - **La luz va en su propio hilo.** Un cambio de luz puede verse un par de fotogramas más tarde.
 - Cada pasada de dibujo (agua, charcos, transparencias, niebla) mira solo las casillas que le tocan.
+- **Lo que se dibuja por primera vez ya no para el juego**: cada clase de dibujo (el primer coche, el primer fuego) se
+  compilaba en ese momento. Ahora las ya vistas se apuntan en `pipelines.txt` y se compilan en segundo plano al arrancar.
 - De paso se arregló un fallo: al entrar o salir de un edificio, algunos tejados no se volvían a dibujar.
 
 `city_fingerprint` compara, orden a orden, lo que se dibuja en 140 fotogramas antes y después: solo cambia el trozo del
@@ -50,14 +52,17 @@ fallo de los tejados. Con la luz en su hilo no hay comparación posible, porque 
 
 ### Hordas
 
-Todos los zombis a la vista, con su inteligencia y su animación:
+Zombis de prueba alrededor del jugador, con su inteligencia, su animación y su ropa. Se preparan para dibujar todos, los
+vea el jugador o no:
 
 | Zombis | Antes | Ahora |
 | --- | --- | --- |
 | 100 | 2,2 ms | 0,9 ms |
-| 500 | 46 ms | 4,2 ms |
-| 1.000 | 298 ms | 12,9 ms |
-| 2.000 | 2.306 ms | 10,5 ms |
+| 500 | 46 ms | 4,6 ms |
+| 1.000 | 298 ms | 10,4 ms |
+| 2.000 | 2.306 ms | 25,1 ms |
+
+Aparte, dar las órdenes a la tarjeta cuesta unos 3 ms más por cada mil.
 
 - Los zombis que nadie ve, o que están lejos, se calculan por turnos (de 30 a 8 veces por segundo) y en su turno avanzan
   todo el tiempo que esperaron, como el juego original. Se apaga con la opción del juego de actualizar por niveles.
