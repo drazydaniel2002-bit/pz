@@ -4,6 +4,8 @@ use pz_characters::character::state::action::ActionGroup;
 use pz_characters::pz_animals::{Animal, AnimalDefinitionTables, NewAnimal};
 use pz_lua_api::bind_character_sim::LuaGameCharacterRef;
 use pz_lua_api::live_animals::settle;
+use pz_scripts::objects::models::ModelScript;
+use pz_scripts::{ScriptLoadMode, ScriptObject, ScriptRef};
 use pz_world::save::visual::{CorpseVisual, DeadBodyRef};
 use pz_world::square_mutation::DoorTables;
 
@@ -14,11 +16,13 @@ use crate::iso_world::IsoWorld;
 const DEFINITIONS: &str = r#"
 AnimalGenomeDefinitions = { genes = { fertility = { minValue = 0.9, maxValue = 0.95, forcedValues = true } },
                             geneticDisorder = { none = true } }
+AnimalTracksDefinitions = { animallist = {} }
+MigrationGroupDefinitions = {}
 AnimalDefinitions = { animals = {
   goat = { group = "goat", animset = "goat", bodyModel = "TestGoat", female = true,
     minSize = 0.5, maxSize = 1, minWeight = 20, maxWeight = 40, collisionSize = 0.3, animalSize = 0.3,
     turnDelta = 0.65, baseDmg = 0.5, hungerMultiplier = 0.01, thirstMultiplier = 0.01, idleTypeNbr = 1,
-    minAge = 200, maxAgeGeriatric = 1000, wanderMul = 5000, carcassItem = "Base.CorpseGoat",
+    minAge = 200, maxAgeGeriatric = 1000, wanderMul = 40, carcassItem = "Base.CorpseGoat",
     stages = { goat = { ageToGrow = 200 } },
     breeds = { brown = { texture = "Goat_Brown", rottenTexture = "Goat_Rotten", invIconFemaleDead = "Item_GoatDead" } },
     genes = { "fertility" } } } }
@@ -54,7 +58,14 @@ fn farm() -> Horde {
     assert!(defs.def("goat").is_some_and(|d| d.breed_by_name("brown").is_some()));
     h.world.animal_defs = Some(Rc::new(defs));
     let sm = pz_lua_api::bind_registry::shared_script_manager();
-    sm.parse_script(pz_scripts::ScriptLoadMode::Init, "module Base { model TestGoat { mesh = Skinned/TestGoat, } }").unwrap();
+    sm.parse_script(ScriptLoadMode::Init, "module Base {} ").unwrap();
+    let mut script = ModelScript::new();
+    script.base.set_module(&sm.get_module("Base").unwrap());
+    script.init_load_pp(&sm, "TestGoat");
+    script.name = Some("TestGoat".into());
+    script.mesh_name = Some("Skinned/TestGoat".into());
+    script.is_static = false;
+    sm.add_runtime_script(ScriptRef::new(script)).unwrap();
     let models = h.world.models.as_mut().unwrap();
     let states = STATES.map(|s| (s, if matches!(s, "walk" | "pathfind") { "Walk" } else { "Idle" }));
     models.test_assets().insert_test_animal("Skinned/TestGoat", anim_set_of("goat", &states), skinning(), mesh());
@@ -123,9 +134,9 @@ fn a_goat_wanders_and_gets_hungry() {
         states.insert(g.state.action_context.current_state_name());
         furthest = furthest.max((g.vars.x - start.0).hypot(g.vars.y - start.1));
     }
-    println!("states {states:?} furthest {furthest} errors {:?}", h.world.errors);
+    println!("states {states:?} furthest {furthest} errors {:?}", h.world.errors.first());
     assert_eq!(alive(&h), 1);
-    assert!(h.world.errors.is_empty(), "{:?}", h.world.errors);
+    assert_eq!(h.world.errors.first(), None);
     assert!(furthest > 0.5, "it never moved ({furthest})");
 }
 
@@ -146,7 +157,7 @@ fn animals_come_and_go_with_their_chunk() {
     assert_eq!(live.len(), 1);
     assert_eq!(animal_id(&live[0]), id);
     assert_eq!((live[0].borrow().vars.x, live[0].borrow().vars.y), (CENTRE + 5.5, CENTRE + 0.5));
-    assert!(h.world.errors.is_empty(), "{:?}", h.world.errors);
+    assert_eq!(h.world.errors.first(), None);
 }
 
 #[test]
@@ -173,7 +184,7 @@ fn a_saved_animal_is_there_the_next_time() {
     let a = &g.animal_fields().unwrap().animal;
     assert_eq!((a.animal_id, a.custom_name.as_deref()), (id, Some("Gertrudis")));
     assert!(g.animal_fields().unwrap().initialized);
-    assert!(h.world.errors.is_empty(), "{:?}", h.world.errors);
+    assert_eq!(h.world.errors.first(), None);
 }
 
 #[test]
@@ -191,7 +202,7 @@ fn a_dead_animal_leaves_its_carcass() {
     assert_eq!(a.inv_icon, "Item_GoatDead");
     assert_eq!(b.rotten_texture, "Goat_Rotten");
     assert!(matches!(&b.visual, CorpseVisual::Animal { skin_texture_name, .. } if skin_texture_name == "Goat_Brown"));
-    assert!(h.world.errors.is_empty(), "{:?}", h.world.errors);
+    assert_eq!(h.world.errors.first(), None);
 }
 
 #[test]
@@ -209,5 +220,7 @@ fn an_attack_hurts_the_player_once() {
     h.frame(&mut p);
     assert!(live.attacks.borrow().is_empty());
     assert_eq!(player.borrow().vars.attacked_by, Some(900));
-    assert!(player.borrow().health < before || player.borrow().body_damage.overall_body_health() < 100.0);
+    let p = player.borrow();
+    println!("health {before} -> {}, parts {:?}", p.health, p.body_damage.parts.iter().map(|p| p.health).collect::<Vec<_>>());
+    assert_eq!(p.body_damage.parts.iter().filter(|p| p.health < 100.0).count(), 1);
 }

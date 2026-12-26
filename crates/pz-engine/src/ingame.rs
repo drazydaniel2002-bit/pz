@@ -635,6 +635,7 @@ impl GameState for IngameState {
             if let Some(models) = w.models.take() {
                 cx.retired_models.push(models);
             }
+            w.reset_animals();
             w.reset_vehicles();
             w.stop();
         }
