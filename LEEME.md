@@ -30,7 +30,8 @@ El motor todavía no es el juego completo. Lo que se sabe de cada parte está en
 | Crear un mundo, moverse, hacer una acción, guardar y volver a cargar | Comprobado por el autor en macOS con el juego instalado |
 | Lo mismo en Windows y Linux | Compila y pasa las pruebas; **falta jugarlo con el juego instalado** |
 | Generación de fotogramas ×2, ×3 y ×4 | Hecha, para cualquier tarjeta gráfica |
-| Dibujar el mundo más pequeño y ampliarlo (83, 67 o 50 %) | Hecho, para cualquier tarjeta gráfica; los menús no pierden nitidez |
+| Dibujar el mundo más pequeño y ampliarlo | Hecho, para cualquier tarjeta gráfica; los menús no pierden nitidez. Por defecto se ajusta solo |
+| Gráficas integradas y antiguas | Vulkan, DirectX 12 u OpenGL. Medido con gráficos por software; **falta jugarlo en una** |
 | Ciudades grandes y hordas | Medidas con una ciudad y hordas de prueba: ver «Rendimiento» en [docs/CUARENTENA.md](docs/CUARENTENA.md) |
 | DLSS (superresolución), para NVIDIA RTX | Hecho; **falta probarlo en una RTX**. Apagado por defecto |
 | Animales vivos, vídeos del menú, parte de los vehículos y de los menús | Faltan o están a medias |

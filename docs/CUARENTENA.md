@@ -29,26 +29,40 @@ edificios de tres a seis plantas. Es lo que tarda el **procesador** en cada foto
 
 | Qué | Antes | Ahora |
 | --- | --- | --- |
-| Cargar la ciudad | 119 s | 1,8 s |
-| Un fotograma parado | 247 ms | 2,6 ms |
-| Un fotograma corriendo | 278 ms | 3,4 ms |
-| Un fotograma conduciendo | 525 ms | 6,8 ms |
-| El peor tirón conduciendo | 717 ms | 31 ms |
+| Cargar la ciudad | 119 s | 1,0 s |
+| Un fotograma parado | 247 ms | 1,9 ms |
+| Un fotograma corriendo | 278 ms | 2,6 ms |
+| Un fotograma conduciendo | 525 ms | 4,9 ms |
+| El peor tirón conduciendo | 717 ms | 12 ms |
 
 Qué se cambió:
 
 - **Nada recorre ya la ciudad entera en cada fotograma.** La luz, los edificios que se abren al acercarse, las
   chimeneas, los cadáveres, el agua y la memoria de Lua miraban todas las casillas cargadas. Ahora cada parte sabe en
   qué trozos hay algo suyo o qué ha cambiado.
-- **El mapa se carga a ratos**: 3 ms por fotograma como mucho, y los cuatro trozos de cada bloque se montan de una vez.
-- **La luz va en su propio hilo.** Un cambio de luz puede verse un par de fotogramas más tarde.
+- **El mapa se carga a ratos**: 3 ms por fotograma como mucho, trozo a trozo.
+- **Lo que viene se prepara antes de llegar** (`pz-world/src/streamer/ahead.rs`). Otro hilo lee del disco las celdas y los
+  trozos guardados de alrededor, y los trozos nuevos hacia donde va el jugador se montan en los fotogramas libres. Quieto
+  no se prepara nada.
+- **Guardar no para el juego**: lo que se deja atrás, los coches y el jugador los escribe otro hilo. Al guardar a mano y al
+  salir se espera a que esté en el disco.
+- **La luz va en su propio hilo y solo calcula lo que cambia.** Una pasada: quieto, de 21 ms a 0,01; andando, de 25 a 2,7;
+  en coche, de 31 a 5,9. Un cambio de luz puede verse un par de fotogramas más tarde.
 - Cada pasada de dibujo (agua, charcos, transparencias, niebla) mira solo las casillas que le tocan.
 - **Lo que se dibuja por primera vez ya no para el juego**: cada clase de dibujo (el primer coche, el primer fuego) se
-  compilaba en ese momento. Ahora las ya vistas se apuntan en `pipelines.txt` y se compilan en segundo plano al arrancar.
-- De paso se arregló un fallo: al entrar o salir de un edificio, algunos tejados no se volvían a dibujar.
+  compilaba en ese momento. Ahora las 38 habituales van en una lista dentro del programa y están listas antes del primer
+  fotograma; las demás se apuntan en `pipelines.txt` y se compilan en segundo plano al arrancar.
+- **La memoria la reparte [mimalloc](https://github.com/microsoft/mimalloc)** (Microsoft, MIT), no el sistema: el juego la pide
+  miles de veces por fotograma. En Linux, alrededor de un 20 % menos por fotograma; en Windows no está medido.
+- **Las tablas de Lua con cada casilla y objeto crecen por partes.** Con más de 200.000 anotados, cada vez que se llenaban se
+  recolocaban enteras y el juego se paraba hasta 7 ms.
+- **Sin electricidad ya no se repasan todos los interruptores por cada habitación** en cada fotograma: cada una tiene los suyos.
+- De paso se arreglaron dos fallos: al entrar o salir de un edificio, algunos tejados no se volvían a dibujar; y lejos de
+  donde se empezó la partida todo quedaba a oscuras, porque la luz no seguía al jugador.
 
 `city_fingerprint` compara, orden a orden, lo que se dibuja en 140 fotogramas antes y después: solo cambia el trozo del
-fallo de los tejados. Con la luz en su hilo no hay comparación posible, porque depende de cuándo termina.
+fallo de los tejados. La luz se comparó aparte, casilla a casilla, con la biblioteca de antes: 140 paseos al azar por una
+ciudad inventada, todos iguales.
 
 ### Hordas
 
@@ -57,16 +71,27 @@ vea el jugador o no:
 
 | Zombis | Antes | Ahora |
 | --- | --- | --- |
-| 100 | 2,2 ms | 0,9 ms |
-| 500 | 46 ms | 4,6 ms |
-| 1.000 | 298 ms | 10,4 ms |
-| 2.000 | 2.306 ms | 25,1 ms |
+| 100 | 2,2 ms | 0,6 ms |
+| 500 | 46 ms | 2,4 ms |
+| 1.000 | 298 ms | 5,7 ms |
+| 2.000 | 2.306 ms | 14,4 ms |
 
 Aparte, dar las órdenes a la tarjeta cuesta unos 3 ms más por cada mil.
 
 - Los zombis que nadie ve, o que están lejos, se calculan por turnos (de 30 a 8 veces por segundo) y en su turno avanzan
   todo el tiempo que esperaron, como el juego original. Se apaga con la opción del juego de actualizar por niveles.
 - Se dibujan juntos en pocas órdenes si la tarjeta lo permite (casi cualquiera con Vulkan o DirectX 12). Si no, uno a uno.
+- Los huesos de los que se van a ver se colocan entre todos los núcleos.
+- La ropa se monta solo para los que están en pantalla, unos pocos por fotograma.
+
+### Equipos con poca memoria
+
+- **Texturas**: van comprimidas (DXT5, como en el juego original): 5,3 MB por hoja en vez de 21,3. Se preparan en otros
+  hilos cuando el trozo de mapa entra en memoria; antes el juego se paraba unos 100 ms por hoja.
+- **Animaciones**: se guardan una vez para todos los cuerpos y sin repetir lo que no cambia. Con 400 de prueba, de 121 MB
+  por cuerpo a 24 MB en total.
+- **Gráficas antiguas**: sin Vulkan ni DirectX 12, el mundo se dibuja con OpenGL. DLSS no va ahí.
+- La memoria máxima usada se apunta en el registro al salir.
 
 ### Medir
 
@@ -93,7 +118,8 @@ el resumen (`frame rate: …`). El launcher lo enseña abajo.
 
 ## Generación de fotogramas
 
-`--frame-gen N` (1 a 4) enseña N imágenes por cada una que dibuja el motor. Es nuestra (`pz-gpu/src/frame_gen.rs`) y va
+`--frame-gen auto` (por defecto) enseña dos imágenes por cada una dibujada si la tarjeta es dedicada, y ninguna de más si es
+integrada: ahí generarlas quita más de lo que da. `--frame-gen N` (1 a 4) lo fija. Es nuestra (`pz-gpu/src/frame_gen.rs`) y va
 en cualquier tarjeta. El motor sabe cómo se movió la cámara; lo que se mueve solo (zombis, personajes, coches) se busca
 en la GPU por bloques de 8 píxeles. La interfaz se dibuja aparte en cada imagen, así que no se deforma.
 
@@ -108,6 +134,9 @@ gráficos que subir el multiplicador.
 `--world-scale N` (50 a 100) dibuja el mundo con el N % de los píxeles de cada lado y lo amplía; al 67 % son menos de la
 mitad de los píxeles. La interfaz se dibuja encima, a la resolución de la pantalla. Va en cualquier tarjeta
 (`Gpu::set_world_scale`, filtro en `pz-gpu/src/screen.wgsl`).
+
+`--dynamic-scale on` (por defecto) lo hace solo: baja la resolución del mundo cuando la tarjeta no llega a los fotogramas
+pedidos y la devuelve cuando sobra. Lo decide lo que tarda la propia tarjeta; `--world-scale` es entonces el máximo.
 
 Solo ayuda si el límite es la tarjeta gráfica. Un fotograma de prueba de 1920×1080, con Vulkan
 por software: 52 ms completo, 45 ms al 83 %, 39 ms al 67 % y 32 ms al 50 %. En una tarjeta de verdad las cifras serán
