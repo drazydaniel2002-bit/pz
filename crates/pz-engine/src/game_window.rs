@@ -305,9 +305,7 @@ impl App {
         // GameWindow.init: "Loading Mods" before initShared's UI packs.
         let mods_enabled = self.core.borrow().get_option_mods_enabled();
         crate::boot::load_default_mods(&mut fs.borrow_mut(), mods_enabled);
-        pz_lua_api::bind_render::textures()
-            .borrow_mut()
-            .load_ui_packs(&fs.borrow());
+        crate::boot::load_ui_packs(&fs.borrow());
         // GameWindow.init: Languages.init and Translator.loadFiles come
         // before initShared loads the scripts.
         pz_lua_api::bind_text::load_translator(&fs.borrow(), &self.core.borrow())

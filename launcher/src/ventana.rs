@@ -1051,7 +1051,9 @@ impl Launcher {
                             .child(
                                 con_icono(boton("copiar", Tono::Normal, 38.), "copiar", Tono::Normal, "Copiar todo").on_click(
                                     cx.listener(|yo, _, _, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(yo.consola.join("\n")));
+                                        // La ventana solo guarda las últimas líneas; el archivo, todas.
+                                        let texto = motor::registro().unwrap_or_else(|| yo.consola.join("\n"));
+                                        cx.write_to_clipboard(ClipboardItem::new_string(texto));
                                     }),
                                 ),
                             )

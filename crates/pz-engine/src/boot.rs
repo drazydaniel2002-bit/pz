@@ -6,6 +6,8 @@ use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
 
+use pz_core::core::GameVersion;
+
 thread_local! {
     // Attribute's actual class-static registry survives menu/script reloads.
     // AttributeFactory's instance-pool reset is a separate native operation.
@@ -44,11 +46,95 @@ pub fn load_key_bindings(lua: &mut pz_lua_api::LuaManager) -> Result<(), String>
 /// The release `GameWindow.init` resets the default mod list for.
 const MODS_RESET_RELEASE: &str = "42_00";
 
+/// The texture packs of Build 42.22, by how their names start.
+const KNOWN_PACKS: [&str; 14] = [
+    "UI", "UI2", "IconsMoveables", "RadioIcons", "ApComUI", "Mechanics", "WeatherFx", "Erosion", "Overlays", "Tiles",
+    "JumboTrees", "B42ChunkCaching", "Clock", "Characters",
+];
+
+/// The packs of a newer build: those in its folder that the engine does not
+/// know and its `GameWindow` names. Tiles (`true`) say which size they are.
+pub(crate) fn new_packs(fs: &pz_fs::GameFs, tiles: bool) -> Vec<String> {
+    use pz_classfile::class::Constant;
+    let unknown: Vec<String> = std::fs::read_dir(fs.base.join("media/texturepacks"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| Some(e.file_name().to_str()?.strip_suffix(".pack")?.to_string()))
+        .filter(|name| !KNOWN_PACKS.iter().any(|known| name.starts_with(known)))
+        .filter(|name| !name.contains("1x") && name.contains("2x") == tiles)
+        .collect();
+    if unknown.is_empty() {
+        return unknown;
+    }
+    let named: Vec<String> = pz_classfile::Jar::open(fs.base.join("projectzomboid.jar"))
+        .and_then(|jar| pz_classfile::load_class(&jar, "zombie/GameWindow"))
+        .map(|class| {
+            let texts = class.pool.iter().filter_map(|c| match c {
+                Constant::String(text) => class.utf8(*text).ok(),
+                _ => None,
+            });
+            // Where a piece of text goes, `javac` leaves a mark.
+            texts.map(|text| text.replace('\u{1}', "")).collect()
+        })
+        .unwrap_or_default();
+    // The size may be put after the name when it is loaded.
+    let stem = |name: &str| name.split("2x").next().unwrap_or(name).to_string();
+    let (new, unused): (Vec<String>, Vec<String>) =
+        unknown.into_iter().partition(|name| named.contains(name) || named.contains(&stem(name)));
+    println!("texture packs: new {new:?}, not used {unused:?}");
+    new
+}
+
+/// `GameWindow.init`'s UI texture packs, and those of a newer build.
+pub fn load_ui_packs(fs: &pz_fs::GameFs) {
+    let textures = pz_lua_api::bind_render::textures();
+    let mut tm = textures.borrow_mut();
+    tm.load_ui_packs(fs);
+    let new = new_packs(fs, false);
+    for name in &new {
+        tm.load_texture_pack(fs, name, pz_render::flags::FILTER_MAG_NEAREST, None);
+    }
+    if !new.is_empty() {
+        tm.set_texture_pack_lookup(fs.mod_ids());
+    }
+}
+
+/// The version the installed game says it is, and its patch number.
+fn installed_version(jar: &pz_classfile::Jar) -> Option<(GameVersion, i32)> {
+    use pz_classfile::Value;
+    let version = "zombie/core/GameVersion";
+    let args = pz_classfile::constructed_field(jar, "zombie/core/Core", "gameVersion", version).ok()??;
+    let number = |i: usize| match args.get(i) {
+        Some(Value::Int(n)) => i32::try_from(*n).ok().filter(|n| (0..=999).contains(n)),
+        _ => None,
+    };
+    let suffix = args.last().and_then(Value::as_str).unwrap_or_default();
+    // Only since Build 42.23 is the patch one of them.
+    Some((GameVersion::new(number(0)?, number(1)?, suffix), number(2).unwrap_or(0)))
+}
+
+/// Which mods are for this game, which of their folders, and what the menu
+/// says it is, all go by the version of the installed game.
+fn install_game_version(fs: &mut pz_fs::GameFs) {
+    let core = pz_lua_api::bind_core::shared_core();
+    let found = pz_classfile::Jar::open(fs.base.join("projectzomboid.jar")).ok().and_then(|jar| installed_version(&jar));
+    if let Some((version, patch)) = found {
+        core.borrow_mut().set_installed_version(version, patch);
+    }
+    let version = core.borrow().get_game_version();
+    println!("game version: {}", core.borrow().get_game_and_build_version());
+    if let Ok(version) = pz_fs::GameVersion::new(version.major, version.minor, &version.suffix) {
+        fs.game_version = version;
+    }
+}
+
 /// `GameWindow.init`'s "Loading Mods" step (and `IngameState.exit`'s):
 /// `resetDefaultModsForNewRelease("42_00")`, then `loadMods("default")`,
 /// which reads `mods/default.txt` and loads its mods only when Core's mods
 /// option is on, then `loadModPackFiles()`. Lua/data mods only.
 pub fn load_default_mods(fs: &mut pz_fs::GameFs, mods_enabled: bool) {
+    install_game_version(fs);
     if let Err(e) = pz_lua_api::bind_mods::reset_default_mods_for_new_release(fs, MODS_RESET_RELEASE) {
         eprintln!("resetDefaultModsForNewRelease: {e:?}");
     }
@@ -285,6 +371,43 @@ mod session_reset_tests {
         ));
         std::fs::create_dir(&path).unwrap();
         path
+    }
+
+    /// The fake `GameWindow` loads `Emblems` and `Rungs` in both sizes.
+    #[test]
+    fn the_texture_packs_of_a_newer_build_are_found() {
+        let game = temp_dir();
+        let jar = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/juego-falso/falso.zip");
+        std::fs::copy(jar, game.join("projectzomboid.jar")).unwrap();
+        let packs = game.join("media/texturepacks");
+        std::fs::create_dir_all(&packs).unwrap();
+        for name in ["UI", "Tiles2x", "Emblems", "Rungs1x", "Rungs2x", "Forgotten", "Forgotten2x"] {
+            std::fs::write(packs.join(format!("{name}.pack")), b"").unwrap();
+        }
+        let fs = pz_fs::GameFs::new(&game);
+        assert_eq!(new_packs(&fs, false), ["Emblems"]);
+        assert_eq!(new_packs(&fs, true), ["Rungs2x"]);
+        std::fs::remove_dir_all(game).unwrap();
+    }
+
+    /// `tests/juego-falso` says it is 42.230.7: a mod made for 42.229 has
+    /// its folder for it, and the one for 42.231 is not for this game yet.
+    #[test]
+    fn the_game_is_the_version_that_is_installed() {
+        let game = temp_dir();
+        let jar = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/juego-falso/falso.zip");
+        std::fs::copy(jar, game.join("projectzomboid.jar")).unwrap();
+        for folder in ["42.0", "42.229", "42.231"] {
+            std::fs::create_dir_all(game.join("mod").join(folder)).unwrap();
+        }
+        let mut fs = pz_fs::GameFs::new(&game);
+        fs.set_cache_dir(game.join("user"));
+        load_default_mods(&mut fs, false);
+        assert_eq!(fs.game_version.to_string(), "42.230 fake");
+        assert_eq!(fs.mod_version_dir_name(&game.join("mod").to_string_lossy()), "42.229");
+        let core = pz_lua_api::bind_core::shared_core();
+        assert_eq!(core.borrow().get_game_and_build_version(), "42.230 fake.7");
+        std::fs::remove_dir_all(game).unwrap();
     }
 
     #[test]

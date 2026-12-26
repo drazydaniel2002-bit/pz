@@ -3748,7 +3748,7 @@ pub(crate) mod tests {
         }
         let _restore = Restore(current_sim_context());
         let (mut t, chr, _) = setup();
-        let types = ["GOD_MODE", "INVISIBLE"].map(|n| crate::bind_cheat_type::CheatType { name: n.into(), tooltip: n.into() });
+        let types = ["GOD_MODE", "INVISIBLE"].map(|n| crate::bind_cheat_type::CheatType { name: n.into(), tooltip: n.into(), capability: None, set_on_grant: false });
         crate::bind_cheat_type::register(&mut t, &types);
         install_sim_context(Rc::new(Debug));
         chr.borrow_mut().cheats.set(&Debug, "INVISIBLE", true);

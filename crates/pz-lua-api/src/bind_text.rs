@@ -231,6 +231,11 @@ impl TextRenderer for UiTextRenderer {
     }
 }
 
+/// The text manager in use, for what the engine writes by itself.
+pub fn text_manager() -> Option<Rc<RefCell<TextManager>>> {
+    state().map(|s| s.text_manager)
+}
+
 fn state() -> Option<TextState> {
     STATE.with(|s| s.borrow().clone())
 }

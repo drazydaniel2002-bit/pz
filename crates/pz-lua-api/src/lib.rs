@@ -47,6 +47,7 @@ pub mod bind_combat;
 pub mod bind_input;
 pub mod bind_iso_animal;
 pub mod bind_joypad;
+pub mod bind_game_file;
 pub mod bind_fs;
 pub mod bind_global_objects;
 pub mod bind_global_extra;
@@ -288,6 +289,11 @@ pub fn register_all(mgr: &mut LuaManager) {
     bind_sandbox::register(&mut mgr.thread, mgr.fs.clone(), mgr.loader.clone());
     {
         let jar = pz_classfile::Jar::open(mgr.fs.borrow().base.join("projectzomboid.jar")).ok();
+        if let Some(jar) = &jar {
+            bind_core::keybind_ids::register(&mut mgr.thread, jar);
+        }
+        let files = jar.as_ref().map(bind_game_file::read).unwrap_or_default();
+        bind_game_file::register(&mut mgr.thread, mgr.fs.clone(), &files);
         bind_misc_classes::register(&mut mgr.thread, jar.as_ref());
         if let Some(jar) = jar.as_ref() { timed_actions::register_action_anims(&mut mgr.thread, jar); }
     }

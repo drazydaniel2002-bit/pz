@@ -2327,6 +2327,10 @@ fn register_queries(b: &crate::expose::ClassBuilder) {
     // Aliases.
     b.method("getItemCount", |c| {
         let s = this(c)?;
+        // Without an argument (Build 42.23), how many there are.
+        if c.nargs() < 2 {
+            return Ok(c.push(items(&s).len() as f64));
+        }
         let p = Pred::Type(str_arg(c, 1)?);
         let recurse = c.nargs() > 2 && bool_arg(c, 2);
         let n = collect(c.thread, &s, &p, recurse, None)?.len();

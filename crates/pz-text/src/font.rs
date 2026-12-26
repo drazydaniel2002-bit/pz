@@ -260,7 +260,13 @@ impl AngelCodeFont {
                 let parent = parent.map_or_else(|| "null".to_string(), |p| p.display().to_string());
                 let file = format!("{parent}/{file}").replace('\\', "/");
                 if let Some(loader) = loader.as_deref_mut() {
-                    match loader.shared_texture(&file) {
+                    // Some fonts name their page after the project they were
+                    // made from; the image is next to them without it.
+                    let page = loader.shared_texture(&file).or_else(|| {
+                        let plain = file.replace(".bmfc_", "_");
+                        (plain != file).then(|| loader.shared_texture(&plain)).flatten()
+                    });
+                    match page {
                         Some(tex) => {
                             self.record_image_size(Some(&tex), loader);
                             self.pages.insert(id, tex);

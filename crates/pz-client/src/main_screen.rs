@@ -19,9 +19,7 @@ pub fn run_headless(game_dir: &Path, cache_dir: &Path, frames: u32) -> Result<()
     // GameWindow.init: "Loading Mods", then the UI texture packs and lookup.
     let mods_enabled = pz_lua_api::bind_core::shared_core().borrow().get_option_mods_enabled();
     pz_engine::boot::load_default_mods(&mut fs.borrow_mut(), mods_enabled);
-    pz_lua_api::bind_render::textures()
-        .borrow_mut()
-        .load_ui_packs(&fs.borrow());
+    pz_engine::boot::load_ui_packs(&fs.borrow());
     pz_engine::boot::load_scripts(game_dir, &fs)?;
     let mut mgr = LuaManager::init(fs).map_err(|e| format!("LuaManager.init failed: {e}"))?;
     let e2 = errors.clone();

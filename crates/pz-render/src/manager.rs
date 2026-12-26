@@ -272,7 +272,11 @@ impl TextureManager {
         }
         if known.is_none() && fs.resolve(&path).is_none() {
             self.null_textures.insert(name.to_string());
-            eprintln!("{name} is a null texture.");
+            // Hardly any item has one of these pictures, and every item asks
+            // for its own: 1,700 lines that hid the ones that matter.
+            if !name.starts_with("media/inventory/world/WItem_") {
+                eprintln!("{name} is a null texture.");
+            }
             return None;
         }
         let t = self.load_file(fs, &path, flags);

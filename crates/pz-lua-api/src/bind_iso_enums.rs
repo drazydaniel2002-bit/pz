@@ -88,7 +88,7 @@ pub fn property_types_from(
                 .find(|(f, _)| f == name)
                 .ok_or_else(|| format!("{class}.{name}: no constructor call"))?;
             match args.as_slice() {
-                [ClassValue::Str(n), ClassValue::Int(o), ClassValue::Str(p)]
+                [ClassValue::Str(n), ClassValue::Int(o), ClassValue::Str(p), ..]
                     if n == name && *o == ordinal as i64 =>
                 {
                     Ok((name.clone(), p.clone()))

@@ -88,6 +88,9 @@ fn defaults() {
     assert_eq!(c.get_version(), "42.21.0 4a0e9546ec");
     assert_eq!(c.get_version_number(), "42.21");
     assert_eq!(c.get_git_sha(), "4a0e9546ec");
+    c.set_installed_version(GameVersion::new(42, 23, ""), 1);
+    assert_eq!(c.get_game_and_build_version(), "42.23.1");
+    assert_eq!(c.get_version_number(), "42.23");
     assert_eq!(c.get_option_count(), 136);
     assert_eq!(c.fake_options().len(), 21);
     assert_eq!(c.get_option_font_size(), 6);

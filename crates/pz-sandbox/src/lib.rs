@@ -5,6 +5,7 @@
 //! engine pieces the original pokes from here (`GameTime`, the world, the
 //! save file) are outside this crate and are noted where they apply.
 
+mod complete;
 pub mod defs;
 pub mod save_bin;
 

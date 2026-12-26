@@ -3,7 +3,8 @@
 //! returns, so a menu that calls it goes on with a neutral answer (`false`,
 //! 0, an empty text, an empty list, `nil`) in place of an error that would
 //! take the whole menu down. The first call of each one is written to the
-//! log, which is how the missing ones are found.
+//! log, which is how the missing ones are found. The constants of the enums
+//! are the installed game's too: a build that adds one has it here.
 //!
 //! Nothing of the game is kept here: the names are read from the user's
 //! `projectzomboid.jar` when they are asked for.
@@ -12,9 +13,11 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
-use pz_classfile::class::{Constant, ACC_FINAL, ACC_PUBLIC, ACC_STATIC, ACC_SYNTHETIC};
+use pz_classfile::class::{Constant, ACC_ENUM, ACC_FINAL, ACC_PUBLIC, ACC_STATIC, ACC_SYNTHETIC};
 use pz_classfile::Jar;
 use pz_kahlua::{LuaResult, NativeCall, NativeFunction, TableRef, Thread, Value};
+
+use crate::expose::{enum_value, JavaEnum};
 
 /// `LuaManager.GlobalObject`: its static methods are the global functions.
 const GLOBALS: &str = "zombie.Lua.LuaManager$GlobalObject";
@@ -101,9 +104,13 @@ impl Game {
                 Constant::Class(i) => file.utf8(*i).ok(),
                 _ => None,
             })
-            .filter(|name| name.starts_with("zombie/") && !name.starts_with("zombie/Lua/"))
+            .filter(|name| name.starts_with("zombie/") && (!name.starts_with("zombie/Lua/") || self.is_enum(name)))
             .map(|name| name.replace('/', "."))
             .collect()
+    }
+
+    fn is_enum(&self, path: &str) -> bool {
+        pz_classfile::load_class(&self.jar, path).is_ok_and(|f| f.access & ACC_ENUM != 0)
     }
 
     fn members(&mut self, class: &str) -> Rc<Members> {
@@ -135,6 +142,10 @@ impl Game {
                     group.insert(m.name.clone(), stand_in(class, &m.name, Answer::of(&m.descriptor)));
                 }
             }
+            // An enum's constants, those a newer build added included.
+            if seen == 1 && file.access & ACC_ENUM != 0 {
+                add_constants(class, &file.enum_constants(), &mut out.statics);
+            }
             // Constants the compiler wrote into the class.
             let constant = ACC_PUBLIC | ACC_STATIC | ACC_FINAL;
             for f in file.fields.iter().filter(|f| f.access & constant == constant) {
@@ -156,6 +167,33 @@ impl Game {
         self.classes.insert(class.to_string(), out.clone());
         out
     }
+}
+
+/// `class`'s constants, `values()` and `valueOf(name)`. The constants the
+/// engine has are the engine's own.
+fn add_constants(class: &str, names: &[&str], statics: &mut HashMap<String, Value>) {
+    let leak = |s: &str| &*Box::leak(s.to_string().into_boxed_str());
+    let class = leak(class);
+    let constant = |(ordinal, name): (usize, &&str)| match enum_value(class, name) {
+        Value::Nil => Value::Object(Rc::new(JavaEnum { class, name: leak(name), ordinal: ordinal as i32 })),
+        ours => ours,
+    };
+    let all: Rc<Vec<(String, Value)>> =
+        Rc::new(names.iter().enumerate().map(|c| (c.1.to_string(), constant(c))).collect());
+    statics.extend(all.iter().cloned());
+    let values = all.clone();
+    statics.insert("values".into(), Value::Native(NativeFunction::new("values", move |c| {
+        let list = TableRef::new();
+        for (i, (_, v)) in values.iter().enumerate() {
+            list.set_int(i as i64 + 1, v.clone());
+        }
+        Ok(c.push(list))
+    })));
+    statics.insert("valueOf".into(), Value::Native(NativeFunction::new("valueOf", move |c| {
+        let name = c.arg(0);
+        let found = all.iter().find(|(n, _)| matches!(&name, Value::Str(s) if **s == **n));
+        Ok(c.push(found.map_or(Value::Nil, |(_, v)| v.clone())))
+    })));
 }
 
 fn index_class(game: &RefCell<Game>, c: &mut NativeCall<'_>) -> LuaResult<usize> {

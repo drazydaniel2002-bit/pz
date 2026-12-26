@@ -187,6 +187,10 @@ pub fn load_tile_packs(fs: &GameFs, tm: &mut TextureManager) {
     ] {
         tm.load_texture_pack(fs, pack, f, None);
     }
+    for pack in crate::boot::new_packs(fs, true) {
+        let f = if pack.ends_with(".floor") { flags & !4 } else { flags };
+        tm.load_texture_pack(fs, &pack, f, None);
+    }
     let mods = fs.mod_ids().to_vec();
     tm.set_texture_pack_lookup(&mods);
 }

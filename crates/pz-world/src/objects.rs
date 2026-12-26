@@ -1279,7 +1279,7 @@ impl ObjectTables {
             .map(|(name, args)| {
                 // name, ordinal, value, lockChance
                 match args.as_slice() {
-                    [_, _, value, chance] => Ok((int(name, value)?, int(name, chance)?)),
+                    [_, _, value, chance, ..] => Ok((int(name, value)?, int(name, chance)?)),
                     _ => Err(format!(
                         "{FREQ}.{name}: {} constructor arguments",
                         args.len()

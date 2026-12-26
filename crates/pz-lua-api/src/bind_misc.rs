@@ -134,7 +134,7 @@ fn has_relative_path(path: &str) -> bool {
 }
 
 /// `LuaManager.getLuaCacheDir()`: `<cache>/Lua`, created if missing.
-fn lua_cache_dir(fs: &GameFs) -> String {
+pub(crate) fn lua_cache_dir(fs: &GameFs) -> String {
     let dir = format!("{}{MAIN_SEPARATOR}Lua", fs.cache_dir().display());
     let _ = std::fs::create_dir(&dir);
     dir
@@ -184,7 +184,7 @@ pub(crate) fn reader_value(text: &str) -> Value {
 }
 
 /// `BufferedReader.readLine` splitting: '\n', '\r' or "\r\n".
-fn split_lines(text: &str) -> Vec<String> {
+pub(crate) fn split_lines(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut chars = text.chars().peekable();
@@ -220,6 +220,20 @@ impl LuaObject for LuaFileWriter {
     fn as_any(&self) -> &dyn Any {
         self
     }
+}
+
+/// A `LuaFileWriter` on `file`, whose folders are made if they are missing;
+/// `None` when it cannot be opened.
+pub(crate) fn writer_value(file: &std::path::Path, append: bool) -> Option<Value> {
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let mut open = std::fs::OpenOptions::new();
+    let f = open.create(true).write(true).append(append).truncate(!append).open(file).ok()?;
+    Some(Value::Object(Rc::new(LuaFileWriter {
+        file: RefCell::new(Some(f)),
+        buf: RefCell::default(),
+    })))
 }
 
 fn line_separator() -> &'static str {
@@ -429,7 +443,7 @@ pub fn register(thread: &mut Thread, fs: Rc<RefCell<GameFs>>, events: EventManag
     let fs2 = fs.clone();
     global(thread, "getFileWriter", move |c| {
         let name = str_or_null(c, 0);
-        let (create, append) = (bool_arg(c, 1), bool_arg(c, 2));
+        let append = bool_arg(c, 2);
         if has_relative_path(&name)
             || !["ini", "cfg", "txt", "log", "json"].contains(&file_extension(&name))
         {
@@ -439,28 +453,9 @@ pub fn register(thread: &mut Thread, fs: Rc<RefCell<GameFs>>, events: EventManag
             "{}{MAIN_SEPARATOR}{name}",
             lua_cache_dir(&fs2.borrow())
         ));
-        if let Some(i) = path.rfind(MAIN_SEPARATOR) {
-            let _ = std::fs::create_dir_all(&path[..i]);
-        }
-        let p = PathBuf::from(&path);
-        if !p.exists() && create {
-            let _ = std::fs::File::create(&p);
-        }
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .append(append)
-            .truncate(!append)
-            .open(&p);
-        match file {
-            Ok(f) => {
-                let w = LuaFileWriter {
-                    file: RefCell::new(Some(f)),
-                    buf: RefCell::default(),
-                };
-                Ok(c.push(Value::Object(Rc::new(w))))
-            }
-            Err(_) => nil(c),
+        match writer_value(&PathBuf::from(&path), append) {
+            Some(w) => Ok(c.push(w)),
+            None => nil(c),
         }
     });
     let r = expose_class(thread, "java.io.BufferedReader", None);

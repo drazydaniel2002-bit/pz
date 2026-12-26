@@ -118,6 +118,7 @@ mod formatting_core_tests;
 #[cfg(test)]
 mod debug_enabled_tests;
 mod game_modes;
+pub(crate) mod keybind_ids;
 
 pub fn game_mode_error(error: pz_scripts::native_item_keys::ScriptAccessError) -> LuaError {
     use pz_scripts::native_item_keys::ScriptAccessError;
@@ -667,8 +668,10 @@ fn register_statics(b: &ClassBuilder, cx: &Rc<Ctx>) {
         b.field("iPerfPuddles_GroundOnly", 2);
         b.field("iPerfPuddles_GroundWithRuts", 1);
         b.field("iPerfPuddles_All", 0);
-        b.field("gameMap", core.game_map.as_str());
-        b.field("gameSaveWorld", core.game_save_world.as_str());
+        if core.get_game_version().get_int() < 42023 {
+            b.field("gameMap", core.game_map.as_str());
+            b.field("gameSaveWorld", core.game_save_world.as_str());
+        }
         b.field("safeMode", core.safe_mode);
         b.field("safeModeForced", core.safe_mode_forced);
         b.field("soundDisabled", core.sound_disabled);
@@ -683,6 +686,22 @@ fn register_statics(b: &ClassBuilder, cx: &Rc<Ctx>) {
             "KEYBINDING_EMPTY",
             Value::Object(Rc::new(LuaKeyBinding(KeyBinding::empty()))),
         );
+    }
+    // Build 42.23 made these two fields methods: without an argument they
+    // say what it is, with one they change it.
+    if cx.core().get_game_version().get_int() >= 42023 {
+        let fields: [(&str, fn(&mut Core) -> &mut String); 2] =
+            [("gameMap", |c| &mut c.game_map), ("gameSaveWorld", |c| &mut c.game_save_world)];
+        for (name, field) in fields {
+            sdef(b, cx, name, move |cx, c| {
+                let mut core = cx.core_mut();
+                if c.nargs() == 0 {
+                    return Ok(Ret::Val(Value::str(field(&mut core).as_str())));
+                }
+                *field(&mut core) = str_arg(c, 0).map(|s| s.to_string()).unwrap_or_default();
+                Ok(Ret::Void)
+            });
+        }
     }
     sdef(b, cx, "getInstance", |cx, _| Ok(cx.object.clone().into()));
     sdef(b, cx, "getTileScale", |cx, _| {
@@ -2029,6 +2048,34 @@ mod tests {
             Ok(_) => panic!("expected an error"),
             Err((e, _)) => pz_kahlua::exec::java_value_of(&e),
         }
+    }
+
+    /// What was a field in 42.22 is a method in 42.23.
+    #[test]
+    fn the_map_and_the_save_are_asked_for_as_the_installed_build_does() {
+        let run = |version: Option<i32>, src: &str| {
+            let mut t = Thread::new(TableRef::new());
+            pz_kahlua::stdlib::install(&mut t, None).unwrap();
+            let mut core = Core::new();
+            if let Some(minor) = version {
+                core.set_installed_version(GameVersion::new(42, minor, ""), 0);
+            }
+            core.game_map = "Muldraugh, KY".into();
+            let core = Rc::new(RefCell::new(core));
+            register(&mut t, None, core.clone());
+            let f = pz_kahlua::stdlib::load_string(src, Some("core"), t.globals().clone()).unwrap();
+            t.call(&f, &[]).unwrap();
+            let world = core.borrow().game_save_world.clone();
+            world
+        };
+        run(None, "if Core.gameMap ~= 'Muldraugh, KY' then error('field') end");
+        let world = run(
+            Some(23),
+            "if Core.gameMap() ~= 'Muldraugh, KY' then error('method') end
+             Core.gameSaveWorld('night')
+             if Core.gameSaveWorld() ~= 'night' then error('set') end",
+        );
+        assert_eq!(world, "night");
     }
 
     #[test]

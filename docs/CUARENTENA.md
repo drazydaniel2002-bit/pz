@@ -253,6 +253,26 @@ No entraron:
 Al juntarlas, unas pisaban funciones de otras en Lua: las opciones del juego perdían su nombre y las estaciones dejaban
 de responder. `pz-lua-api/src/expose_clash_tests.rs` lo vigila.
 
+## La versión del juego
+
+El motor nació con las 42.21 y 42.22 y **lee del juego instalado** todo lo que puede, también lo que el juego lleva escrito
+en su código (`projectzomboid.jar`): opciones de partida, teclas, trucos, listas de nombres. La 42.23 cambió la forma de
+varias de esas clases y con la versión 12 el menú se quedaba en negro. Ahora:
+
+- **Las opciones de partida** se leen siguiendo el código del constructor, no buscando una forma fija
+  (`pz-sandbox/src/defs.rs`). La que aun así no se entienda sale en el registro y se completa con lo que dice
+  `Sandbox/Apocalypse.lua` (`complete.rs`): sus límites son entonces aproximados.
+- **Las teclas, los trucos y las constantes nuevas** de cada lista salen de la versión instalada
+  (`bind_core/keybind_ids.rs`, `bind_cheat_type.rs`, `stand_ins.rs`).
+- **`GameFile` y `ModStorage`**, los ficheros para Lua que estrena la 42.23, están en `bind_game_file.rs`. La carpeta de
+  `ModStorage` es nuestra (`Zomboid-rs/Lua/ModStorage/<mod>`): la del juego no está documentada.
+- **La versión** que ven los mods y el menú es la instalada. Antes el motor cargaba los mods como si fuera la 42.0.
+- **Si el menú no se puede abrir, lo dice en pantalla**, con el error y la línea de Lua.
+
+Las pruebas usan `tests/juego-falso`: clases propias compiladas con `javac` que imitan esas formas. **Con la 42.23 de verdad
+no se ha comprobado aquí**, porque no tenemos sus ficheros. Lo que la 42.23 añade al juego en sí (por ejemplo, las
+escaleras de mano) todavía no está.
+
 ## El launcher
 
 Vive en `launcher/`, con su propio `Cargo.toml`, y usa GPUI. No comparte código con el motor: lo arranca como otro
@@ -270,7 +290,7 @@ usa otro motor y `CUARENTENA_PAGINA` abre en otra página.
 
 ## Lo siguiente
 
-1. **Jugarlo en Windows con el juego instalado** y mandar `registros\ultimo.log`. Es lo que más falta: dirá qué se rompe
-   de verdad, cuántos fotogramas da y si DLSS se enciende.
+1. **Jugarlo en Windows con el juego instalado** y mandar `registros\ultimo.log` entero. Es lo que más falta: dirá qué se
+   rompe de verdad, cuántos fotogramas da y si DLSS se enciende.
 2. Arreglar lo que salga ahí, empezando por lo que impida jugar.
 3. Los animales vivos y el multijugador.

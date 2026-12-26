@@ -516,6 +516,7 @@ pub struct Core {
 
     // ---- instance state ----
     git_revision_string: Option<String>,
+    installed_version: Option<(GameVersion, i32)>,
     pub steam_server_version: String,
     console_dot_txt_size_kb: i32,
     object_highlited_color: ColorInfo,
@@ -990,6 +991,7 @@ impl Core {
             exiting: false,
             current_text_entry_box: None,
             git_revision_string: None,
+            installed_version: None,
             steam_server_version: "1.0.0.0".into(),
             console_dot_txt_size_kb: 5120,
             object_highlited_color: ColorInfo::new(0.98, 0.56, 0.11, 1.0),
@@ -2444,7 +2446,8 @@ impl Core {
     }
 
     pub fn get_game_and_build_version(&self) -> String {
-        format!("{}.0", self.get_game_version())
+        let patch = self.installed_version.as_ref().map_or(0, |(_, patch)| *patch);
+        format!("{}.{patch}", self.get_game_version())
     }
 
     pub fn get_bullet_version(&self) -> String {
@@ -2464,6 +2467,13 @@ impl Core {
             .clone()
     }
 
+    /// The version of the installed game, when it is not the one these
+    /// bindings were written from ([`GAME_VERSION`]): `patch` is what
+    /// `getVersion()` says after it.
+    pub fn set_installed_version(&mut self, version: GameVersion, patch: i32) {
+        self.installed_version = Some((version, patch));
+    }
+
     /// Static `getGitRevisionString()`.
     pub fn get_git_revision_string(&self) -> String {
         if self.is_dev {
@@ -2475,7 +2485,10 @@ impl Core {
     }
 
     pub fn get_game_version(&self) -> GameVersion {
-        GameVersion::new(GAME_VERSION.0, GAME_VERSION.1, GAME_VERSION.2)
+        self.installed_version.as_ref().map_or_else(
+            || GameVersion::new(GAME_VERSION.0, GAME_VERSION.1, GAME_VERSION.2),
+            |(version, _)| version.clone(),
+        )
     }
 
     pub fn get_break_mod_game_version(&self) -> GameVersion {

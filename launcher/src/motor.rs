@@ -150,6 +150,23 @@ pub fn arrancar(motor: &Path, juego: &Path, ajustes: &Ajustes, inicio: &Inicio) 
     Ok(Partida { avisos, pid })
 }
 
+/// El registro de la última partida para copiarlo: entero o, si es enorme, el principio y el final.
+/// Lo del principio (la tarjeta, la versión del juego, qué no se ha podido leer) hace tanta falta como el final.
+pub fn registro() -> Option<String> {
+    let texto = std::fs::read(crate::rutas::launcher().join("registros").join("ultimo.log")).ok()?;
+    Some(recortar(&String::from_utf8_lossy(&texto), 2000, 4000)).filter(|t| !t.is_empty())
+}
+
+fn recortar(texto: &str, principio: usize, final_: usize) -> String {
+    let lineas: Vec<&str> = texto.lines().collect();
+    if lineas.len() <= principio + final_ {
+        return lineas.join("\n");
+    }
+    let quitadas = lineas.len() - principio - final_;
+    let aviso = format!("[... {quitadas} líneas más en registros/ultimo.log ...]");
+    [&lineas[..principio], &[aviso.as_str()], &lineas[lineas.len() - final_..]].concat().join("\n")
+}
+
 impl Partida {
     /// Cierra el juego a la fuerza (se ha quedado colgado): lo que no se haya guardado se pierde.
     pub fn matar(&self) {
@@ -213,6 +230,13 @@ mod tests {
         let mut g = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         g.write_all(b).unwrap();
         g.finish().unwrap()
+    }
+
+    #[test]
+    fn el_registro_se_copia_con_su_principio() {
+        let texto: String = (0..10).map(|i| format!("{i}\n")).collect();
+        assert_eq!(recortar(&texto, 4, 6), "0\n1\n2\n3\n4\n5\n6\n7\n8\n9");
+        assert_eq!(recortar(&texto, 2, 1), "0\n1\n[... 7 líneas más en registros/ultimo.log ...]\n9");
     }
 
     #[test]

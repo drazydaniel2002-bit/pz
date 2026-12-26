@@ -13,6 +13,9 @@ pz-rs replaces the **executable code** of Project Zomboid Build 42, not its
 content. The parity target is Build 42.22, the current Steam build (changed
 from 42.21 on 2026-11-23). Where this file names Build 42.21, the result was
 checked against that build and has not been re-checked against 42.22.
+Build 42.23 is what players now have: how the port reads it is in
+[CUARENTENA.md](CUARENTENA.md) (Spanish), and it has not been checked against
+that install here.
 
 | Replaced by Rust | Not replaced (read from your install at runtime) |
 | --- | --- |

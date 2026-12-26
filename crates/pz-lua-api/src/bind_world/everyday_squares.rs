@@ -175,8 +175,13 @@ fn add_item(c: &mut NativeCall<'_>) -> LuaResult<Value> {
     use pz_inventory::floor_drop::FloorWorld;
     let square = self_square(c)?;
     let what = c.arg(1);
-    let (x, y, height) = (num_arg(c, 2) as f32, num_arg(c, 3) as f32, num_arg(c, 4) as f32);
-    let named = what.as_str().map(str::to_string);
+    // Build 42.23 also takes an `ItemKey`, by itself or with a place.
+    let middle = if c.nargs() < 3 { 0.5 } else { 0.0 };
+    let (x, y, height) = (num_arg(c, 2) as f32 + middle, num_arg(c, 3) as f32 + middle, num_arg(c, 4) as f32);
+    let named = match &what {
+        Value::Object(o) if o.as_any().is::<crate::bind_registry::ItemKeyObject>() => Some(o.to_lua_string()),
+        _ => what.as_str().map(str::to_string),
+    };
     // `(type, x, y, height, count)` puts several and returns nothing.
     let count = match (&named, c.arg(5)) {
         (Some(_), Value::Num(n)) => Some(n as i32),

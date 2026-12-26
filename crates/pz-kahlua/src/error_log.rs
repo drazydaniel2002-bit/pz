@@ -140,6 +140,12 @@ pub fn stack_trace_message(elements: &[LuaStackElement]) -> String {
 }
 
 impl Thread {
+    /// The file the innermost Lua function running now comes from.
+    pub fn running_file(&self) -> Option<String> {
+        let c = self.frames.iter().rev().find_map(|f| f.closure.as_ref())?;
+        c.prototype.filename.as_deref().map(str::to_string)
+    }
+
     /// `LuaManager.getLuaStackStrace(currentCoroutine)`: the current
     /// coroutine's call frames, innermost first; Java frames are left out.
     pub fn lua_stack_trace(&self) -> Vec<LuaStackElement> {
@@ -203,6 +209,25 @@ mod tests {
         );
         let exc: Vec<&String> = log.iter().filter(|l| l.starts_with("exception: ")).collect();
         assert_eq!(exc, ["exception: java.lang.RuntimeException: attempted index: width of non-table: null"]);
+    }
+
+    #[test]
+    fn the_running_file_is_that_of_the_innermost_function() {
+        let mut t = thread(Rc::default());
+        assert_eq!(t.running_file(), None);
+        let seen: Rc<RefCell<Vec<Option<String>>>> = Rc::default();
+        let sink = seen.clone();
+        let ask = crate::NativeFunction::new("ask", move |c| {
+            sink.borrow_mut().push(c.thread.running_file());
+            Ok(0)
+        });
+        t.globals().set_str("ask", Value::Native(ask));
+        let inner = load(&t, "function inner() ask() end\n", "Inner.lua");
+        t.call(&inner, &[]).unwrap();
+        let outer = load(&t, "ask()\ninner()\n", "Outer.lua");
+        t.call(&outer, &[]).unwrap();
+        let of = |f: &str| Some(format!("media/lua/client/{f}"));
+        assert_eq!(*seen.borrow(), [of("Outer.lua"), of("Inner.lua")]);
     }
 
     #[test]

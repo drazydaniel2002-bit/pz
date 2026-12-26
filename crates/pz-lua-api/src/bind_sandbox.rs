@@ -149,13 +149,16 @@ pub(crate) fn construct(thread: &mut Thread) -> LuaResult<Shared> {
                     format!("{}: {err}", jar_path.display()),
                 )
             })?;
-            let defs = pz_sandbox::defs::builtin_options(&jar).map_err(|err| {
-                runtime(
-                    "java.lang.RuntimeException",
-                    format!("SandboxOptions: {err}"),
-                )
-            })?;
-            env.defs = Some(defs);
+            // What the jar does not say comes from the preset below, so a
+            // build that declares its options otherwise still has them.
+            let scan = pz_sandbox::defs::scan(&jar).unwrap_or_else(|err| pz_sandbox::defs::Scan {
+                problems: vec![err.to_string()],
+                ..Default::default()
+            });
+            for what in &scan.problems {
+                (thread.log)(&format!("Cuarentena: opción de partida sin entender: {what}"));
+            }
+            env.defs = Some(scan.options);
         }
         Ok((
             env.fs.clone(),
@@ -168,9 +171,36 @@ pub(crate) fn construct(thread: &mut Thread) -> LuaResult<Shared> {
     // by the mod-loading port.
     let defines = media_file(&fs.borrow(), "lua/shared/defines.lua");
     run_lua(thread, &loader, &defines.to_string_lossy());
-    load_game_file(thread, &fs, &loader, &opts, "Apocalypse");
+    let preset = preset_table(thread, &fs, &loader, "Apocalypse");
+    if let Some(Value::Table(preset)) = &preset {
+        let added = opts.borrow_mut().complete_from(preset, &values_of_enum);
+        if !added.is_empty() {
+            (thread.log)(&format!("Cuarentena: opciones de partida leídas del ajuste Apocalypse: {}", added.join(", ")));
+        }
+        opts.borrow_mut().apply_table(preset);
+    }
     opts.borrow_mut().set_defaults_to_current_values();
     Ok(opts)
+}
+
+/// How many values an enum option has, by the texts that name them.
+fn values_of_enum(name: &str) -> i32 {
+    with_translator(|t| {
+        let has = |i: &i32| t.get_text_or_null(&format!("Sandbox_{name}_option{i}"), &[]).is_some();
+        (1..200).take_while(has).count() as i32
+    })
+    .unwrap_or(0)
+}
+
+/// What `media/lua/shared/Sandbox/<name>.lua` returns; `None` without it.
+fn preset_table(thread: &mut Thread, fs: &Rc<RefCell<GameFs>>, loader: &Rc<RefCell<Loader>>, preset: &str) -> Option<Value> {
+    let file = media_file(&fs.borrow(), &format!("lua/shared/Sandbox/{preset}.lua"));
+    if !file.exists() {
+        return None;
+    }
+    let path = file.to_string_lossy().into_owned();
+    loader.borrow_mut().forget(&path);
+    Some(run_lua(thread, loader, &path))
 }
 
 /// `loadGameFile(presetName)`: runs `media/lua/shared/Sandbox/<name>.lua`
@@ -182,22 +212,14 @@ fn load_game_file(
     opts: &Shared,
     preset: &str,
 ) -> bool {
-    let file = media_file(&fs.borrow(), &format!("lua/shared/Sandbox/{preset}.lua"));
-    if !file.exists() {
-        return true;
-    }
-    let path = file.to_string_lossy().into_owned();
-    loader.borrow_mut().forget(&path);
-    match run_lua(thread, loader, &path) {
-        Value::Table(t) => {
+    match preset_table(thread, fs, loader, preset) {
+        None => true,
+        Some(Value::Table(t)) => {
             opts.borrow_mut().apply_table(&t);
             true
         }
-        _ => {
-            eprintln!(
-                "ERROR: {} must return a SandboxVars table",
-                file.file_name().unwrap_or_default().to_string_lossy()
-            );
+        Some(_) => {
+            eprintln!("ERROR: {preset}.lua must return a SandboxVars table");
             false
         }
     }

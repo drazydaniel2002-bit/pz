@@ -1,10 +1,15 @@
 //! `zombie.gameStates.MainScreenState`: the title screen's own drawing
 //! (background, lightning, logo) around the Lua main menu.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use crate::game_state::{GameState, StateAction, StateCx};
+use pz_kahlua::LuaError;
 use pz_lua_api::bind_video::{VideoRef, VideoTexture};
 use pz_lua_api::LuaManager;
 use pz_render::{DrawList, Rgba, Texture};
+use pz_text::UIFont;
 use pz_ui::UIManager;
 
 const GL_SRC_ALPHA: u32 = 770;
@@ -45,10 +50,72 @@ pub struct MainScreenState {
     pub total_scale: f32,
     /// `videoTex`: the title video (`title_screen_background.bik`).
     pub video_tex: Option<VideoRef>,
+    /// Why the game's Lua could not make the menu, when it could not: said
+    /// on the screen, which would otherwise stay empty.
+    pub menu_failure: Vec<String>,
 }
 
 fn tex(path: &str) -> Option<Texture> {
     pz_render::get_shared_texture(path)
+}
+
+/// What Lua said while the menu was being made.
+#[derive(Default)]
+struct Said {
+    /// The last exception logged.
+    error: String,
+    /// The exception of the first failure inside `LoadMainScreenPanel`, and
+    /// the line of Lua it comes from.
+    first: Vec<String>,
+    /// Whether it got out of `LoadMainScreenPanel`: there is no menu.
+    fatal: bool,
+}
+
+impl Said {
+    fn hear(&mut self, text: &str) {
+        if !text.contains("LoadMainScreenPanel") {
+            return;
+        }
+        if !text.starts_with("dumping Lua stack trace") {
+            self.fatal = true;
+        } else if self.first.is_empty() {
+            // The innermost function comes first.
+            let place = text.lines().map(str::trim).find(|l| l.starts_with("Lua("));
+            self.first = std::iter::once(self.error.clone()).chain(place.map(str::to_string)).collect();
+        }
+    }
+}
+
+/// `OnMainMenuEnter`, and what stopped the menu if something did.
+fn enter_menu(lua: &mut LuaManager) -> Vec<String> {
+    let said: Rc<RefCell<Said>> = Rc::default();
+    let nothing = || (Box::new(|_: &LuaError| {}), Box::new(|_: &str| {}));
+    let (no_exception, no_log) = nothing();
+    let log_exception = Rc::new(RefCell::new(std::mem::replace(&mut lua.thread.log_exception, no_exception)));
+    let log = Rc::new(RefCell::new(std::mem::replace(&mut lua.thread.log, no_log)));
+    let (heard, on) = (said.clone(), log_exception.clone());
+    lua.thread.log_exception = Box::new(move |e| {
+        heard.borrow_mut().error = pz_kahlua::error_log::throwable_string(e);
+        (on.borrow_mut())(e);
+    });
+    let (heard, on) = (said.clone(), log.clone());
+    lua.thread.log = Box::new(move |text| {
+        heard.borrow_mut().hear(text);
+        (on.borrow_mut())(text);
+    });
+    lua.trigger_event("OnMainMenuEnter", &[]);
+    // Dropping the hooks above leaves these the only owners.
+    let (no_exception, no_log) = nothing();
+    lua.thread.log_exception = no_exception;
+    lua.thread.log = no_log;
+    if let Some(hook) = Rc::into_inner(log_exception) {
+        lua.thread.log_exception = hook.into_inner();
+    }
+    if let Some(hook) = Rc::into_inner(log) {
+        lua.thread.log = hook.into_inner();
+    }
+    let mut said = said.borrow_mut();
+    if said.fatal { std::mem::take(&mut said.first) } else { Vec::new() }
 }
 
 impl MainScreenState {
@@ -67,7 +134,10 @@ impl MainScreenState {
             target_alpha: 1.0,
             alpha_step: 0.2 * 0.9,
         });
-        lua.trigger_event("OnMainMenuEnter", &[]);
+        self.menu_failure = enter_menu(lua);
+        if !self.menu_failure.is_empty() {
+            println!("menu: {}", self.menu_failure.join(" "));
+        }
         pz_lua_api::bind_game_window::set_main_screen_instance();
     }
 
@@ -89,8 +159,25 @@ impl MainScreenState {
         UIManager::render(&mut lua.thread);
         pz_ui::with_ui(|m| m.sprite.lower_into(out));
         pz_ui::with_ui(|m| m.sprite.clear());
+        self.render_failure(out, screen_w, screen_h);
         if self.fade_alpha > 0.0 {
             out.renderi(None, 0, 0, screen_w, screen_h, Rgba(0.0, 0.0, 0.0, self.fade_alpha));
+        }
+    }
+
+    fn render_failure(&self, out: &mut DrawList, sw: i32, sh: i32) {
+        if self.menu_failure.is_empty() {
+            return;
+        }
+        let head = "El menú principal no se ha podido abrir con esta versión de Project Zomboid.";
+        let tail = "Cierra la ventana y manda el registro completo (botón «registros» del launcher).";
+        let lines = std::iter::once(head).chain(self.menu_failure.iter().map(String::as_str)).chain([tail]);
+        out.blend_func(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        out.renderi(None, 0, sh / 2 - 70, sw, 140, Rgba(0.0, 0.0, 0.0, 0.8));
+        let Some(text) = pz_lua_api::bind_text::text_manager() else { return };
+        for (i, line) in lines.enumerate() {
+            let y = f64::from(sh / 2 - 56 + 30 * i as i32);
+            text.borrow().draw_string_centre(out, Some(UIFont::Medium), f64::from(sw / 2), y, line, 1.0, 1.0, 1.0, 1.0);
         }
     }
 
@@ -223,5 +310,46 @@ impl GameState for MainScreenState {
 
     fn render(&mut self, cx: &mut StateCx<'_>, out: &mut DrawList) {
         MainScreenState::render(self, cx.lua, out, cx.screen_w, cx.screen_h, cx.multiplier);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The hooks are the thread's own again, and only a menu that was not
+    /// made says why.
+    #[test]
+    fn a_menu_that_cannot_be_made_says_why() {
+        let dir = std::env::temp_dir().join(format!("pz-menu-failure-{}", std::process::id()));
+        let client = dir.join("media/lua/client");
+        std::fs::create_dir_all(&client).unwrap();
+        std::fs::write(
+            client.join("MainScreen.lua"),
+            "broken = false\n\
+             function LoadKeys()\n  return broken and Missing.KEYS_B42 or nil\nend\n\
+             function LoadMainScreenPanel()\n  LoadKeys()\n  made = true\nend\n\
+             Events.OnMainMenuEnter.Add(LoadMainScreenPanel)\n",
+        )
+        .unwrap();
+        let fs = Rc::new(RefCell::new(pz_fs::GameFs::new(&dir)));
+        let mut lua = LuaManager::init(fs).unwrap();
+        lua.load_all_client();
+        let heard: Rc<RefCell<usize>> = Rc::default();
+        let count = heard.clone();
+        lua.thread.log = Box::new(move |_| *count.borrow_mut() += 1);
+        assert!(enter_menu(&mut lua).is_empty());
+        assert_eq!(*heard.borrow(), 0);
+
+        lua.thread.globals().set_str("broken", true);
+        let failure = enter_menu(&mut lua);
+        assert_eq!(failure.len(), 2, "{failure:?}");
+        assert!(failure[0].ends_with("attempted index: KEYS_B42 of non-table: null"), "{failure:?}");
+        assert!(failure[1].contains("LoadKeys(MainScreen.lua:3)"), "{failure:?}");
+        let before = *heard.borrow();
+        assert!(before > 0, "the log still hears it");
+        (lua.thread.log)("after");
+        assert_eq!(*heard.borrow(), before + 1);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

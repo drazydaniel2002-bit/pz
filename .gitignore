@@ -11,5 +11,7 @@
 *.class
 *.jar
 *.java
+# Our own, made up for the tests: nothing of the game.
+!/tests/juego-falso/**/*.java
 *.jsonl
 *.jsonl.gz

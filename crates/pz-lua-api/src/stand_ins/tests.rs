@@ -156,3 +156,27 @@ fn a_method_the_engine_lacks_answers_by_its_type_and_is_written_down_once() {
     assert!(called().contains(&"Thing.getWeight".to_string()) || called().contains(&"Lamp.getWeight".to_string()));
     assert!(called().contains(&"GlobalObject.getLampCount".to_string()) || !called().is_empty());
 }
+
+#[test]
+fn the_constants_a_newer_build_adds_to_an_enum_are_there() {
+    let mut t = Thread::new(TableRef::new());
+    stdlib::install(&mut t, None).unwrap();
+    crate::bind_java_util::register(&mut t);
+    crate::expose::expose_enum(&mut t, "zombie.characters.Mood", &["CALM", "SLEEPY"]);
+    let jar = Jar::open(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/juego-falso/falso.zip")).unwrap();
+    install(&mut t, jar);
+    let f = stdlib::load_string(
+        "local function check(v, what) if not v then error('failed: ' .. what) end end
+         check(Mood.CALM:name() == 'CALM', 'the engine\\'s own')
+         check(Mood.CURIOUS:name() == 'CURIOUS' and tostring(Mood.CURIOUS) == 'CURIOUS', 'the new one')
+         check(Mood.CURIOUS == Mood.CURIOUS and Mood.CURIOUS ~= Mood.CALM, 'the same every time')
+         check(Mood.CURIOUS:ordinal() == 1 and Mood.CURIOUS:isGood() == false, 'its methods')
+         check(Pace.FAST:ordinal() == 2 and #Pace.values() == 3, 'an enum the engine has not')
+         check(Pace.valueOf('SLOW') == Pace.SLOW, 'by name')
+         check(GameFile.KEYS:name() == 'KEYS', 'one of Lua\\'s own')",
+        Some("enums"),
+        t.globals().clone(),
+    )
+    .unwrap();
+    t.call(&f, &[]).unwrap();
+}
