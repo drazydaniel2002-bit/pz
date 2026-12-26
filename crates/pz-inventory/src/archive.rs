@@ -196,6 +196,7 @@ impl ArchiveCopyCheck {
                 }
             }
             ItemKind::Plain
+            | ItemKind::Animal(_)
             | ItemKind::Food(_)
             | ItemKind::Clothing(_)
             | ItemKind::AlarmClockClothing(..)

@@ -1410,6 +1410,7 @@ impl IsoWorld {
             let mut died = false;
             loop {
                 let from = sim.events.borrow().len();
+                let prey = self.lend_prey();
                 let r = {
                     // Reads the player.
                     let seated_env = self.vehicles_runtime.as_ref().and_then(|wv| wv.seated_vehicle_env(i));
@@ -1432,6 +1433,8 @@ impl IsoWorld {
                         ..
                     } = self;
                     let Some(sprites) = sprites.as_mut() else {
+                        drop(chr);
+                        self.return_prey(prey);
                         return Ok(());
                     };
                     with_states_for_player(
@@ -1471,6 +1474,7 @@ impl IsoWorld {
                         },
                     )
                 };
+                self.return_prey(prey);
                 first_phase = false;
                 died |= died_since(sim, from);
                 match r {
@@ -1754,6 +1758,7 @@ impl IsoWorld {
         let players: Vec<LuaGameCharacterRef> = local_players().into_iter().flatten().collect();
         let sm = pz_lua_api::bind_registry::shared_script_manager();
         let chars = shared_characters();
+        let prey = self.lend_prey();
         let lent = self.lend_players(&players);
         let IsoWorld { sprites, states_runtime, zombies, models, floor_world, .. } = self;
         let result = sprites.as_mut().and_then(|sprites| with_states_and_characters(
@@ -1771,6 +1776,7 @@ impl IsoWorld {
             },
         ));
         self.return_players(&players, lent);
+        self.return_prey(prey);
         match result {
             Some((Err(error), _)) => return Err(error),
             Some((Ok(()), Err(e))) => self.log_update_error(format!("IsoPlayer.updateLOS: {e}")),
@@ -1838,6 +1844,11 @@ impl IsoWorld {
         }
         if let Some(z) = self.zombies.iter().find(|z| z.id == id) {
             let at = [z.vars.x, z.vars.y, z.vars.z];
+            pz_lua_api::bind_audio::sound_system().borrow_mut().play_world_clip(name, at, true);
+            return;
+        }
+        if let Some(a) = live_animals::current().and_then(|live| live.by_id(id)) {
+            let at = [a.borrow().vars.x, a.borrow().vars.y, a.borrow().vars.z];
             pz_lua_api::bind_audio::sound_system().borrow_mut().play_world_clip(name, at, true);
         }
     }
@@ -2804,7 +2815,9 @@ impl IsoWorld {
                 Ok(events) if !events.is_empty() => {
                     for event in events {
                         let result = dispatch_player_animation_event(lua, &p, &event, |lua| {
+                            let prey = self.lend_prey();
                             let Some(sprites) = self.sprites.as_ref() else {
+                                self.return_prey(prey);
                                 return Ok(());
                             };
                             let mut pending_hit = None;
@@ -2823,7 +2836,9 @@ impl IsoWorld {
                                     cx.state_result()
                                 },
                             );
+                            self.return_prey(prey);
                             result.unwrap_or(Ok(()))?;
+                            let Some(sprites) = self.sprites.as_ref() else { return Ok(()) };
                             if let Some(target) = pending_hit {
                                 let object = pz_lua_api::bind_world_object::object_value(&target.object)
                                     .map_err(|e| pz_scripts::ScriptError::new(e.to_string()))?;

@@ -6,8 +6,7 @@
 //! What they do through animation events (`idleActionEnd`,
 //! `AttackConnect`, `ActiveAnimFinishing`, `Climbed`, `ClimbDone`) is in
 //! their `anim_event`; the sound events (`PlayBreedSound`,
-//! `PlayDeathSound`, the eating sounds) and footsteps are FMOD's and only
-//! clear what the original clears.
+//! `PlayDeathSound`) are the sounds the animal's breed names.
 
 use std::cell::Cell;
 
@@ -33,6 +32,14 @@ fn is(e: &AnimEventRecord, name: &str) -> bool {
 /// `changeState(state, null, false)` to a registered animal state.
 fn change_to<I: 'static>(owner: &mut GameCharacter<I>, s: StateRef<I>, cx: &mut StateCx<'_, I>) {
     owner.change_state(Some(s), cx);
+}
+
+/// `playBreedSound(id)`: the sound the animal's breed has for `id`.
+pub(crate) fn breed_sound<I: 'static>(owner: &GameCharacter<I>, id: &str, cx: &mut StateCx<'_, I>) {
+    let sound = owner.animal.as_ref().and_then(|f| f.animal.breed()?.sound(id)?.sound_name.clone());
+    if let Some(name) = sound {
+        cx.ctx.event(crate::character::SimEvent::CharacterSound { chr: owner.id, name });
+    }
 }
 
 macro_rules! animal_state {
@@ -151,7 +158,9 @@ impl<I: 'static> State<I> for AnimalIdleState {
                 }
                 PET_SOUND_TIME.set(&mut owner.state.params, now);
             }
-            // onPlayBreedSoundEvent: the breed's sound (FMOD).
+            if let Some(id) = e.event.parameter_value.as_deref() {
+                breed_sound(owner, id, cx);
+            }
             owner.clear_var("PlayBreedSound");
         }
     }
@@ -1092,8 +1101,20 @@ impl<I: 'static> State<I> for AnimalFalldownState {
             die(owner, cx);
         }
     }
-    // animEvent: PlayDeathSound (setDoDeathSound(false), playDeadSound())
-    // and PlayBreedSound are FMOD's.
+    fn anim_event(
+        &self,
+        owner: &mut GameCharacter<I>,
+        cx: &mut StateCx<'_, I>,
+        e: &AnimEventRecord,
+    ) {
+        if is(e, "PlayDeathSound") {
+            breed_sound(owner, "death", cx);
+        } else if is(e, "PlayBreedSound") {
+            if let Some(id) = e.event.parameter_value.as_deref() {
+                breed_sound(owner, id, cx);
+            }
+        }
+    }
 }
 
 impl<I: 'static> State<I> for AnimalOnGroundState {

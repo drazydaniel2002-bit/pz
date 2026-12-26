@@ -10,6 +10,8 @@ mod herds;
 mod update;
 
 #[cfg(test)]
+mod lua_tests;
+#[cfg(test)]
 mod tests;
 
 use std::collections::HashMap;
@@ -86,8 +88,10 @@ impl IsoWorld {
                 Err(e) => return self.log_update_error(format!("AnimalPopulationManager.init: {e}")),
             }
         };
-        let live = LiveAnimals::new(defs);
+        let live = LiveAnimals::new(defs, self.action_groups.clone());
+        live.class_id.set(self.save_tables.as_ref().map_or(0, |t| t.class_id("Animal")));
         live_animals::install(Some(live.clone()));
+        pz_vehicles::vehicles_db::install_animals_saver(Some(live_animals::trailer::saved));
         self.animals = Some(WorldAnimals {
             population: AnimalPopulation::default(),
             live,
@@ -105,6 +109,7 @@ impl IsoWorld {
             a.population.stop();
         }
         live_animals::install(None);
+        pz_vehicles::vehicles_db::install_animals_saver(None);
     }
 
     /// Runs `f` with the population; the herds it lets go of come to life.
@@ -171,7 +176,7 @@ impl IsoWorld {
                     continue;
                 }
                 let id = self.new_object_id();
-                match settle::embody(&live, new, id, &mut self.action_groups) {
+                match settle::embody(&live, new, id) {
                     Ok(animal) => {
                         {
                             let mut a = animal.borrow_mut();
@@ -264,7 +269,12 @@ impl IsoWorld {
     pub(crate) fn save_animals(&mut self, sim: &FrameSim) {
         let Some(wa) = self.animals.as_ref() else { return };
         let (mut ids, mut reals, mut errors) = (Vec::new(), Vec::new(), Vec::new());
+        // What a trailer holds is saved with the trailer.
+        let carried = wa.live.vehicles.borrow().clone();
         for animal in wa.live.list() {
+            if carried.contains_key(&animal.borrow().id) {
+                continue;
+            }
             match wa.real(&animal) {
                 // The bodies on the ground are the chunk's.
                 Ok(real) if real.animal.0.chr.health > 0.0 => {

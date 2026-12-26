@@ -50,7 +50,7 @@ fn centre((x, y, _): Pos) -> (f32, f32) {
     (x as f32 + 0.5, y as f32 + 0.5)
 }
 
-pub(super) fn position(object: &IsoObjectRef) -> Option<Pos> {
+pub(crate) fn position(object: &IsoObjectRef) -> Option<Pos> {
     let o = object.try_borrow().ok()?;
     let sq = o.square_slot()?.try_borrow().ok()?;
     Some((sq.x, sq.y, sq.z))
@@ -136,7 +136,7 @@ impl<'a> AnimalView<'a> {
         }
     }
 
-    fn feed_kind(item: &InventoryItem) -> FeedItemKind {
+    pub(crate) fn feed_kind(item: &InventoryItem) -> FeedItemKind {
         match &item.kind {
             ItemKind::Food(f) => {
                 let sm = crate::bind_registry::shared_script_manager();
@@ -706,13 +706,13 @@ impl AnimalWorld for AnimalView<'_> {
         Some((&mut **logic, &mut **c))
     }
     fn add_new_animal(&mut self, animal: NewAnimal, into: Option<ObjectRef>) -> ObjectRef {
-        let id = self.live.take_id();
+        let id = self.live.next_id();
         let vehicle = into.map(|v| v as u16 as i16);
         self.live.later(Todo::Arrives { id, animal: Box::new(animal), vehicle, replaces: None });
         character_ref(id)
     }
     fn replace_grown_animal(&mut self, grown: NewAnimal) -> Option<ObjectRef> {
-        let id = self.live.take_id();
+        let id = self.live.next_id();
         let vehicle = self.vehicle_id();
         self.live.later(Todo::Arrives { id, animal: Box::new(grown), vehicle, replaces: Some(self.me) });
         Some(character_ref(id))

@@ -426,6 +426,12 @@ pub trait DesignationHost {
     fn sync_zone(&mut self, _zone: &DesignationZoneRef) -> HostResult<()> {
         Err(unsupported("DesignationZone.sync"))
     }
+    /// The rest of `DesignationZoneAnimal.check()` for a zone whose squares
+    /// are loaded, by who knows the live animals and what is on the ground.
+    /// `false`: nobody does.
+    fn look_over_animal_zone(&mut self, _zone: &DesignationZoneRef) -> HostResult<bool> {
+        Ok(false)
+    }
 }
 fn append_zone(
     registry: &DesignationRegistryRef,
@@ -653,6 +659,9 @@ pub fn try_check(
             .map_err(|_| RuntimeHostError::Borrowed("Designation lastUpdate"))?
             .last_update = 0;
         observe(DesignationObserved::Registry(registry));
+        return Ok(());
+    }
+    if host.look_over_animal_zone(zone)? {
         return Ok(());
     }
     let animals = zone

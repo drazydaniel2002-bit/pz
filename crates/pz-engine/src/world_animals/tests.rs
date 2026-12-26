@@ -50,7 +50,7 @@ fn goats_move() -> ActionGroup {
 
 /// A flat world with the player in the middle, and goats that can live in
 /// it.
-fn farm() -> Horde {
+pub(super) fn farm() -> Horde {
     let mut h = Horde::new(0);
     let f = pz_kahlua::stdlib::load_string(DEFINITIONS, Some("animals"), h.lua.thread.globals().clone()).unwrap();
     h.lua.thread.pcall(&f, &[]).unwrap();
@@ -88,20 +88,20 @@ fn new_goat(world: &IsoWorld, x: f32, y: f32) -> NewAnimal {
         .unwrap()
 }
 
-fn add_goat(h: &mut Horde, x: f32, y: f32) -> LuaGameCharacterRef {
+pub(super) fn add_goat(h: &mut Horde, x: f32, y: f32) -> LuaGameCharacterRef {
     let new = new_goat(&h.world, x, y);
     let live = h.world.animals.as_ref().unwrap().live().clone();
     let id = h.world.new_object_id();
-    let goat = settle::embody(&live, new, id, &mut h.world.action_groups).unwrap();
+    let goat = settle::embody(&live, new, id).unwrap();
     live.enters(goat.clone());
     goat
 }
 
-fn animal_id(a: &LuaGameCharacterRef) -> i32 {
+pub(super) fn animal_id(a: &LuaGameCharacterRef) -> i32 {
     a.borrow().animal_fields().unwrap().animal.animal_id
 }
 
-fn alive(h: &Horde) -> usize {
+pub(super) fn alive(h: &Horde) -> usize {
     h.world.animals.as_ref().unwrap().live().len()
 }
 

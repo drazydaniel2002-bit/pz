@@ -12,6 +12,7 @@
 //! part item methods (capacity, part stats) and `Radio.getDeviceData` are
 //! registered there. `DeviceData` is bind_radio's.
 
+mod animals;
 pub mod seats;
 pub mod workshop;
 
@@ -358,9 +359,6 @@ fn register_vehicle(thread: &mut Thread) {
         v.set_tire_inflation(int_arg(c, 1), num_arg(c, 2) as f32);
         Value::Nil
     });
-    vmethod!(b, "getAnimals", |_v, c| crate::bind_java_util::list_value(
-        Vec::new()
-    ));
     vmethod!(b, "isGoodCar", |v, c| Value::Bool(v.is_good_car()));
     vmethod!(b, "setGoodCar", |v, c| {
         v.set_good_car(bool_arg(c, 1));
@@ -469,6 +467,7 @@ fn register_vehicle(thread: &mut Thread) {
     });
     vmethod!(b, "getUpVectorDot", |v, c| f(v.up_vector_dot()));
     seats::register(&b);
+    animals::register(&b);
     workshop::register(&b);
 }
 

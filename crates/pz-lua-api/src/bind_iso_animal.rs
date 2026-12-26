@@ -7,11 +7,16 @@
 //! Unlocks Build 42.22 animal husbandry UIs and context menus (`ISAnimalUI`,
 //! `ISAnimalContextMenu`, `ISAnimalZoneUI`, `ISButcherHookUI`, `ISHutchUI`).
 
+mod act;
+mod ask;
+pub(crate) mod carry;
+mod globals;
+
 use std::any::Any;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use pz_characters::pz_animals::{AnimalAllele, AnimalGene};
+use pz_characters::pz_animals::{Animal, AnimalAllele, AnimalEnv, AnimalGene};
 use pz_kahlua::value::LuaObject;
 use pz_kahlua::{LuaError, LuaResult, NativeCall, Thread, Value};
 
@@ -23,6 +28,7 @@ use crate::bind_characters::shared_characters;
 use crate::bind_java_util::{list_value, JavaMap};
 use crate::bind_registry::shared_script_manager;
 use crate::expose::{bool_arg, expose_class, int_arg, num_arg, str_arg, this};
+use crate::live_animals::{self, settle};
 
 pub const ANIMAL_DATA_CLASS: &str = "zombie.characters.animals.datas.AnimalData";
 pub const ANIMAL_GENE_CLASS: &str = "zombie.characters.animals.AnimalGene";
@@ -32,26 +38,6 @@ fn opt_str(s: &Option<String>) -> Value {
     match s {
         Some(v) => Value::str(v.as_str()),
         None => Value::Nil,
-    }
-}
-
-struct SimpleRand(u64);
-
-impl pz_world::GameRand for SimpleRand {
-    fn next(&mut self, bound: i32) -> i32 {
-        if bound <= 0 {
-            return 0;
-        }
-        let mut x = self.0;
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        self.0 = x;
-        (x % (bound as u64)) as i32
-    }
-
-    fn next_float(&mut self) -> f32 {
-        (self.next(1_000_000) as f32) / 1_000_000.0
     }
 }
 
@@ -112,12 +98,113 @@ fn animal_char(c: &NativeCall<'_>) -> LuaResult<LuaGameCharacterRef> {
     Ok(co.0.clone())
 }
 
+/// `chr.getOnlineID()`, by which an animal remembers who is good to it.
 fn player_online_id(v: &Value) -> i16 {
     let Value::Object(o) = v else { return 0 };
     let Some(co) = o.as_any().downcast_ref::<CharacterObject>() else {
         return 0;
     };
-    co.0.try_borrow().map(|c| c.id as i16).unwrap_or(0)
+    co.0.try_borrow().map(|c| c.player.online_id).unwrap_or(0)
+}
+
+/// The animal a method was called on: `IsoAnimal` or its `AnimalData`.
+fn animal_of(c: &NativeCall<'_>) -> LuaResult<LuaGameCharacterRef> {
+    if let Value::Object(o) = c.arg(0) {
+        if let Some(d) = o.as_any().downcast_ref::<LuaAnimalData>() {
+            return Ok(d.0.clone());
+        }
+    }
+    animal_char(c)
+}
+
+pub(crate) use ask::trailer_size;
+
+/// Nobody holds the animal's rope any more, nor any tree.
+pub(crate) fn untie(animal: &LuaGameCharacterRef) -> LuaResult<()> {
+    act::leash(animal, None)?;
+    if let Some(f) = animal.try_borrow_mut().map_err(|_| busy())?.animal_fields_mut() {
+        f.animal.data.attached_tree = None;
+    }
+    Ok(())
+}
+
+/// The character given as argument `i`.
+fn other(c: &NativeCall<'_>, i: usize) -> Option<LuaGameCharacterRef> {
+    match c.arg(i) {
+        Value::Object(o) => o.as_any().downcast_ref::<CharacterObject>().map(|co| co.0.clone()),
+        _ => None,
+    }
+}
+
+fn busy() -> LuaError {
+    LuaError::runtime("the character is in use")
+}
+
+fn java(e: pz_characters::pz_animals::java::JavaException) -> LuaError {
+    LuaError::runtime(format!("java.lang.{}", e.0))
+}
+
+/// `name` called on `obj` as Lua would; `nil` when there is no such thing.
+fn method(thread: &mut Thread, obj: &Value, name: &str, args: &[Value]) -> LuaResult<Value> {
+    crate::item_tooltip::chr::call_or(thread, obj, name, args, Value::Nil)
+}
+
+fn call_global(thread: &mut Thread, name: &str, args: &[Value]) -> LuaResult<Value> {
+    let f = thread.globals().get_str(name);
+    if f.is_nil() {
+        return Ok(Value::Nil);
+    }
+    thread.call1(&f, args)
+}
+
+fn player_by_id(id: i32) -> Option<LuaGameCharacterRef> {
+    (0..4).filter_map(crate::bind_players::player).find(|p| p.try_borrow().is_ok_and(|p| p.id == id))
+}
+
+/// Runs `f` on the animal with the whole environment of the animal logic.
+fn with_animal<R>(
+    live: &live_animals::LiveAnimals,
+    animal: &LuaGameCharacterRef,
+    f: impl FnOnce(&mut Animal, &mut LuaGameCharacter, &mut AnimalEnv<'_>) -> R,
+) -> LuaResult<Option<R>> {
+    let mut a = animal.try_borrow_mut().map_err(|_| busy())?;
+    let (id, at) = (a.id, a.path.current_square);
+    let out = settle::with_env(live, id, at, |env| a.with_animal(|animal, me| f(animal, me, env)))?;
+    Ok(out.flatten())
+}
+
+/// What the questions answer with.
+trait Lua {
+    fn lua(self) -> Value;
+}
+impl Lua for Value {
+    fn lua(self) -> Value {
+        self
+    }
+}
+impl Lua for bool {
+    fn lua(self) -> Value {
+        Value::Bool(self)
+    }
+}
+impl Lua for i32 {
+    fn lua(self) -> Value {
+        Value::Num(f64::from(self))
+    }
+}
+impl Lua for f32 {
+    fn lua(self) -> Value {
+        Value::Num(f64::from(self))
+    }
+}
+
+/// The game's random numbers.
+struct GameDraws;
+
+impl pz_world::GameRand for GameDraws {
+    fn next(&mut self, bound: i32) -> i32 {
+        pz_core::random::next(bound)
+    }
 }
 
 /// Registers `AnimalAllele`, `AnimalGene`, `AnimalData`, and `IsoAnimal`
@@ -229,7 +316,7 @@ fn register_animal_gene(thread: &mut Thread) {
                 return Ok(c.push(gene_value(src.0.borrow().clone())));
             }
         }
-        let mut rng = SimpleRand(0x6e65_7767_656e_6501);
+        let mut rng = GameDraws;
         Ok(c.push(gene_value(AnimalGene::new(&mut rng))))
     });
     b.method("getName", |c| {
@@ -254,7 +341,7 @@ fn register_animal_gene(thread: &mut Thread) {
     });
     b.method("initUsedGene", |c| {
         let o = this::<LuaAnimalGene>(c)?;
-        let mut rng = SimpleRand(0x696e_6974_7573_6564);
+        let mut rng = GameDraws;
         o.as_any()
             .downcast_ref::<LuaAnimalGene>()
             .unwrap()
@@ -352,6 +439,14 @@ fn register_iso_animal(thread: &mut Thread) {
     //   IsoAnimal.new(cell)
     //   IsoAnimal.new(cell, x, y, z, type, breedName [, skeleton])
     b.ctor(|c| {
+        if c.nargs() >= 6 {
+            let at = (num_arg(c, 1) as f32, num_arg(c, 2) as f32, num_arg(c, 3) as f32);
+            let kind = str_arg(c, 4).unwrap_or_default();
+            if let Some(animal) = globals::made(at, &kind, &c.arg(5), bool_arg(c, 6))? {
+                return Ok(c.push(character_value(&animal)));
+            }
+        }
+        // Without a world it is no more than its fields.
         let sm = shared_script_manager();
         let chars_rc = shared_characters();
         let mut chr = {
@@ -508,7 +603,7 @@ fn register_iso_animal(thread: &mut Thread) {
     b.method("getAcceptanceLevel", |c| {
         let chr_ref = animal_char(c)?;
         let pid = player_online_id(&c.arg(1));
-        let mut rng = SimpleRand(0x6163_6365_7074_0001);
+        let mut rng = GameDraws;
         let mut chr = chr_ref.borrow_mut();
         let v = chr
             .animal_fields_mut()
@@ -519,7 +614,7 @@ fn register_iso_animal(thread: &mut Thread) {
     b.method("getPlayerAcceptance", |c| {
         let chr_ref = animal_char(c)?;
         let pid = player_online_id(&c.arg(1));
-        let mut rng = SimpleRand(0x6163_6365_7074_0002);
+        let mut rng = GameDraws;
         let mut chr = chr_ref.borrow_mut();
         let v = chr
             .animal_fields_mut()
@@ -531,7 +626,7 @@ fn register_iso_animal(thread: &mut Thread) {
         let chr_ref = animal_char(c)?;
         let pid = player_online_id(&c.arg(1));
         let amount = num_arg(c, 2) as f32;
-        let mut rng = SimpleRand(0x6163_6365_7074_0003);
+        let mut rng = GameDraws;
         if let Some(f) = chr_ref.borrow_mut().animal_fields_mut() {
             f.animal.add_acceptance(pid, 0, amount, &mut rng);
         }
@@ -611,32 +706,16 @@ fn register_iso_animal(thread: &mut Thread) {
         Ok(c.push(list_value(items)))
     });
 
-    b.method("addToWorld", |c| {
-        let chr_ref = animal_char(c)?;
-        if let Some(f) = chr_ref.borrow_mut().animal_fields_mut() {
-            f.exists_in_world = true;
-        }
-        Ok(0)
-    });
-    b.method("removeFromWorld", |c| {
-        let chr_ref = animal_char(c)?;
-        if let Some(f) = chr_ref.borrow_mut().animal_fields_mut() {
-            f.exists_in_world = false;
-        }
-        Ok(0)
-    });
-    b.method("remove", |c| {
-        let chr_ref = animal_char(c)?;
-        if let Some(f) = chr_ref.borrow_mut().animal_fields_mut() {
-            f.exists_in_world = false;
-        }
-        Ok(0)
-    });
     b.method("setHealth", |c| {
         let chr_ref = animal_char(c)?;
         chr_ref.borrow_mut().health = num_arg(c, 1) as f32;
         Ok(0)
     });
+    let data = expose_class(thread, ANIMAL_DATA_CLASS, None);
+    ask::register(&b, &data);
+    act::register(thread, &b, &data);
+    globals::register(thread, &b);
+    carry::register(thread);
 }
 
 #[cfg(test)]

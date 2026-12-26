@@ -276,6 +276,9 @@ impl FloorWorld for FloorAccess {
         y: f32,
         height: f32,
     ) -> HostResult<()> {
+        if crate::bind_iso_animal::carry::dropped(square.position(), item, x, y)? {
+            return Ok(());
+        }
         self.write(|service| service.add_world_inventory_item_on(square, item, x, y, height))
     }
 
@@ -299,6 +302,9 @@ impl FloorWorld for FloorAccess {
         y: f32,
         height: f32,
     ) -> HostResult<()> {
+        if crate::bind_iso_animal::carry::dropped(square, item, x, y)? {
+            return Ok(());
+        }
         self.write(|service| service.add_world_inventory_item(square, item, x, y, height))
     }
 }

@@ -226,11 +226,11 @@ impl LuaObject for LuaAnimalTracksType {
     }
 }
 
-fn def_value(def: AnimalDefinitions) -> Value {
+pub(crate) fn def_value(def: AnimalDefinitions) -> Value {
     Value::Object(Rc::new(LuaAnimalDefinitions(Rc::new(def))))
 }
 
-fn breed_value(breed: AnimalBreed) -> Value {
+pub(crate) fn breed_value(breed: AnimalBreed) -> Value {
     Value::Object(Rc::new(LuaAnimalBreed(Rc::new(RefCell::new(breed)))))
 }
 
@@ -238,7 +238,7 @@ fn sound_value(sound: BreedSound) -> Value {
     Value::Object(Rc::new(LuaBreedSound(Rc::new(sound))))
 }
 
-fn stage_value(stage: AnimalGrowStage) -> Value {
+pub(crate) fn stage_value(stage: AnimalGrowStage) -> Value {
     Value::Object(Rc::new(LuaAnimalGrowStage(Rc::new(stage))))
 }
 

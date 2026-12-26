@@ -254,6 +254,7 @@ fn feed(obj: &IsoObjectRef) -> LuaResult<f32> {
 pub(super) fn register(t: &mut Thread) {
     let class = expose_class(t, CLASS, Some(ISO_OBJECT));
     class.static_fn("new", construct);
+    register_farm(&class);
     class.method("removeFluidContainer", |c| {
         remove_fluid(&receiver_object(c)?)?;
         Ok(0)
@@ -418,6 +419,77 @@ pub(super) fn register(t: &mut Thread) {
             Ok(c.push(value as f64))
         });
     }
+}
+
+/// The animals that eat from it: the ones of its zone.
+fn who_eats(obj: &IsoObjectRef) -> LuaResult<Vec<Value>> {
+    let Some(at) = crate::live_animals::view::position(obj) else { return Ok(Vec::new()) };
+    let Some(zone) = crate::bind_designation::animal_zone_at(at)? else { return Ok(Vec::new()) };
+    let zones = crate::live_animals::farm::connected(&zone);
+    let animals = crate::live_animals::farm::animals_in(&zones);
+    Ok(animals.iter().map(crate::bind_character_sim::character_value).collect())
+}
+
+/// Food came or went: how it looks and what the farm knows of it.
+fn food_changed(thread: &mut Thread, obj: &IsoObjectRef) -> LuaResult<()> {
+    check_container(thread, obj)?;
+    overlay(obj, false)?;
+    notify_global(thread, obj)
+}
+
+fn register_farm(class: &crate::expose::ClassBuilder) {
+    class.method("getLinkedAnimals", |c| {
+        let list = who_eats(&receiver_object(c)?)?;
+        Ok(c.push(crate::bind_java_util::list_value(list)))
+    });
+    // Who eats from it follows from where they are.
+    for name in ["addLinkedAnimal", "setLinkedAnimals", "checkIsoRegion"] {
+        class.method(name, |_| Ok(0));
+    }
+    class.method("checkZone", |c| {
+        let obj = receiver_object(c)?;
+        if let Some(pos) = crate::live_animals::view::position(&obj) {
+            crate::bind_designation::register_farm_object(pos, &obj, false)?;
+        }
+        if let Some(live) = crate::live_animals::current() {
+            live.farm.borrow_mut().forget();
+        }
+        Ok(0)
+    });
+    for name in ["onFoodAdded", "onRemoveFood"] {
+        class.method(name, |c| {
+            let obj = receiver_object(c)?;
+            food_changed(c.thread, &obj)?;
+            Ok(0)
+        });
+    }
+    class.method("removeWater", |c| {
+        let (obj, amount) = (receiver_object(c)?, crate::expose::num_arg(c, 1) as f32);
+        if let Some(fluid) = fluid(&obj)? {
+            crate::bind_fluid_container::moves::change(&fluid, |f, _| f.take(amount))?;
+            recalculate_water(c.thread, &obj, &fluid)?;
+            food_changed(c.thread, &obj)?;
+        }
+        Ok(0)
+    });
+    class.method("setMaxWater", |c| {
+        let (obj, max) = (receiver_object(c)?, crate::expose::num_arg(c, 1) as f32);
+        inspect(&obj, |t| t.max_water = max)?;
+        if let Some(fluid) = fluid(&obj)? {
+            crate::bind_fluid_container::moves::change(&fluid, |f, _| f.set_capacity(max))?;
+        }
+        Ok(0)
+    });
+    // What animals eat: food and what the game calls feed.
+    class.method("isItemAllowedInContainer", |c| {
+        let eats = crate::bind_items::item_arg_value(&c.arg(2)).is_some_and(|i| {
+            i.try_borrow().is_ok_and(|i| {
+                matches!(i.kind, pz_inventory::item::ItemKind::Food(_))
+                    || crate::live_animals::farm::animal_feed_type(&i).is_some()
+            })
+        });
+        Ok(c.push(eats))
+    });
 }
 
 pub(crate) fn notify_global(thread: &mut Thread, obj: &IsoObjectRef) -> LuaResult<()> {

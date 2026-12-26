@@ -45,7 +45,7 @@ pub fn call_or(
 }
 
 /// A static field of an exposed class (`Perks.Cooking`).
-fn static_field(t: &Thread, class: &str, field: &str) -> Value {
+pub(crate) fn static_field(t: &Thread, class: &str, field: &str) -> Value {
     match t.globals().get_str(class) {
         Value::Table(tb) => tb.get_str(field),
         _ => Value::Nil,

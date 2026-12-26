@@ -1401,12 +1401,15 @@ impl WorldVehicles {
             return;
         }
         let vehicles = manager::cell_vehicles();
+        let mut gone = Vec::new();
         for v in vehicles {
             let id = v.st().sql_id;
             if id > 0 && sql_ids.contains(&id) {
+                gone.push(v.id());
                 v.remove_from_world();
             }
         }
+        animals_go_too(gone);
         self.prune_render_and_lights();
     }
 
@@ -1417,13 +1420,16 @@ impl WorldVehicles {
         self.brand_new_chunks.remove(&(wx, wy));
         self.pending_chunks.retain(|&(x, y, _)| (x, y) != (wx, wy));
         let vehicles = manager::cell_vehicles();
+        let mut gone = Vec::new();
         for v in vehicles {
             let vwx = pz_world::java::fastfloor(v.x()).div_euclid(pz_world::chunk::CHUNK_WIDTH);
             let vwy = pz_world::java::fastfloor(v.y()).div_euclid(pz_world::chunk::CHUNK_WIDTH);
             if (vwx, vwy) == (wx, wy) {
+                gone.push(v.id());
                 v.remove_from_world();
             }
         }
+        animals_go_too(gone);
         self.prune_render_and_lights();
     }
 
@@ -2037,5 +2043,12 @@ mod thump;
 pub(crate) use thump::{aim_of, thump, thump_info};
 #[cfg(test)]
 mod contact_tests;
+/// The animals in the vehicles that left, saved with them.
+fn animals_go_too(vehicles: Vec<i16>) {
+    if let Some(live) = pz_lua_api::live_animals::current() {
+        pz_lua_api::live_animals::trailer::gone(&live, vehicles.into_iter());
+    }
+}
+
 #[cfg(test)]
 mod tests;

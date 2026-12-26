@@ -145,6 +145,9 @@ impl DesignationHost for LazyHost {
     fn sync_zone(&mut self, zone: &DesignationZoneRef) -> HostResult<()> {
         self.with(|host| host.sync_zone(zone))
     }
+    fn look_over_animal_zone(&mut self, zone: &DesignationZoneRef) -> HostResult<bool> {
+        farm::check(zone).map_err(|_| RuntimeHostError::Borrowed("the ground of an animal zone"))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -306,7 +309,7 @@ pub fn zone_value(zone: &DesignationZoneRef) -> LuaResult<Value> {
     class_of(zone)?;
     Ok(Value::Object(object))
 }
-fn zone_argument(value: &Value) -> LuaResult<DesignationZoneRef> {
+pub(crate) fn zone_argument(value: &Value) -> LuaResult<DesignationZoneRef> {
     let Value::Object(object) = value else {
         return Err(unsupported("DesignationZone receiver conversion"));
     };
@@ -612,87 +615,15 @@ pub fn register(thread: &mut Thread) {
     zone_list::register(thread);
     animal.static_fn("getAllZones", zone_list::get_all_zones);
     base.static_fn("getAllZonesByType", zone_list::get_all_zones_by_type);
-    animal.static_fn("getAllDZones", |_| {
-        Err(unsupported("Designation connected-zone traversal"))
-    });
-    for name in [
-        "getAnimals",
-        "getCorpses",
-        "getTroughs",
-        "getHutchs",
-        "getFoodOnGround",
-        "getRoofAreas",
-    ] {
-        animal.method(name, move |call| {
-            nargs(call, 1)?;
-            let zone = zone_argument(&call.arg(0))?;
-            let present = {
-                let body = zone
-                    .try_borrow()
-                    .map_err(|_| borrowed("Designation list field"))?;
-                match name {
-                    "getAnimals" => body.animals.as_ref(),
-                    "getCorpses" => body.corpses.as_ref(),
-                    "getTroughs" => body.troughs.as_ref(),
-                    "getHutchs" => body.hutchs.as_ref(),
-                    "getFoodOnGround" => body.food_on_ground.as_ref(),
-                    _ => body.roof_areas.as_ref(),
-                }
-                .is_some()
-            };
-            if !present {
-                return Ok(call.push(Value::Nil));
-            }
-            Err(unsupported(
-                "actual mutable Designation ArrayList Lua backend",
-            ))
-        });
-    }
-    animal.static_fn("removeZone", |_| {
-        Err(unsupported(
-            "DesignationZoneAnimal connected-zone traversal",
-        ))
-    });
     animal.static_fn("getZoneF", |call| {
         nargs(call, 3)?;
         let coord = |at| number(call, at).map(|n| pz_world::java::fastfloor(n as f32));
         let zone = animal_zone_at((coord(0)?, coord(1)?, coord(2)?))?;
         Ok(call.push(optional_zone(zone)?))
     });
-    for name in [
-        "isItemFood",
-        "isItemDung",
-        "isItemFeather",
-        "addItemOnGround",
-        "removeItemFromGround",
-        "addNewRoof",
-    ] {
-        animal.static_fn(name, |_| {
-            Err(unsupported("Designation item/coordinate helper capability"))
-        });
-    }
-    for name in [
-        "getCorpsesConnected",
-        "getAnimalsConnected",
-        "getTroughsConnected",
-        "getHutchsConnected",
-        "getFoodOnGroundConnected",
-        "getNearWaterSquaresConnected",
-        "getRoofAreasConnected",
-        "getFullZoneSize",
-    ] {
-        animal.method(name, |_| {
-            Err(unsupported("Designation connected-zone traversal"))
-        });
-    }
-    for name in ["addAnimal", "removeAnimal", "addCorpse", "removeCorpse"] {
-        animal.method(name, |_| {
-            Err(unsupported("Designation actual actor/position producer"))
-        });
-    }
-    base.static_fn("update", |_| {
-        Err(unsupported("Designation current clock/update host"))
-    });
+    farm::register(&animal);
+    // The engine sees to the zones by itself.
+    base.static_fn("update", |_| Ok(0));
     // Java exposes inherited public static methods on the subclass too.
     for name in [
         "addZone",
@@ -754,6 +685,7 @@ pub fn register(thread: &mut Thread) {
     }
 }
 
+mod farm;
 mod zone_list;
 
 #[cfg(test)]

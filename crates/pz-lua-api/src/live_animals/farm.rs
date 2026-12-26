@@ -85,6 +85,19 @@ pub fn connected(zone: &DesignationZoneRef) -> Vec<DesignationZoneRef> {
     out.into_iter().map(|(z, _)| z).collect()
 }
 
+/// The live animals that stand in one of `zones`.
+pub fn animals_in(zones: &[DesignationZoneRef]) -> Vec<crate::bind_character_sim::LuaGameCharacterRef> {
+    let bounds: Vec<Bounds> = zones.iter().filter_map(Bounds::of).collect();
+    let mut list = super::current().map(|live| live.list()).unwrap_or_default();
+    list.retain(|a| {
+        a.try_borrow().is_ok_and(|a| {
+            let at = (a.vars.x.floor() as i32, a.vars.y.floor() as i32, a.vars.z.floor() as i32);
+            a.path.vehicle.is_none() && bounds.iter().any(|b| b.contains(at))
+        })
+    });
+    list
+}
+
 fn feed_type(item: &InventoryItem) -> Option<String> {
     let sm = crate::bind_registry::shared_script_manager();
     let script = pz_characters::character::items::script_item(&sm, item)?;
@@ -156,6 +169,11 @@ impl Farm {
             owners(&z.troughs, &yard.troughs);
             owners(&z.hutchs, &yard.hutches);
         }
+    }
+
+    /// Nothing is known any more: it is all looked over when next asked for.
+    pub fn forget(&mut self) {
+        self.yards.clear();
     }
 
     /// Forgets the zones that are gone.

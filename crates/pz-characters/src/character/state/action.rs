@@ -605,7 +605,7 @@ impl ActionGroup {
 }
 
 /// The loaded groups (`ActionGroup.s_actionGroupMap`), by lowercase name.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct ActionGroups {
     media: Option<PathBuf>,
     groups: HashMap<String, Rc<ActionGroup>>,

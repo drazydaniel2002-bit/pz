@@ -569,6 +569,5 @@ impl IsoAnimal {
         w.f32(self.pet_timer);
         w.bool(self.wild);
         w.i16(self.online_id);
-        Ok(())
     }
 }

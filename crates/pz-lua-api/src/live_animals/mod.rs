@@ -9,7 +9,9 @@
 
 pub mod farm;
 pub mod settle;
+pub mod trailer;
 pub mod view;
+pub mod voice;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -17,6 +19,7 @@ use std::rc::{Rc, Weak};
 
 use pz_characters::character::animal::hurt::AnimalAttack;
 use pz_characters::character::animal::{AnimalDefValues, AnimalFields};
+use pz_characters::character::state::{ActionGroups, StateCx};
 use pz_characters::pz_animals::{character_ref, AnimalDefinitionTables, NewAnimal, ObjectRef};
 use pz_characters::CharacterList;
 use pz_inventory::item::InventoryItem;
@@ -108,6 +111,8 @@ pub(crate) enum Todo {
 /// The live animals of the loaded world.
 pub struct LiveAnimals {
     pub defs: Rc<AnimalDefinitionTables>,
+    /// The states each kind of animal goes through.
+    pub groups: RefCell<ActionGroups>,
     live: RefCell<Vec<LuaGameCharacterRef>>,
     handles: RefCell<Handles>,
     pub farm: RefCell<farm::Farm>,
@@ -129,7 +134,16 @@ pub struct LiveAnimals {
     lent: RefCell<Vec<(i32, i32)>>,
     pub(crate) hutch_hour: Cell<i32>,
     stand_ins: RefCell<CharacterList<LuaItem>>,
+    /// What Lua told them to do, done when they next update: only then is
+    /// the whole world at hand.
+    told: RefCell<Vec<(i32, Order)>>,
+    /// The number a save gives to animals among the kinds of things.
+    pub class_id: Cell<i8>,
+    voices: RefCell<voice::Voices>,
 }
+
+/// Something an animal is told to do.
+pub type Order = Box<dyn FnOnce(&mut LuaGameCharacter, &mut StateCx<'_, LuaItem>)>;
 
 thread_local! {
     static LIVE: RefCell<Option<Rc<LiveAnimals>>> = const { RefCell::new(None) };
@@ -145,9 +159,10 @@ pub fn install(live: Option<Rc<LiveAnimals>>) {
 }
 
 impl LiveAnimals {
-    pub fn new(defs: Rc<AnimalDefinitionTables>) -> Rc<Self> {
+    pub fn new(defs: Rc<AnimalDefinitionTables>, groups: ActionGroups) -> Rc<Self> {
         Rc::new(LiveAnimals {
             defs,
+            groups: RefCell::new(groups),
             live: RefCell::default(),
             handles: RefCell::default(),
             farm: RefCell::default(),
@@ -161,6 +176,9 @@ impl LiveAnimals {
             lent: RefCell::default(),
             hutch_hour: Cell::new(-1),
             stand_ins: RefCell::default(),
+            told: RefCell::default(),
+            class_id: Cell::new(0),
+            voices: RefCell::default(),
         })
     }
 
@@ -227,7 +245,7 @@ impl LiveAnimals {
     pub fn give_id(&self, id: i32) {
         self.ids.borrow_mut().push(id);
     }
-    fn take_id(&self) -> i32 {
+    pub(crate) fn next_id(&self) -> i32 {
         self.ids.borrow_mut().pop().unwrap_or_else(|| {
             // More births in one update than ids at hand: any number no
             // character has will do.
@@ -273,6 +291,21 @@ impl LiveAnimals {
 
     pub(crate) fn later(&self, todo: Todo) {
         self.todo.borrow_mut().push(todo);
+    }
+
+    /// The animal `id` does `order` when it next updates.
+    pub fn tell(&self, id: i32, order: impl FnOnce(&mut LuaGameCharacter, &mut StateCx<'_, LuaItem>) + 'static) {
+        self.told.borrow_mut().push((id, Box::new(order)));
+    }
+    /// What the animal `id` was told to do since it last updated.
+    pub fn orders(&self, id: i32) -> Vec<Order> {
+        let mut told = self.told.borrow_mut();
+        if told.is_empty() {
+            return Vec::new();
+        }
+        let (his, others) = std::mem::take(&mut *told).into_iter().partition(|(i, _)| *i == id);
+        *told = others;
+        Vec::into_iter(his).map(|(_, order)| order).collect()
     }
 
     // ---- lending ----

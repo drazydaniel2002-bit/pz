@@ -96,6 +96,9 @@ fn moving_object_value(id: i32) -> LuaResult<Value> {
                 .map_err(crate::bind_world_object::host_error);
         }
     }
+    if let Some(animal) = crate::live_animals::current().and_then(|live| live.by_id(id)) {
+        return Ok(crate::bind_character_sim::character_value(&animal));
+    }
     Err(crate::bind_world_object::unsupported(format!(
         "IsoGridSquare.getMovingObjects: moving object {id} is not a local player and has no Lua object"
     )))

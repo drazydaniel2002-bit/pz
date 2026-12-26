@@ -9,7 +9,7 @@ use pz_characters::character::state::{StateCx, StateFailure, StateResult, StateW
 use pz_lua_api::bind_character_sim::LuaGameCharacterRef;
 use pz_lua_api::bind_characters::{shared_characters, LuaItem};
 use pz_lua_api::bind_world::with_world;
-use pz_lua_api::live_animals::{settle, LiveAnimals};
+use pz_lua_api::live_animals::{settle, trailer, voice, LiveAnimals};
 use pz_lua_api::LuaManager;
 
 use crate::iso_world::IsoWorld;
@@ -21,6 +21,9 @@ use crate::world_update::{
 
 /// The players, their ids in the character list and those of the animals.
 type Lent = (Vec<LuaGameCharacterRef>, Vec<i32>, Vec<i32>);
+
+/// The animals lent to what a player does, and their ids.
+pub(crate) type Prey = (Rc<LiveAnimals>, Vec<i32>);
 
 impl IsoWorld {
     fn live_animals(&self) -> Option<Rc<LiveAnimals>> {
@@ -43,6 +46,21 @@ impl IsoWorld {
         }
     }
 
+    /// The live animals at the end of the character list, for a player to
+    /// see and to hit them; [`Self::return_prey`] undoes it.
+    pub(crate) fn lend_prey(&mut self) -> Option<Prey> {
+        let live = self.live_animals().filter(|l| !l.is_empty())?;
+        let ids = live.lend(&mut self.zombies);
+        Some((live, ids))
+    }
+
+    pub(crate) fn return_prey(&mut self, prey: Option<Prey>) {
+        let Some((live, ids)) = prey else { return };
+        for id in live.take_back(&mut self.zombies, ids) {
+            self.log_update_error(format!("IsoAnimal {id} left the character list while a player had it"));
+        }
+    }
+
     /// `AnimalPopulationManager.update()`, then each live animal's
     /// `preupdate` and `update`.
     pub(crate) fn update_animals(&mut self, lua: &mut LuaManager, sim: &FrameSim) -> StateResult<()> {
@@ -50,10 +68,14 @@ impl IsoWorld {
         if let Some(Err(e)) = self.with_herds(sim, |pop, cx| pop.update_virtual_animals(cx)) {
             self.log_update_error(format!("AnimalPopulationManager.update: {e}"));
         }
+        trailer::update(&mut lua.thread, &live);
         if !live.is_empty() {
             self.update_live_animals(lua, sim, &live)?;
         }
         self.settle_animals(lua, &live);
+        let players: Vec<(f32, f32)> =
+            local_players().into_iter().flatten().map(|p| (p.borrow().vars.x, p.borrow().vars.y)).collect();
+        voice::update(&live, &players);
         Ok(())
     }
 
@@ -111,6 +133,9 @@ impl IsoWorld {
                             let from = sim.events.borrow().len();
                             let mut cx = StateCx::new(&sm, &chars, sim, &mut *w);
                             let mut out = PlayerUpdate::default();
+                            for order in live.orders(id) {
+                                order(&mut a, &mut cx);
+                            }
                             let result = a.update_animal(registry, &mut out, &mut cx);
                             let state = cx.state_result();
                             StateWorld::<LuaItem>::put_character(w, a);
@@ -325,9 +350,9 @@ impl IsoWorld {
     fn settle_animals(&mut self, lua: &mut LuaManager, live: &LiveAnimals) {
         self.animals_walk_off(live);
         let hutches = with_world(|w| w.hutches.clone());
-        let IsoWorld { action_groups, next_object_id, .. } = self;
-        settle::settle(&mut lua.thread, live, action_groups);
-        settle::hutch_hour(&mut lua.thread, live, &hutches, action_groups, || {
+        let next_object_id = &mut self.next_object_id;
+        settle::settle(&mut lua.thread, live);
+        settle::hutch_hour(&mut lua.thread, live, &hutches, || {
             *next_object_id = next_object_id.wrapping_add(1);
             *next_object_id
         });

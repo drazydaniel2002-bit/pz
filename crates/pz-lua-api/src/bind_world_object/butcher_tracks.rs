@@ -45,6 +45,29 @@ fn hook_key(obj: &IsoObjectRef) -> usize {
     Rc::as_ptr(obj) as usize
 }
 
+/// The animal hanging from a hook, or none.
+pub(crate) fn hang(hook: &IsoObjectRef, animal: Option<&LuaGameCharacterRef>) {
+    let at = crate::live_animals::view::position(hook);
+    let before = HOOKS.with(|m| {
+        let mut m = m.borrow_mut();
+        std::mem::replace(&mut m.entry(hook_key(hook)).or_default().animal, animal.cloned())
+    });
+    let mark = |a: &LuaGameCharacterRef, on: bool| {
+        let Ok(mut a) = a.try_borrow_mut() else { return };
+        if let Some(f) = a.animal_fields_mut() {
+            f.animal.on_hook = on;
+            f.animal.hook = at.filter(|_| on);
+        }
+        a.set_var_bool("onhook", on);
+    };
+    if let Some(before) = before {
+        mark(&before, false);
+    }
+    if let Some(animal) = animal {
+        mark(animal, true);
+    }
+}
+
 // ---- AnimalTracks userdata --------------------------------------------------
 
 #[derive(Clone)]
@@ -198,40 +221,17 @@ fn register_butcher_hook(t: &mut Thread) {
     let b = expose_class(t, ISO_BUTCHER_HOOK, Some(ISO_OBJECT));
     b.static_fn("new", construct_butcher_hook);
     b.method("getObjectName", |c| Ok(c.push(Value::str("ButcherHook"))));
-    b.method("setAnimal", |c| {
-        let obj = receiver_object(c)?;
-        let key = hook_key(&obj);
-        let animal = match c.arg(1) {
-            Value::Object(o) => o
-                .as_any()
-                .downcast_ref::<CharacterObject>()
-                .map(|co| co.0.clone()),
-            _ => None,
-        };
-        if let Some(a) = animal.as_ref() {
-            if let Ok(mut chr) = a.try_borrow_mut() {
-                if let Some(f) = chr.animal_fields_mut() {
-                    f.animal.on_hook = true;
-                }
-            }
-        }
-        HOOKS.with(|m| {
-            let mut m = m.borrow_mut();
-            let entry = m.entry(key).or_default();
-            if animal.is_none() {
-                if let Some(prev) = entry.animal.take() {
-                    if let Ok(mut chr) = prev.try_borrow_mut() {
-                        if let Some(f) = chr.animal_fields_mut() {
-                            f.animal.on_hook = false;
-                        }
-                    }
-                }
-            } else {
-                entry.animal = animal;
-            }
+    for name in ["setAnimal", "reattachAnimal"] {
+        b.method(name, |c| {
+            let hook = receiver_object(c)?;
+            let animal = match c.arg(1) {
+                Value::Object(o) => o.as_any().downcast_ref::<CharacterObject>().map(|co| co.0.clone()),
+                _ => None,
+            };
+            hang(&hook, animal.as_ref());
+            Ok(0)
         });
-        Ok(0)
-    });
+    }
     b.method("getAnimal", |c| {
         let obj = receiver_object(c)?;
         let key = hook_key(&obj);
@@ -243,21 +243,6 @@ fn register_butcher_hook(t: &mut Thread) {
                 .unwrap_or(Value::Nil)
         });
         Ok(c.push(out))
-    });
-    b.method("reattachAnimal", |c| {
-        let obj = receiver_object(c)?;
-        let key = hook_key(&obj);
-        if let Value::Object(o) = c.arg(1) {
-            if let Some(co) = o.as_any().downcast_ref::<CharacterObject>() {
-                if let Ok(mut chr) = co.0.try_borrow_mut() {
-                    if let Some(f) = chr.animal_fields_mut() {
-                        f.animal.on_hook = true;
-                    }
-                }
-                HOOKS.with(|m| m.borrow_mut().entry(key).or_default().animal = Some(co.0.clone()));
-            }
-        }
-        Ok(0)
     });
     b.method("startRemovingBlood", |c| {
         let obj = receiver_object(c)?;

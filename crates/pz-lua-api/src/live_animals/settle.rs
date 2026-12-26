@@ -6,7 +6,6 @@ use std::rc::Rc;
 
 use pz_characters::character::animal::CtxClock;
 use pz_characters::character::fire::CtxRand;
-use pz_characters::character::state::ActionGroups;
 use pz_characters::character::SimContext;
 use pz_characters::pz_animals::{
     save::gene_to_saved, Animal, AnimalCtx, AnimalEnv, AnimalGene, NewAnimal,
@@ -31,7 +30,6 @@ pub const EGGS_PER_NEST: usize = 10;
 /// `me` for the animal at place `n` of a hutch, which no character has.
 const IN_HUTCH: i32 = i32::MIN;
 
-
 pub fn saved_gene(gene: &AnimalGene) -> pz_inventory::item::AnimalGene {
     gene_to_saved(gene)
 }
@@ -41,8 +39,8 @@ fn java(e: pz_characters::pz_animals::JavaException) -> LuaError {
 }
 
 /// The character of an animal made outside the world (a birth, a herd that
-/// arrives, a save), `groups` being the states of every kind of animal. It is not in the world yet: see [`LiveAnimals::enters`].
-pub fn embody(live: &LiveAnimals, new: NewAnimal, id: i32, groups: &mut ActionGroups) -> LuaResult<LuaGameCharacterRef> {
+/// arrives, a save). It is not in the world yet: see [`LiveAnimals::enters`].
+pub fn embody(live: &LiveAnimals, new: NewAnimal, id: i32) -> LuaResult<LuaGameCharacterRef> {
     let sm = crate::bind_registry::shared_script_manager();
     let chars = shared_characters();
     let mut c = LuaGameCharacter::new_animal(&sm, &mut chars.borrow_mut())
@@ -58,9 +56,68 @@ pub fn embody(live: &LiveAnimals, new: NewAnimal, id: i32, groups: &mut ActionGr
         }
     }
     c.apply_animal_character_values(&chars.borrow(), &new.chr);
-    crate::bind_states::with_state_registry(|registry| c.animal_character_init(registry, groups));
+    crate::bind_states::with_state_registry(|registry| {
+        c.animal_character_init(registry, &mut live.groups.borrow_mut())
+    });
     c.path.current_square = Some((new.chr.x.floor() as i32, new.chr.y.floor() as i32, new.chr.z.floor() as i32));
     Ok(Rc::new(RefCell::new(c)))
+}
+
+/// Puts the character of an animal at a place, still.
+pub fn stand(animal: &LuaGameCharacterRef, x: f32, y: f32, z: f32) -> LuaResult<()> {
+    let mut a = animal.try_borrow_mut().map_err(|_| borrowed("IsoAnimal"))?;
+    a.vars.x = x;
+    a.vars.y = y;
+    a.vars.z = z;
+    a.vars.last_x = x;
+    a.vars.last_y = y;
+    a.vars.last_z = z;
+    a.vars.next_x = x;
+    a.vars.next_y = y;
+    a.path.current_square = Some((x.floor() as i32, y.floor() as i32, z.floor() as i32));
+    Ok(())
+}
+
+/// `addToWorld()` of an animal Lua made or carried: it lives where it
+/// stands.
+pub fn come_to_life(live: &LiveAnimals, animal: &LuaGameCharacterRef) -> LuaResult<()> {
+    {
+        let mut a = animal.try_borrow_mut().map_err(|_| borrowed("IsoAnimal"))?;
+        if live.list().iter().any(|l| Rc::ptr_eq(l, animal)) {
+            return Ok(());
+        }
+        let Some(f) = a.animal_fields_mut() else { return Ok(()) };
+        if !super::define(f, &live.defs) {
+            return Ok(());
+        }
+        f.animal.held_by = None;
+        f.animal.hutch = None;
+        f.animal.d_zone = None;
+        f.animal.zone_check_timer = 0.0;
+        crate::bind_states::with_state_registry(|registry| {
+            a.animal_character_init(registry, &mut live.groups.borrow_mut())
+        });
+        if a.id == 0 || live.by_id(a.id).is_some() {
+            a.id = live.next_id();
+        }
+        let square = (a.vars.x.floor() as i32, a.vars.y.floor() as i32, a.vars.z.floor() as i32);
+        a.path.current_square = Some(square);
+    }
+    live.enters(animal.clone());
+    Ok(())
+}
+
+/// The butcher's hook on a square.
+pub fn hook_at((x, y, z): (i32, i32, i32)) -> Option<IsoObjectRef> {
+    crate::bind_world::with_world(|w| {
+        let square = w.cell.as_ref()?.get_grid_square(x, y, z)?;
+        let square = square.try_borrow().ok()?;
+        let is_hook = |o: &pz_world::IsoObjectRef| {
+            o.try_borrow().is_ok_and(|o| matches!(o.kind, pz_world::ObjectKind::ButcherHook))
+        };
+        let hook = square.objects.iter().map(|o| o.ref_handle()).find(is_hook);
+        hook
+    })
 }
 
 /// An animal of the world as it is outside of it.
@@ -124,7 +181,7 @@ pub fn recall(live: &LiveAnimals, saved: &IsoAnimal) -> LuaResult<Option<NewAnim
 }
 
 /// Does what the animals left to do.
-pub fn settle(thread: &mut Thread, live: &LiveAnimals, groups: &mut ActionGroups) {
+pub fn settle(thread: &mut Thread, live: &LiveAnimals) {
     // What is done here may leave more to do.
     for _ in 0..4 {
         let todo = std::mem::take(&mut *live.todo.borrow_mut());
@@ -132,7 +189,7 @@ pub fn settle(thread: &mut Thread, live: &LiveAnimals, groups: &mut ActionGroups
             break;
         }
         for t in todo {
-            if let Err(e) = one(thread, live, groups, t) {
+            if let Err(e) = one(thread, live, t) {
                 (thread.log)(&format!("animals: {e}"));
             }
         }
@@ -141,11 +198,11 @@ pub fn settle(thread: &mut Thread, live: &LiveAnimals, groups: &mut ActionGroups
     live.made.borrow_mut().clear();
 }
 
-fn one(thread: &mut Thread, live: &LiveAnimals, groups: &mut ActionGroups, todo: Todo) -> LuaResult<()> {
+fn one(thread: &mut Thread, live: &LiveAnimals, todo: Todo) -> LuaResult<()> {
     match todo {
         Todo::Arrives { id, animal, vehicle, replaces } => {
             let old = replaces.and_then(|id| live.leaves(id));
-            let new = embody(live, *animal, id, groups)?;
+            let new = embody(live, *animal, id)?;
             if let Some(old) = &old {
                 take_the_place_of(&new, old);
             }
@@ -200,13 +257,17 @@ fn one(thread: &mut Thread, live: &LiveAnimals, groups: &mut ActionGroups, todo:
             }
         }
         Todo::BackOnHook { square: (x, y, z), animal } => {
-            if let Some(a) = live.by_id(animal) {
-                let mut a = a.try_borrow_mut().map_err(|_| borrowed("IsoAnimal"))?;
+            if let Some(hung) = live.by_id(animal) {
+                let mut a = hung.try_borrow_mut().map_err(|_| borrowed("IsoAnimal"))?;
                 if let Some(f) = a.animal_fields_mut() {
                     f.animal.hook = Some((x, y, z));
                     f.animal.on_hook = true;
                 }
                 a.set_var_bool("onhook", true);
+                drop(a);
+                if let Some(hook) = hook_at((x, y, z)) {
+                    crate::bind_world_object::butcher_tracks::hang(&hook, Some(&hung));
+                }
             }
         }
     }
@@ -290,7 +351,6 @@ pub fn come_out(
     hutch: &IsoObjectRef,
     place: i32,
     id: i32,
-    groups: &mut ActionGroups,
 ) -> LuaResult<Option<LuaGameCharacterRef>> {
     let Some((x, y, z)) = view::position(hutch) else { return Ok(None) };
     let (dx, dy) = (hutch::number(hutch, "enterSpotX"), hutch::number(hutch, "enterSpotY"));
@@ -305,20 +365,20 @@ pub fn come_out(
     new.chr.x = (x + dx) as f32 + 0.5;
     new.chr.y = (y + dy) as f32 + 0.5;
     new.chr.z = z as f32;
-    let animal = embody(live, new, id, groups)?;
+    let animal = embody(live, new, id)?;
     live.enters(animal.clone());
     Ok(Some(animal))
 }
 
-/// An egg in the first nest with room for it.
-fn lay(live: &LiveAnimals, hutch: &IsoObjectRef, animal: &mut Animal) -> LuaResult<()> {
+/// An egg in the first nest with room for it. Whether there was one.
+pub(crate) fn lay(live: &LiveAnimals, hutch: &IsoObjectRef, animal: &mut Animal) -> LuaResult<bool> {
     let room = |m: &HutchMaster| m.nest_boxes.iter().position(|b| b.eggs.len() < EGGS_PER_NEST);
-    let Some(nest) = view::with_hutch(hutch, |m, _| room(m)).flatten() else { return Ok(()) };
+    let Some(nest) = view::with_hutch(hutch, |m, _| room(m)).flatten() else { return Ok(false) };
     let egg = with_env(live, IN_HUTCH, None, |env| animal.create_egg(env))?.transpose().map_err(java)?.flatten();
-    let Some(egg) = egg.and_then(|e| live.item(e)) else { return Ok(()) };
+    let Some(egg) = egg.and_then(|e| live.item(e)) else { return Ok(false) };
     let egg = egg.try_borrow().map_err(|_| borrowed("egg"))?.clone();
     view::with_hutch(hutch, |m, _| m.nest_boxes[nest].eggs.push(SavedItem::Item(Box::new(egg))));
-    Ok(())
+    Ok(true)
 }
 
 /// `IsoHutch.update()`, once an hour of the game: the animals inside grow,
@@ -328,7 +388,6 @@ pub fn hutch_hour(
     thread: &mut Thread,
     live: &LiveAnimals,
     hutches: &[IsoObjectRef],
-    groups: &mut ActionGroups,
     mut ids: impl FnMut() -> i32,
 ) {
     let ctx = crate::bind_character_sim::current_sim_context();
@@ -337,7 +396,7 @@ pub fn hutch_hour(
         return;
     }
     for hutch in hutches {
-        if let Err(e) = one_hutch(live, hutch, hour, groups, &mut ids) {
+        if let Err(e) = one_hutch(live, hutch, hour, &mut ids) {
             (thread.log)(&format!("hutch: {e}"));
         }
     }
@@ -347,7 +406,6 @@ fn one_hutch(
     live: &LiveAnimals,
     hutch: &IsoObjectRef,
     hour: i32,
-    groups: &mut ActionGroups,
     ids: &mut dyn FnMut() -> i32,
 ) -> LuaResult<()> {
     let Some((open, inside)) = view::with_hutch(hutch, |m, _| (m.open, m.animals.clone())) else { return Ok(()) };
@@ -386,7 +444,9 @@ fn one_hutch(
         });
         for t in mine {
             match t {
-                Todo::LayInNest { .. } => lay(live, hutch, &mut new.animal)?,
+                Todo::LayInNest { .. } => {
+                    lay(live, hutch, &mut new.animal)?;
+                }
                 Todo::DiesInHutch { .. } => new.chr.health = 0.0,
                 Todo::Arrives { animal, .. } => new = *animal,
                 _ => (),
@@ -405,7 +465,7 @@ fn one_hutch(
         });
         let def = new.animal.animal_type.as_deref().and_then(|t| live.defs.def(t));
         if open && new.chr.health > 0.0 && def.is_some_and(|d| !d.is_inside_hutch_time(hour)) {
-            come_out(live, hutch, place, ids(), groups)?;
+            come_out(live, hutch, place, ids())?;
         }
     }
     Ok(())

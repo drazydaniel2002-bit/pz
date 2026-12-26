@@ -53,6 +53,9 @@ impl<I: 'static> GameCharacter<I> {
                 if let Err(error) = self.player_footstep(volume, in_room, cx.sm, cx.chars, cx.ctx) {
                     cx.record_state_error(error.into());
                 }
+            } else if self.animal.is_some() {
+                let id = if gait.to_ascii_lowercase().contains("run") { "run" } else { "walk" };
+                crate::character::states::animal::breed_sound(self, id, cx);
             } else {
                 cx.ctx.event(SimEvent::Footstep(gait.to_string()));
             }

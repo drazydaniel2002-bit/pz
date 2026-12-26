@@ -33,6 +33,18 @@ use pz_world::save::SaveCtx;
 
 const NPE: &str = "java.lang.NullPointerException";
 
+/// Who has the live animals of the vehicles: their saved form, `None` for a
+/// vehicle without any.
+pub type AnimalsSaver = fn(&BaseVehicle) -> Option<Vec<u8>>;
+
+thread_local! {
+    static LIVE_ANIMALS: std::cell::Cell<Option<AnimalsSaver>> = const { std::cell::Cell::new(None) };
+}
+
+pub fn install_animals_saver(saver: Option<AnimalsSaver>) {
+    LIVE_ANIMALS.set(saver);
+}
+
 /// `PZMath.clamp(float, float, float)`.
 fn clamp_f(v: f32, lo: f32, hi: f32) -> f32 {
     if v < lo {
@@ -189,12 +201,13 @@ pub fn save(
     w.f32(st.regulator_speed);
     w.bool(st.previously_entered);
     w.bool(st.previously_moved);
-    // The animals block after its length (kept as saved; an empty list
-    // saves as the single `0` byte).
-    let animals: &[u8] = if st.animals.is_empty() {
-        &[0]
-    } else {
-        &st.animals
+    // The animals block after its length (the live ones, or as it was
+    // loaded; an empty list saves as the single `0` byte).
+    let live = LIVE_ANIMALS.get().and_then(|saved| saved(v));
+    let animals: &[u8] = match &live {
+        Some(live) => live,
+        None if st.animals.is_empty() => &[0],
+        None => &st.animals,
     };
     w.i32(animals.len() as i32);
     w.bytes(animals);
