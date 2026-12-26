@@ -19,9 +19,49 @@ cuentan una parte de lo que se fusionó después de `1049195d`.
 Son medidas en un contenedor de 4 núcleos con Vulkan por software. No dicen cuántos fotogramas da el juego en un PC:
 eso hay que medirlo jugando.
 
-Además: se pide la tarjeta gráfica dedicada, los cadáveres se actualizan una vez por minuto del juego y no en cada
-fotograma, lo que queda fuera de la pantalla (cadáveres, objetos del suelo) no se dibuja, y la versión publicada se
-compila con el perfil `dist`.
+Además: se pide la tarjeta gráfica dedicada, lo que queda fuera de la pantalla (cadáveres, objetos del suelo) no se
+dibuja, y la versión publicada se compila con el perfil `dist`.
+
+### Ciudades grandes
+
+Una ciudad inventada, sin archivos del juego: 361 trozos de mapa cargados, 101.106 casillas y 140.208 objetos, con
+edificios de tres a seis plantas. Es lo que tarda el **procesador** en cada fotograma; dibujarlo en la tarjeta va aparte.
+
+| Qué | Antes | Ahora |
+| --- | --- | --- |
+| Cargar la ciudad | 119 s | 1,8 s |
+| Un fotograma parado | 247 ms | 2,6 ms |
+| Un fotograma corriendo | 278 ms | 3,4 ms |
+| Un fotograma conduciendo | 525 ms | 6,8 ms |
+| El peor tirón conduciendo | 717 ms | 31 ms |
+
+Qué se cambió:
+
+- **Nada recorre ya la ciudad entera en cada fotograma.** La luz, los edificios que se abren al acercarse, las
+  chimeneas, los cadáveres, el agua y la memoria de Lua miraban todas las casillas cargadas. Ahora cada parte sabe en
+  qué trozos hay algo suyo o qué ha cambiado.
+- **El mapa se carga a ratos**: 3 ms por fotograma como mucho, y los cuatro trozos de cada bloque se montan de una vez.
+- **La luz va en su propio hilo.** Un cambio de luz puede verse un par de fotogramas más tarde.
+- Cada pasada de dibujo (agua, charcos, transparencias, niebla) mira solo las casillas que le tocan.
+- De paso se arregló un fallo: al entrar o salir de un edificio, algunos tejados no se volvían a dibujar.
+
+`city_fingerprint` compara, orden a orden, lo que se dibuja en 140 fotogramas antes y después: solo cambia el trozo del
+fallo de los tejados. Con la luz en su hilo no hay comparación posible, porque depende de cuándo termina.
+
+### Hordas
+
+Todos los zombis a la vista, con su inteligencia y su animación:
+
+| Zombis | Antes | Ahora |
+| --- | --- | --- |
+| 100 | 2,2 ms | 0,9 ms |
+| 500 | 46 ms | 4,2 ms |
+| 1.000 | 298 ms | 12,9 ms |
+| 2.000 | 2.306 ms | 10,5 ms |
+
+- Los zombis que nadie ve, o que están lejos, se calculan por turnos (de 30 a 8 veces por segundo) y en su turno avanzan
+  todo el tiempo que esperaron, como el juego original. Se apaga con la opción del juego de actualizar por niveles.
+- Se dibujan juntos en pocas órdenes si la tarjeta lo permite (casi cualquiera con Vulkan o DirectX 12). Si no, uno a uno.
 
 ### Medir
 
@@ -31,6 +71,16 @@ cargo run --release -p pz-kahlua --example speed
 
 ```bash
 cargo run --release -p pz-gpu --example frame_cost
+```
+
+La ciudad y las hordas:
+
+```bash
+cargo test --release -p pz-engine --lib city_measure -- --ignored --nocapture
+```
+
+```bash
+cargo test --release -p pz-engine --lib horde_cost_per_phase -- --ignored --nocapture
 ```
 
 Jugando: `--show-fps` pone en el título los fotogramas vistos, los dibujados y los peores, y al cerrar el motor escribe
@@ -66,18 +116,29 @@ cargo run --release -p pz-gpu --example world_scale -- 2560 1440
 
 ## DLSS
 
-**No está hecho.** Lo que falta, por orden:
+La superresolución de NVIDIA: el mundo se dibuja con menos píxeles y la tarjeta pone los demás a partir de las imágenes
+anteriores. Va en `--dlss quality|balanced|performance|ultra|native` (`off` por defecto) y en «Gráficos» del launcher.
+Si no se puede encender, el juego arranca igual y la consola dice por qué (`DLSS: off, …`).
 
-1. Reescalado (DLSS Super Resolution). El mundo ya se dibuja pequeño aparte de la interfaz («Resolución del mundo»), que
-   es la mitad del camino. Falta ampliar con DLSS en vez de con nuestro filtro: la biblioteca `dlss_wgpu` 6 va con
-   nuestro wgpu 30 (solo en Vulkan). Pide el SDK de NVIDIA, con su propia licencia: la tiene que aceptar el dueño del
-   proyecto, y no permite subirlo suelto al repositorio. Y hay que darle profundidad, vectores de movimiento y mover la
-   cámara menos de un píxel en cada fotograma.
-2. Generación de fotogramas de NVIDIA (DLSS-G). Pide Streamline y una RTX 40 o posterior.
+- **Hace falta una NVIDIA RTX** y Vulkan. **Nadie lo ha visto funcionar todavía**: ni el contenedor ni GitHub Actions
+  tienen una. Lo comprobado: compila y enlaza con el SDK de NVIDIA, y todo lo demás del camino (dibujar pequeño, mover la
+  cámara menos de un píxel, vectores de movimiento, ampliar) pasa las pruebas con un ampliador nuestro en su lugar.
+- Libera la tarjeta, no el procesador.
+- Cada zombi y cada coche le dice a DLSS cuánto se ha movido entero, no cada brazo o rueda: ahí puede dejar algo de
+  estela.
+- La generación de fotogramas de NVIDIA (DLSS-G) no está: pide Streamline y una RTX 40. La nuestra va con DLSS.
 
-Para saber si compensa hay que medir primero en un PC. Este juego es casi todo 2D y suele ir limitado por el procesador:
-reescalar solo ayuda si el límite es la tarjeta gráfica. Hay que probarlo en un Windows con una RTX; ni el contenedor ni
-GitHub Actions tienen una.
+El código está en `pz-gpu/src/temporal.rs` y `dlss.rs`, detrás de la opción `dlss` de Cargo. Para compilarlo hacen falta
+el [SDK de DLSS](https://github.com/NVIDIA/DLSS) y las
+[cabeceras de Vulkan](https://github.com/KhronosGroup/Vulkan-Headers), fuera del repositorio:
+
+```bash
+DLSS_SDK=/ruta/DLSS VULKAN_SDK=/ruta/Vulkan-Headers cargo build --profile dist -p pz-client --features dlss
+```
+
+**Licencia.** El SDK es de NVIDIA, no MIT ([su licencia](https://github.com/NVIDIA/DLSS/blob/main/LICENSE.txt)). Su DLL solo
+puede repartirse dentro del programa: nunca se sube suelta, ni al repositorio ni a la Release. Sus avisos van en
+`LICENCIAS.txt`. Antes de vender algo con DLSS hay que avisar a NVIDIA.
 
 ## Lo que se recuperó de las ramas del autor
 
@@ -124,7 +185,6 @@ usa otro motor y `CUARENTENA_PAGINA` abre en otra página.
 ## Lo siguiente
 
 1. **Jugarlo en Windows con el juego instalado** y mandar `registros\ultimo.log`. Es lo que más falta: dirá qué se rompe
-   de verdad y cuántos fotogramas da.
+   de verdad, cuántos fotogramas da y si DLSS se enciende.
 2. Arreglar lo que salga ahí, empezando por lo que impida jugar.
-3. Con esos números, decidir entre bajar el gasto del procesador o ponerse con DLSS.
-4. Los animales vivos y el multijugador.
+3. Los animales vivos y el multijugador.

@@ -31,7 +31,8 @@ El motor todavía no es el juego completo. Lo que se sabe de cada parte está en
 | Lo mismo en Windows y Linux | Compila y pasa las pruebas; **falta jugarlo con el juego instalado** |
 | Generación de fotogramas ×2, ×3 y ×4 | Hecha, para cualquier tarjeta gráfica |
 | Dibujar el mundo más pequeño y ampliarlo (83, 67 o 50 %) | Hecho, para cualquier tarjeta gráfica; los menús no pierden nitidez |
-| DLSS | **No está.** Ver «DLSS» en [docs/CUARENTENA.md](docs/CUARENTENA.md) |
+| Ciudades grandes y hordas | Medidas con una ciudad y hordas de prueba: ver «Rendimiento» en [docs/CUARENTENA.md](docs/CUARENTENA.md) |
+| DLSS (superresolución), para NVIDIA RTX | Hecho; **falta probarlo en una RTX**. Apagado por defecto |
 | Animales vivos, vídeos del menú, parte de los vehículos y de los menús | Faltan o están a medias |
 | Multijugador | Falta |
 
@@ -56,11 +57,14 @@ cargo build --profile dist -p pz-client
 cd launcher && CUARENTENA_MOTOR=../target/dist/pz-client cargo build --release
 ```
 
+Con DLSS hace falta además el SDK de NVIDIA: ver «DLSS» en [docs/CUARENTENA.md](docs/CUARENTENA.md).
+
 GitHub hace lo mismo con cada cambio en `main` (`.github/workflows/cuarentena.yml`) y deja el `.exe` en la Release
 `cuarentena`, siempre con el mismo enlace.
 
 ## Licencias
 
-El motor y el launcher son MIT ([LICENSE](LICENSE)). Las letras del launcher son Barlow y Barlow Condensed, esta con otro nombre (SIL Open
+El motor y el launcher son MIT ([LICENSE](LICENSE)). La DLL de DLSS que va dentro del `.exe` es de NVIDIA y tiene su
+propia licencia. Las letras del launcher son Barlow y Barlow Condensed, esta con otro nombre (SIL Open
 Font License, `launcher/assets/fuentes/OFL.txt`). Los avisos de lo que el motor adapta de otros están en cada módulo, y los
 de todas las bibliotecas que van dentro del `.exe`, en el `LICENCIAS.txt` de la Release.
