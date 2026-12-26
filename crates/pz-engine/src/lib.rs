@@ -24,6 +24,7 @@ pub mod sim;
 pub mod sound;
 pub mod ui_models;
 mod world_activation;
+pub mod world_animals;
 pub mod world_dictionary;
 pub mod world_fire;
 pub mod world_hearths;

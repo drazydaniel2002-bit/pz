@@ -99,6 +99,15 @@ pub struct PickerRoom {
     pub strings: HashMap<String, String>,
 }
 
+/// `ItemPickerJava$VehicleDistribution`: what a kind of car has in it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct VehicleRooms {
+    /// `Normal`.
+    pub normal: Option<Rc<PickerRoom>>,
+    /// `Specific`: the loads of a trade (the fisherman's, the painter's).
+    pub specific: Vec<Rc<PickerRoom>>,
+}
+
 /// The tables `ItemPickerJava.Parse()` fills.
 #[derive(Clone, Debug, Default)]
 pub struct Distributions {
@@ -108,6 +117,9 @@ pub struct Distributions {
     pub containers: HashMap<String, PickerContainer>,
     /// `ProceduralDistributions`.
     pub procedural: HashMap<String, PickerContainer>,
+    /// `VehicleDistributions[1]`, by vehicle script name, with its paint's
+    /// number after it when it is only for that one.
+    pub vehicles: HashMap<String, VehicleRooms>,
     /// `NoContainerFillRooms`.
     pub no_container_fill_rooms: Vec<String>,
     /// `addedInvalidAlready`: invalid item names reported once.
@@ -344,7 +356,8 @@ pub fn extract_container(
 }
 
 /// The `ItemPickerRoom` string fields `ParseSuburbsDistributions` copies.
-const ROOM_STRINGS: [&str; 15] = [
+const ROOM_STRINGS: [&str; 16] = [
+    "specificId",
     "outfit",
     "outfitFemale",
     "outfitMale",
@@ -362,8 +375,79 @@ const ROOM_STRINGS: [&str; 15] = [
     "bagTable",
 ];
 
-/// `ItemPickerJava.Parse()` over Lua's globals (the weapon upgrades and
-/// the vehicle distributions are not read).
+/// A room of the distributions: its containers and its own settings.
+/// `broken` hears the containers without rolls or items.
+fn parse_room(
+    t: &TableRef,
+    valid: &dyn Fn(&str) -> bool,
+    invalid: &mut Vec<String>,
+    broken: &dyn Fn(),
+) -> PickerRoom {
+    let mut room = PickerRoom::default();
+    for (k, v) in t.entries() {
+        let key = key_string(&k);
+        // A number value is `fillRand` whatever its key (so
+        // `professionChance` never reaches its own field).
+        if let Value::Num(n) = v {
+            room.fill_rand = n as i32;
+            continue;
+        }
+        if key == "isShop" {
+            room.is_shop = matches!(v, Value::Bool(true));
+            continue;
+        }
+        if key == "vehicles" || ROOM_STRINGS.contains(&key.as_str()) {
+            if let Value::Str(s) = &v {
+                room.strings.insert(key, s.to_string());
+            }
+            continue;
+        }
+        let Some(ct) = table(&v).cloned() else {
+            continue;
+        };
+        if !has(&ct, "procedural") && (key.is_empty() || !has(&ct, "rolls") || !has(&ct, "items")) {
+            broken();
+            continue;
+        }
+        let c = extract_container(&ct, valid, invalid);
+        room.containers.insert(key, c);
+    }
+    room
+}
+
+/// `VehicleDistributions[1]`: a car's `Normal` load and its `Specific` ones.
+/// Many cars share a table, which is read once.
+fn parse_vehicles(
+    globals: &TableRef,
+    valid: &dyn Fn(&str) -> bool,
+    invalid: &mut Vec<String>,
+) -> HashMap<String, VehicleRooms> {
+    let mut out = HashMap::new();
+    let Some(all) = table(&globals.rawget(&Value::str("VehicleDistributions"))).cloned() else { return out };
+    let Some(cars) = table(&all.get_int(1)).cloned() else { return out };
+    let mut read: Vec<(TableRef, Rc<PickerRoom>)> = Vec::new();
+    let mut room = |v: &Value| -> Option<Rc<PickerRoom>> {
+        let t = table(v)?;
+        if let Some((_, room)) = read.iter().find(|(known, _)| known.ptr_eq(t)) {
+            return Some(room.clone());
+        }
+        let room = Rc::new(parse_room(t, valid, invalid, &|| {}));
+        read.push((t.clone(), room.clone()));
+        Some(room)
+    };
+    for (name, car) in cars.entries() {
+        let Some(car) = table(&car) else { continue };
+        let mut rooms = VehicleRooms { normal: room(&car.rawget(&Value::str("Normal"))), specific: Vec::new() };
+        if let Some(specific) = table(&car.rawget(&Value::str("Specific"))) {
+            rooms.specific = (1..=specific.len()).filter_map(|i| room(&specific.get_int(i))).collect();
+        }
+        out.insert(key_string(&name), rooms);
+    }
+    out
+}
+
+/// `ItemPickerJava.Parse()` over Lua's globals (the weapon upgrades are not
+/// read).
 pub fn parse(globals: &TableRef, valid: &dyn Fn(&str) -> bool) -> Distributions {
     let mut d = Distributions::default();
     if let Some(t) = table(&globals.rawget(&Value::str("NoContainerFillRooms"))) {
@@ -381,40 +465,10 @@ pub fn parse(globals: &TableRef, valid: &dyn Fn(&str) -> bool) -> Distributions 
                 d.containers.insert(name, c);
                 continue;
             }
-            let mut room = PickerRoom::default();
-            for (k2, v2) in v.entries() {
-                let key = key_string(&k2);
-                // A number value is `fillRand` whatever its key (so
-                // `professionChance` never reaches its own field).
-                if let Value::Num(n) = v2 {
-                    room.fill_rand = n as i32;
-                    continue;
-                }
-                if key == "isShop" {
-                    room.is_shop = matches!(v2, Value::Bool(true));
-                    continue;
-                }
-                if key == "vehicles" || ROOM_STRINGS.contains(&key.as_str()) {
-                    if let Value::Str(s) = &v2 {
-                        room.strings.insert(key, s.to_string());
-                    }
-                    continue;
-                }
-                let Some(ct) = table(&v2).cloned() else {
-                    continue;
-                };
-                if !has(&ct, "procedural")
-                    && (key.is_empty() || !has(&ct, "rolls") || !has(&ct, "items"))
-                {
-                    pz_core::debug::DebugType::ItemPicker.error(
-                        None,
-                        &format!("ERROR: SuburbsDistributions[\"{name}\"] is broken"),
-                    );
-                    continue;
-                }
-                let c = extract_container(&ct, valid, &mut invalid);
-                room.containers.insert(key, c);
-            }
+            let room = parse_room(&v, valid, &mut invalid, &|| {
+                pz_core::debug::DebugType::ItemPicker
+                    .error(None, &format!("ERROR: SuburbsDistributions[\"{name}\"] is broken"));
+            });
             d.rooms.insert(name, room);
         }
     }
@@ -428,6 +482,7 @@ pub fn parse(globals: &TableRef, valid: &dyn Fn(&str) -> bool) -> Distributions 
             }
         }
     }
+    d.vehicles = parse_vehicles(globals, valid, &mut invalid);
     d.invalid_reported = invalid;
     d
 }

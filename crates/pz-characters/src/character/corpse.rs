@@ -10,10 +10,11 @@ use crate::survivor::CharacterGender;
 use pz_scripts::{ScriptError, ScriptResult};
 
 /// `ObjectIDManager.ObjectIDType.DeadBody`'s type index.
-const DEAD_BODY_ID_TYPE: i8 = 4;
+pub(super) const DEAD_BODY_ID_TYPE: i8 = 4;
 
 impl<I: 'static> GameCharacter<I> {
-    /// The `IsoDeadBody(chr, false)` constructor for a zombie or a player:
+    /// The `IsoDeadBody(chr, false)` constructor for a zombie, a player or
+    /// an animal (`animal_dead_body`):
     /// the corpse takes the character's position, look, inventory and worn
     /// items, and the character is left a new empty inventory.
     /// `death_time` is `GameTime.getWorldAgeHours()`.
@@ -35,7 +36,9 @@ impl<I: 'static> GameCharacter<I> {
         place: impl FnOnce(IsoDeadBody) -> bool,
     ) -> ScriptResult<bool> {
         if self.is_animal() {
-            return Err(ScriptError::new("unsupported: IsoDeadBody(IsoAnimal)"));
+            let placed = place(self.animal_dead_body(death_time)?);
+            self.vars.died_body |= placed;
+            return Ok(placed);
         }
         if self.items.primary_hand_item.is_some() || self.items.secondary_hand_item.is_some() {
             // `die()` drops the hand items before `becomeCorpse()`.

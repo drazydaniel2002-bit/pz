@@ -167,7 +167,7 @@ pub(crate) fn thumper_of(actor: &LuaGameCharacterRef) -> LuaResult<Thumper> {
     Ok(Thumper::of(&*actor.try_borrow().map_err(|_| borrowed("acting character"))?))
 }
 
-fn place(square: (i32, i32, i32), item: &pz_inventory::shared::ItemRef, x: f32, y: f32, height: f32) -> LuaResult<()> {
+pub(crate) fn place(square: (i32, i32, i32), item: &pz_inventory::shared::ItemRef, x: f32, y: f32, height: f32) -> LuaResult<()> {
     use pz_inventory::floor_drop::FloorWorld;
     crate::bind_character_sim::FloorAccess::capture()
         .and_then(|mut floor| floor.add_world_inventory_item(square, item, x, y, height))

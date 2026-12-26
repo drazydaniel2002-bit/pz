@@ -268,6 +268,8 @@ pub struct IsoWorld {
     /// (`AnimalDefinitions`, `AnimalGenomeDefinitions`, `AnimalTracksDefinitions`,
     /// `MigrationGroupDefinitions`) loaded from `LuaManager.env`.
     pub animal_defs: Option<Rc<pz_characters::pz_animals::AnimalDefinitionTables>>,
+    /// The herds and the live animals.
+    pub animals: Option<crate::world_animals::WorldAnimals>,
     /// `IsoWorld.frameNo`.
     pub frame_no: i64,
     /// The last `IsoChunk.loadID` handed out.
@@ -427,6 +429,7 @@ impl IsoWorld {
             next_flies_emitter: 0,
             door_tables: None,
             animal_defs: None,
+            animals: None,
             player_sql_ids: [-1; 4],
             frame_no: 0,
             chunk_load_id: 0,
@@ -1090,7 +1093,7 @@ impl IsoWorld {
         // TODO(port): `selectedDebugScenario` start location.
         // `MapCollisionData.init` and `ZombiePopulationManager.init`.
         self.init_population(&sb, &game_mode, last_stand, no_save);
-        // TODO(port): `AnimalPopulationManager.init`.
+        self.init_animals(no_save);
         // Pathfinding: `PolygonalMap2.instance.init(metaGrid)`.
         let pf = with_world(|w| {
             w.meta_grid

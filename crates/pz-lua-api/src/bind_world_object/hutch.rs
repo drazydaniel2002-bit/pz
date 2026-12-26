@@ -48,7 +48,7 @@ fn coordinate(obj: &IsoObjectRef) -> LuaResult<SquarePos> {
     Ok((sq.x, sq.y, sq.z))
 }
 
-fn in_hutch<R>(
+pub(crate) fn in_hutch<R>(
     obj: &IsoObjectRef,
     f: impl FnOnce(&mut IsoHutch, &mut HutchRuntime) -> R,
 ) -> LuaResult<R> {
@@ -286,16 +286,26 @@ fn offset(pos: SquarePos, t: &TableRef, egg: bool) -> SquarePos {
 
 fn toggle(c: &mut NativeCall<'_>, egg: bool) -> LuaResult<usize> {
     let obj = receiver_object(c)?;
+    toggle_part(c.thread, &obj, egg)?;
+    Ok(0)
+}
+
+/// `toggleDoor()`.
+pub(crate) fn toggle_door(thread: &mut Thread, obj: &IsoObjectRef) -> LuaResult<()> {
+    toggle_part(thread, obj, false)
+}
+
+fn toggle_part(thread: &mut Thread, obj: &IsoObjectRef, egg: bool) -> LuaResult<()> {
     if !egg {
         try_with_world(|w| {
-            if !w.hutches.iter().any(|h| Rc::ptr_eq(h, &obj)) {
+            if !w.hutches.iter().any(|h| Rc::ptr_eq(h, obj)) {
                 w.hutches.push(obj.clone());
             }
             Ok(())
         })
         .map_err(host_error)?;
     }
-    let open = in_hutch(&obj, |h, r| {
+    let open = in_hutch(obj, |h, r| {
         let open = match (&mut h.master, egg) {
             (Some(m), true) => &mut m.open_egg_hatch,
             (Some(m), false) => &mut m.open,
@@ -305,14 +315,14 @@ fn toggle(c: &mut NativeCall<'_>, egg: bool) -> LuaResult<usize> {
         *open = !*open;
         *open
     })?;
-    let pos = coordinate(&obj)?;
-    let def = definition(c.thread, &obj)?;
+    let pos = coordinate(obj)?;
+    let def = definition(thread, obj)?;
     let entries = def.get_str(if egg { "eggHatchDoors" } else { "extraSprites" });
     let Some(entries) = entries.as_table() else {
         return if egg {
             Err(LuaError::runtime("missing eggHatchDoors"))
         } else {
-            Ok(0)
+            Ok(())
         };
     };
     let manager = crate::bind_sprites::manager()?;
@@ -357,8 +367,8 @@ fn toggle(c: &mut NativeCall<'_>, egg: bool) -> LuaResult<usize> {
                 continue;
             }
             let value = object_value(&part)?;
-            let set = c.thread.table_get(&value, &Value::str("setSprite"))?;
-            c.thread.call1(
+            let set = thread.table_get(&value, &Value::str("setSprite"))?;
+            thread.call1(
                 &set,
                 &[value, crate::bind_sprites::sprite_value(Some(to), false)],
             )?;
@@ -373,7 +383,19 @@ fn toggle(c: &mut NativeCall<'_>, egg: bool) -> LuaResult<usize> {
             }
         }
     }
-    Ok(0)
+    Ok(())
+}
+
+/// `type` of the hutch's definition, which says who may live in it.
+pub(crate) fn kind(obj: &IsoObjectRef) -> Option<String> {
+    let def = in_hutch(obj, |_, r| r.definition.as_ref().map(|d| d.0.clone())).ok()??;
+    let kind = def.get_str("type").as_str().map(str::to_string);
+    kind
+}
+
+/// A number of the hutch's definition, 0 without it.
+pub(crate) fn number(obj: &IsoObjectRef, field: &str) -> i32 {
+    in_hutch(obj, |_, r| r.definition.as_ref().map_or(0, |d| field_int(&d.0, field))).unwrap_or(0)
 }
 
 fn lookup(c: &mut NativeCall<'_>) -> LuaResult<usize> {

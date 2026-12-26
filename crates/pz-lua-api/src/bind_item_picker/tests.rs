@@ -5,6 +5,15 @@ use pz_kahlua::TableRef;
 use pz_scripts::ScriptManager;
 
 const SCRIPTS: &str = "module Base {
+    vehicle TestVan {
+        mechanicType = 1, extents = 1.6 1.2 4.0, physicsChassisShape = 1.6 1.2 4.0, mass = 800, seats = 1,
+        passenger FrontLeft { position inside { offset = 0.3 0.1 0.2, rotate = 0.0 0.0 0.0, } }
+        part TruckBed { area = TruckBed, container { capacity = 60, conditionAffectsCapacity = false, } parent = TrunkDoor, }
+        part TrunkDoor { area = TruckBed, door { } }
+        part GloveBox { area = SeatFrontRight, container { capacity = 7, conditionAffectsCapacity = false, } }
+        part SeatFrontLeft { area = SeatFrontLeft, container { capacity = 40, seat = FrontLeft, conditionAffectsCapacity = false, } }
+        part Engine { area = Engine, }
+    }
     item Rock { ItemType = base:normal, Weight = 2, }
     item Apple { ItemType = base:food, Weight = 0.2, HungerChange = -10, DaysFresh = 5, }
     item Beans { ItemType = base:food, Weight = 0.5, HungerChange = -10, CannedFood = true, }
@@ -362,4 +371,104 @@ fn load_gridsquare_sets_container_overlays_by_item_count() {
     crate::bind_sprites::install_sprite_manager(old_sprites);
     pz_inventory::shared::install_item_observer(old_items);
     pz_world::object_slot::install_object_observer(old_objects);
+}
+
+/// A `Base.TestVan` with the given paint.
+fn van(skin: i32) -> pz_vehicles::vehicle::VehicleRef {
+    pz_vehicles::vehicle::set_script_manager(crate::bind_registry::shared_script_manager());
+    let v = pz_vehicles::BaseVehicle::new();
+    v.set_script("Base.TestVan");
+    v.st_mut().skin_index = skin;
+    v
+}
+
+#[test]
+fn a_car_has_in_it_what_its_kind_carries() {
+    let mut t = setup();
+    crate::bind_vehicles::register(&mut t);
+    run(
+        &mut t,
+        r#"
+        local function load(what) return { rolls = 5, items = { what, 1000 }, junk = { rolls = 1, items = {} } } end
+        VehicleDistributions = {}
+        VehicleDistributions.Usual = { TruckBed = load("Rock"), GloveBox = load("Apple") }
+        VehicleDistributions.Cook = { specificId = "Cook", TruckBed = load("Apple") }
+        VehicleDistributions[1] = {
+            TestVan = { Normal = VehicleDistributions.Usual, Specific = { VehicleDistributions.Cook } },
+            TestVan3 = { Normal = VehicleDistributions.Cook },
+            OtherVan = { Normal = VehicleDistributions.Usual },
+        }
+        "#,
+    )
+    .unwrap();
+    let valid = |_: &str| true;
+    let d = item_picker::parse(t.globals(), &valid);
+    let normal = |name: &str| d.vehicles[name].normal.clone().unwrap();
+    assert!(Rc::ptr_eq(&normal("TestVan"), &normal("OtherVan")), "a shared table is read once");
+    assert_eq!(d.vehicles["TestVan"].specific.len(), 1);
+    item_picker::install(d);
+
+    let has = |v: &pz_vehicles::vehicle::VehicleRef, part: &str| -> Vec<String> {
+        let c = crate::bind_item_container::part_container(&v.part_by_id(part).unwrap()).unwrap();
+        let mut kinds: Vec<String> = c.borrow().items.iter().map(|i| i.borrow().get_type().to_string()).collect();
+        kinds.sort();
+        kinds.dedup();
+        kinds
+    };
+    // This paint has a load of its own.
+    let painted = van(3);
+    fill_vehicle(&mut t, &painted).unwrap();
+    assert_eq!(has(&painted, "TruckBed"), ["Apple"]);
+    assert!(has(&painted, "GloveBox").is_empty());
+    // The one it was made with.
+    let cook = van(0);
+    cook.st_mut().specific_distribution_id = Some("Cook".into());
+    fill_vehicle(&mut t, &cook).unwrap();
+    assert_eq!(has(&cook, "TruckBed"), ["Apple"]);
+    // The usual one, most of the time; once, and never again.
+    let mut usual = 0;
+    for _ in 0..40 {
+        let v = van(0);
+        fill_vehicle(&mut t, &v).unwrap();
+        usual += i32::from(has(&v, "TruckBed") == ["Rock"] && has(&v, "GloveBox") == ["Apple"]);
+        let count = |v: &pz_vehicles::vehicle::VehicleRef| v.part_by_id("TruckBed").unwrap().st().container.as_ref().unwrap().borrow().items.len();
+        let before = count(&v);
+        fill_vehicle(&mut t, &v).unwrap();
+        assert_eq!(count(&v), before);
+    }
+    assert!((25..40).contains(&usual), "{usual} of 40");
+}
+
+#[test]
+fn lua_reaches_the_boot_of_a_car() {
+    let mut t = setup();
+    crate::bind_vehicles::register(&mut t);
+    let v = van(0);
+    t.globals().set_str("van", pz_vehicles::lua::vehicle_value(&v));
+    run(
+        &mut t,
+        r#"
+        local function check(v, what) if not v then error("failed: " .. what) end end
+        local bed = van:getPartById("TruckBed")
+        local c = bed:getItemContainer()
+        check(c == bed:getItemContainer() and c:getItems():size() == 0, "the same container")
+        check(van:getPartById("Engine"):getItemContainer() == nil, "no container")
+        c:AddItem("Base.Rock")
+        check(c:getItems():size() == 1 and bed:getItemContainer():contains("Rock"), "what is put in it stays")
+        check(c:getParent() == van and c:getVehicle() == van and c:getVehiclePart() == bed, "whose it is")
+        check(c:isVehiclePart() and not c:isVehicleSeat() and c:getCapacity() == 60, "what it is")
+        check(c:getVehicleDoorPart() == van:getPartById("TrunkDoor"), "its door")
+        local seat = van:getPartById("SeatFrontLeft"):getItemContainer()
+        check(seat:isVehicleSeat() and not seat:isOccupiedVehicleSeat(), "a seat")
+        "#,
+    )
+    .unwrap();
+    // The container does not keep the vehicle alive.
+    let c = crate::bind_item_container::part_container(&v.part_by_id("TruckBed").unwrap()).unwrap();
+    assert!(crate::bind_item_container::part_of(&c.borrow()).is_some());
+    let gone = Rc::downgrade(&v);
+    t.globals().set_str("van", Value::Nil);
+    drop((t, v));
+    assert!(gone.upgrade().is_none());
+    assert!(crate::bind_item_container::part_of(&c.borrow()).is_none());
 }

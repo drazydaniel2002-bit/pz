@@ -15,6 +15,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
+use pz_characters::character::animal::hurt::AnimalAttack;
 use pz_characters::character::animal::{AnimalDefValues, AnimalFields};
 use pz_characters::pz_animals::{character_ref, AnimalDefinitionTables, NewAnimal, ObjectRef};
 use pz_characters::CharacterList;
@@ -119,6 +120,13 @@ pub struct LiveAnimals {
     ids: RefCell<Vec<i32>>,
     /// The vehicle each carried animal is in.
     pub vehicles: RefCell<HashMap<i32, i16>>,
+    /// The attacks that reached a player while the animals updated.
+    pub attacks: RefCell<Vec<(i32, AnimalAttack)>>,
+    /// The ones that followed their trail off the loaded map.
+    pub walked_off: RefCell<Vec<i32>>,
+    /// While they are lent: each one's id and how hard it hits what is
+    /// built.
+    lent: RefCell<Vec<(i32, i32)>>,
     pub(crate) hutch_hour: Cell<i32>,
     stand_ins: RefCell<CharacterList<LuaItem>>,
 }
@@ -148,6 +156,9 @@ impl LiveAnimals {
             made: RefCell::default(),
             ids: RefCell::default(),
             vehicles: RefCell::default(),
+            attacks: RefCell::default(),
+            walked_off: RefCell::default(),
+            lent: RefCell::default(),
             hutch_hour: Cell::new(-1),
             stand_ins: RefCell::default(),
         })
@@ -271,6 +282,7 @@ impl LiveAnimals {
         let sm = crate::bind_registry::shared_script_manager();
         let live = self.live.borrow();
         let mut stand_ins = self.stand_ins.borrow_mut();
+        let mut lent = self.lent.borrow_mut();
         let mut ids = Vec::with_capacity(live.len());
         for a in live.iter() {
             let mut c = stand_ins.pop().unwrap_or_else(|| {
@@ -278,6 +290,10 @@ impl LiveAnimals {
             });
             std::mem::swap(&mut *a.borrow_mut(), &mut *c);
             ids.push(c.id);
+            // How much is our own measure: a hen does nothing to a fence
+            // and a bull is through it in a minute.
+            let hit = c.animal_fields().and_then(|f| f.def.as_ref()).map_or(0.0, |d| d.base_dmg);
+            lent.push((c.id, ((hit * 10.0) as i32).max(1)));
             list.push(c);
         }
         ids
@@ -289,6 +305,7 @@ impl LiveAnimals {
         let live = self.live.borrow();
         let mut stand_ins = self.stand_ins.borrow_mut();
         let mut lost = Vec::new();
+        self.lent.borrow_mut().clear();
         for (a, id) in live.iter().zip(ids).rev() {
             let Some(i) = list.iter().rposition(|c| c.id == id) else {
                 lost.push(id);
@@ -299,6 +316,25 @@ impl LiveAnimals {
             stand_ins.push(c);
         }
         lost
+    }
+}
+
+/// What the world asks about the animals while they are lent to it.
+impl LiveAnimals {
+    pub fn lent_ids(&self) -> Vec<i32> {
+        self.lent.borrow().iter().map(|(id, _)| *id).collect()
+    }
+    pub fn thump_strength(&self, id: i32) -> i32 {
+        self.lent.borrow().iter().find(|(i, _)| *i == id).map_or(1, |(_, s)| *s)
+    }
+    /// The animal is where nothing is loaded: it goes back to its herd once
+    /// the others have updated.
+    pub fn walks_off(&self, id: i32) -> bool {
+        self.walked_off.borrow_mut().push(id);
+        true
+    }
+    pub fn in_vehicle(&self, vehicle: i16) -> Vec<i32> {
+        self.vehicles.borrow().iter().filter(|(_, v)| **v == vehicle).map(|(id, _)| *id).collect()
     }
 }
 

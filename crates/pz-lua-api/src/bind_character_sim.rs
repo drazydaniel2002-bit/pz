@@ -506,6 +506,15 @@ impl SimContext for CallContext {
     fn do_character_stats(&self) -> bool {
         self.base.do_character_stats()
     }
+    fn month(&self) -> i32 {
+        self.base.month()
+    }
+    fn time_since_apo(&self) -> i32 {
+        self.base.time_since_apo()
+    }
+    fn animal_sandbox(&self) -> pz_characters::pz_animals::AnimalSandbox {
+        self.base.animal_sandbox()
+    }
     fn climate(&self) -> Option<std::cell::Ref<'_, pz_core::weather::ClimateManager>> {
         if let Some(c) = self.base.climate() {
             return Some(c);

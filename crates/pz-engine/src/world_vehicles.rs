@@ -442,6 +442,8 @@ pub(crate) enum VehicleNews {
     /// `OnContainerUpdate`: the containers of the vehicles in reach are
     /// others.
     ContainersChanged,
+    /// `randomizeContainers()`: nobody has filled its containers yet.
+    FillContainers { vehicle: i16 },
 }
 
 /// Shared mutable state accessed by [`EngineVehicleEvents`] and drained on the
@@ -449,6 +451,8 @@ pub(crate) enum VehicleNews {
 struct VehicleEventsState {
     pending_db_removes: Vec<i32>,
     news: Vec<VehicleNews>,
+    /// The vehicles with containers to fill, in the order they appeared.
+    to_fill: std::collections::VecDeque<i16>,
     lightbars: HashMap<usize, (Weak<BaseVehicle>, LightbarWorldLights)>,
     render: Rc<RefCell<Option<WorldRender>>>,
 }
@@ -458,6 +462,7 @@ impl VehicleEventsState {
         Self {
             pending_db_removes: Vec::new(),
             news: Vec::new(),
+            to_fill: Default::default(),
             lightbars: HashMap::new(),
             render,
         }
@@ -746,6 +751,7 @@ impl VehicleEvents for EngineVehicleEvents {
                 }
             }
             "SetCurrentGameSpeed" => self.tell(VehicleNews::NormalSpeed),
+            "randomizeContainers" => self.tell(VehicleNews::FillContainers { vehicle }),
             _ => {}
         }
     }
@@ -1561,6 +1567,16 @@ impl WorldVehicles {
         let _ = Bullet::install(Box::new(NoPhysics));
     }
 
+    /// A vehicle whose containers are to be filled.
+    pub(crate) fn fill_later(&self, vehicle: i16) {
+        self.events_state.borrow_mut().to_fill.push_back(vehicle);
+    }
+
+    /// The next vehicle with containers to fill.
+    pub(crate) fn next_to_fill(&self) -> Option<i16> {
+        self.events_state.borrow_mut().to_fill.pop_front()
+    }
+
     /// What the vehicles did since the last call.
     pub(crate) fn take_news(&self) -> Vec<VehicleNews> {
         std::mem::take(&mut self.events_state.borrow_mut().news)
@@ -2015,7 +2031,7 @@ impl IsoWorld {
     }
 }
 
-mod contact;
+pub(crate) mod contact;
 mod sounds;
 mod thump;
 pub(crate) use thump::{aim_of, thump, thump_info};

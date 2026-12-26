@@ -70,6 +70,7 @@ pub mod component_gc;
 pub mod attribute_templates;
 pub mod item_picker;
 pub mod item_tooltip;
+pub mod live_animals;
 pub mod loot_respawn;
 pub mod bind_iso_enums;
 pub mod bind_java_util;

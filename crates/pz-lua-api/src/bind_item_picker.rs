@@ -38,6 +38,10 @@ const CLASS: &str = "zombie.inventory.ItemPickerJava";
 /// `RandomizedBuildingBase.maximumRoomCount`.
 const MAXIMUM_ROOM_COUNT: usize = 500;
 
+mod vehicle;
+
+pub use vehicle::fill_vehicle;
+
 thread_local! {
     static SANDBOX: RefCell<Option<Rc<RefCell<SandboxOptions>>>> = const { RefCell::new(None) };
     /// `RoomDef.proceduralSpawnedContainer`, by room id.

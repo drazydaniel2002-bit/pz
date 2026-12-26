@@ -24,6 +24,7 @@ use pz_inventory::SavedItem;
 use pz_iso_render::objects::ShadowRequest;
 use pz_iso_render::Camera;
 use pz_render::DrawCmd;
+use super::animals::BodyModel;
 use pz_scripts::objects::items::ItemBodyLocation;
 use pz_scripts::objects::models::{AnimationsMesh, ModelScript};
 use pz_scripts::registry::ResourceLocation;
@@ -167,14 +168,10 @@ fn died_bone_transforms(body: &IsoDeadBody) -> Vec<BoneTransform> {
 #[derive(Clone, Debug)]
 struct AnimalCorpseSpec {
     dead: DeadBody,
-    model_name: String,
-    mesh_name: String,
-    skeleton_mesh: String,
+    model: BodyModel,
     skin_texture: String,
     skin_path: String,
-    shader_name: String,
     anim_set: String,
-    anim_dirs: Vec<String>,
 }
 
 fn resolve_animal_corpse(
@@ -194,52 +191,7 @@ fn resolve_animal_corpse(
         .get(&animal_type.to_lowercase())
         .ok_or_else(|| format!("animal definition for '{animal_type}' is unavailable"))?;
     let skeleton = body.is_skeleton();
-    let model_name = if skeleton {
-        def.body_model_skel_str
-            .as_deref()
-            .or(def.body_model_str.as_deref())
-    } else {
-        def.body_model_str.as_deref()
-    }
-    .map(str::trim)
-    .filter(|s| !s.is_empty())
-    .ok_or_else(|| format!("animal definition '{animal_type}' has no body model script"))?;
-
-    let ms = sm
-        .get::<ModelScript>(ScriptType::Model, model_name)
-        .ok_or_else(|| format!("animal model script '{model_name}' is unavailable"))?;
-    let ms = ms.borrow();
-    let mesh_name = ms
-        .mesh_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| format!("animal model script '{model_name}' has no mesh"))?
-        .to_string();
-    let shader_name = ms
-        .shader_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("animalEffect")
-        .to_string();
-
-    let (skeleton_mesh, anim_dirs) = ms
-        .animations_mesh
-        .as_deref()
-        .and_then(|name| sm.get::<AnimationsMesh>(ScriptType::AnimationMesh, name))
-        .map(|am| {
-            let am = am.borrow();
-            let skel = am
-                .mesh_file
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(mesh_name.as_str())
-                .to_string();
-            (skel, am.animation_directories.clone())
-        })
-        .unwrap_or_else(|| (mesh_name.clone(), Vec::new()));
+    let model = BodyModel::of(def, animal_type, skeleton, sm)?;
 
     let raw_skin = if skeleton {
         def.texture_skeleton
@@ -259,21 +211,10 @@ fn resolve_animal_corpse(
     } else if !skin_texture_name.trim().is_empty() {
         skin_texture_name.trim()
     } else {
-        ms.texture_name.as_deref().map(str::trim).unwrap_or("")
+        model.texture.as_str()
     };
-    let skin_path = if raw_skin.is_empty() || raw_skin.contains('/') {
-        raw_skin.to_string()
-    } else {
-        format!("Body/{raw_skin}")
-    };
-
-    let anim_set = def
-        .animset
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(animal_type)
-        .to_string();
+    let skin_path = super::animals::skin_path(raw_skin);
+    let anim_set = super::animals::anim_set_name(def, animal_type).to_string();
 
     let dead = DeadBody {
         x: body.base.x,
@@ -303,14 +244,10 @@ fn resolve_animal_corpse(
 
     Ok(AnimalCorpseSpec {
         dead,
-        model_name: model_name.to_string(),
-        mesh_name,
-        skeleton_mesh,
         skin_texture: raw_skin.to_string(),
         skin_path,
-        shader_name,
         anim_set,
-        anim_dirs,
+        model,
     })
 }
 
@@ -353,7 +290,7 @@ impl WorldModels {
             )?;
             let key = animal_body_key(
                 &spec.dead,
-                Some(&spec.model_name),
+                Some(&spec.model.name),
                 (!spec.skin_texture.is_empty()).then_some(spec.skin_texture.as_str()),
                 &[],
             );
@@ -361,19 +298,19 @@ impl WorldModels {
                 let (set_name, _, _) = spec.dead.anim_state();
                 let set = a.anim_set(set_name);
                 let rig = a
-                    .skeleton_for_mesh(&spec.skeleton_mesh, &spec.anim_dirs, &set)
+                    .skeleton_for_mesh(&spec.model.skeleton_mesh, &spec.model.anim_dirs, &set)
                     .ok_or_else(|| {
                         format!(
                             "animal corpse skeleton is unavailable (mesh={}, anim_set={set_name})",
-                            spec.skeleton_mesh
+                            spec.model.skeleton_mesh
                         )
                     })?;
                 let mut player = AnimationPlayer::with_rig(rig);
                 pose(&mut player, set, &spec.dead);
                 let slot = ModelSlot::single_body(
-                    &spec.mesh_name,
+                    &spec.model.mesh,
                     &spec.skin_path,
-                    Some(&spec.shader_name),
+                    Some(&spec.model.shader),
                 );
                 self.corpses
                     .atlas

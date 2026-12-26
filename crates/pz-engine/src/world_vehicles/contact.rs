@@ -40,6 +40,11 @@ fn driver_id(v: &VehicleRef) -> Option<i32> {
     Some(id)
 }
 
+/// The character that drives the vehicle with this id.
+pub(crate) fn driver_of(vehicle: i16) -> Option<i32> {
+    driver_id(&manager::vehicle_by_id(vehicle)?)
+}
+
 /// The two ends of a body lying at `(x, y)`, facing `forward`.
 fn lying(x: f32, y: f32, forward: (f32, f32)) -> ((f32, f32), (f32, f32)) {
     let (fx, fy) = forward;
@@ -403,8 +408,31 @@ impl IsoWorld {
                 VehicleNews::ContainersChanged => {
                     lua.trigger_event("OnContainerUpdate", &[]);
                 }
+                VehicleNews::FillContainers { vehicle } => {
+                    if let Some(wv) = self.vehicles_runtime.as_ref() {
+                        wv.fill_later(vehicle);
+                    }
+                }
             }
         }
+        self.fill_vehicles(lua);
         Ok(())
+    }
+
+    /// Puts their things in the cars that have just appeared: a street of
+    /// them comes at once, so only for a moment in each frame.
+    fn fill_vehicles(&mut self, lua: &mut LuaManager) {
+        const FOR: std::time::Duration = std::time::Duration::from_millis(1);
+        let start = std::time::Instant::now();
+        while let Some(id) = self.vehicles_runtime.as_ref().and_then(|wv| wv.next_to_fill()) {
+            if let Some(v) = manager::vehicle_by_id(id) {
+                if let Err(e) = pz_lua_api::bind_item_picker::fill_vehicle(&mut lua.thread, &v) {
+                    eprintln!("the loot of {}: {e}", v.script_name());
+                }
+            }
+            if start.elapsed() >= FOR {
+                break;
+            }
+        }
     }
 }

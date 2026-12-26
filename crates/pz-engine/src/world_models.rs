@@ -33,6 +33,7 @@ use pz_render::{flags, Texture, TextureManager};
 
 use crate::ui_models::Assets;
 
+mod animals;
 mod corpses;
 pub use corpses::{CorpseDraw, CorpseSquare};
 mod mannequins;
@@ -82,6 +83,8 @@ struct CharacterModel {
     zombie: bool,
     skeleton: bool,
     set_name: String,
+    /// What an animal looks like; empty for people.
+    look: String,
     player: AnimationPlayer,
     animator: AdvancedAnimator,
     appearance: Option<Appearance>,
@@ -187,15 +190,42 @@ impl WorldModels {
         dt: f32,
         world_age_days: f32,
     ) -> Result<(), String> {
-        if chr.kind == CharacterKind::Animal {
-            return Err("animal model producer is not connected".into());
-        }
         if self.assets.is_none() {
             self.assets = Some(
                 Assets::load(&self.game_dir, &self.fs, &self.tm)
                     .ok_or("character media index could not be loaded")?,
             );
         }
+        if chr.kind == CharacterKind::Animal {
+            self.prepare_animal(chr)?;
+        } else {
+            self.prepare_person(chr, world_age_days)?;
+        }
+        let model = self
+            .characters
+            .get_mut(&chr.id)
+            .expect("model inserted above");
+        let state = chr.state.action_context.current_state_name();
+        let children: Vec<String> = chr
+            .state
+            .action_context
+            .child_states()
+            .iter()
+            .map(|s| s.name().to_string())
+            .collect();
+        let children: Vec<&str> = children.iter().map(String::as_str).collect();
+        model
+            .animator
+            .set_state(&mut model.player, chr, &state, &children);
+        update_direction_and_turning(model, chr);
+        publish_animation_variables(model, chr);
+        model.animator.update(&mut model.player, chr, dt);
+        chr.wait_to_start_timed_action = model.animator.should_wait_for_sit_action();
+        Ok(())
+    }
+
+    /// The model of a player or a zombie, dressed as it is now.
+    fn prepare_person(&mut self, chr: &mut LuaGameCharacter, world_age_days: f32) -> Result<(), String> {
         let assets = self.assets.as_mut().expect("assets installed above");
         let zombie = chr.is_zombie();
         let female = if zombie {
@@ -232,6 +262,7 @@ impl WorldModels {
                 zombie,
                 skeleton,
                 set_name: set_name.into(),
+                look: String::new(),
                 player,
                 animator,
                 appearance: None,
@@ -259,24 +290,7 @@ impl WorldModels {
             world_age_days,
             &self.fs,
             &mut self.retired_textures,
-        )?;
-        let state = chr.state.action_context.current_state_name();
-        let children: Vec<String> = chr
-            .state
-            .action_context
-            .child_states()
-            .iter()
-            .map(|s| s.name().to_string())
-            .collect();
-        let children: Vec<&str> = children.iter().map(String::as_str).collect();
-        model
-            .animator
-            .set_state(&mut model.player, chr, &state, &children);
-        update_direction_and_turning(model, chr);
-        publish_animation_variables(model, chr);
-        model.animator.update(&mut model.player, chr, dt);
-        chr.wait_to_start_timed_action = model.animator.should_wait_for_sit_action();
-        Ok(())
+        )
     }
 
     pub fn action_movement_modifiers(
@@ -613,6 +627,7 @@ impl WorldModels {
         model.player.ensure_pose();
         let lights = model.lights.entry(view.camera_index).or_default();
         lights.update(view.lighting);
+        let size = chr.animal_fields().map(|f| f.animal.data.size);
         let frame = pz_character_model::render::CharacterFrame {
             player: &model.player,
             x: chr.vars.x,
@@ -621,7 +636,7 @@ impl WorldModels {
             alpha: view.alpha,
             effect_lights: &lights.effect_lights_main,
             ambient: lights.current_ambient,
-            final_scale: 1.0,
+            final_scale: size.unwrap_or(1.0),
         };
         let shadow_input = ShadowInput {
             player: Some(&model.player),
@@ -637,7 +652,7 @@ impl WorldModels {
             height_above_floor: view.height_above_floor,
             alpha: view.alpha,
             skeleton: model.skeleton,
-            animal_size: None,
+            animal_size: size,
             light: view.lighting.target_ambient,
             slope: None,
             hidden: view.hidden,
@@ -704,6 +719,7 @@ impl WorldModels {
                 zombie: false,
                 skeleton: false,
                 set_name: "synthetic".into(),
+                look: String::new(),
                 player,
                 animator,
                 appearance: None,

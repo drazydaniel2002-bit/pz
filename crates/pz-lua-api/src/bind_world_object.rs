@@ -567,6 +567,11 @@ fn containers(
     object_containers(&this, &object)
 }
 
+/// `object.getContainer()`.
+pub(crate) fn main_container(object: &IsoObjectRef) -> LuaResult<Option<ContainerRef>> {
+    Ok(object_containers(&object_value(object)?, object)?.0)
+}
+
 fn object_containers(this: &Value, object: &IsoObjectRef) -> LuaResult<(Option<ContainerRef>, Vec<ContainerRef>)> {
     let square = {
         let body = object.try_borrow().map_err(|_| borrowed("IsoObject body"))?;

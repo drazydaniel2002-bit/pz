@@ -50,7 +50,7 @@ fn centre((x, y, _): Pos) -> (f32, f32) {
     (x as f32 + 0.5, y as f32 + 0.5)
 }
 
-fn position(object: &IsoObjectRef) -> Option<Pos> {
+pub(super) fn position(object: &IsoObjectRef) -> Option<Pos> {
     let o = object.try_borrow().ok()?;
     let sq = o.square_slot()?.try_borrow().ok()?;
     Some((sq.x, sq.y, sq.z))
@@ -349,7 +349,7 @@ impl AnimalWorld for AnimalView<'_> {
                 })
             })
         });
-        let trough = i.container.slot().and_then(|c| {
+        let trough = i.container_slot().and_then(|c| {
             let parent = crate::bind_item_container::parent_of(&*c.try_borrow().ok()?);
             let object = crate::bind_world_object::object_from_value(&parent)?.object.clone();
             let is_trough = matches!(object.try_borrow().ok()?.kind, ObjectKind::FeedingTrough(_));
@@ -623,21 +623,21 @@ impl AnimalWorld for AnimalView<'_> {
     // ---- vehicles ----
 
     fn vehicle_food_items(&self, v: ObjectRef) -> Option<Vec<ObjectRef>> {
-        let container = crate::bind_vehicles::part_container(&vehicle(v)?.part_by_id("TrailerAnimalFood")?)?;
+        let container = crate::bind_item_container::part_container(&vehicle(v)?.part_by_id("TrailerAnimalFood")?)?;
         let items: Vec<ItemRef> = container.try_borrow().ok()?.items.to_vec();
         Some(items.iter().filter(|i| !self.live.is_eaten(i)).map(|i| self.live.item_handle(i)).collect())
     }
     fn vehicle_store_egg(&mut self, v: ObjectRef, egg: Option<ObjectRef>) -> bool {
         let (Some(v), Some(egg)) = (vehicle(v), egg.and_then(|e| self.live.item(e))) else { return false };
         for part in ["TrailerAnimalEggs", "TrailerAnimalFood"] {
-            let Some(container) = v.part_by_id(part).and_then(|p| crate::bind_vehicles::part_container(&p)) else {
+            let Some(container) = v.part_by_id(part).and_then(|p| crate::bind_item_container::part_container(&p)) else {
                 continue;
             };
             let weight = egg.borrow().actual_weight;
             let full = crate::bind_item_container::contents_weight(&container) + weight
                 > container.borrow().capacity as f32;
             if !full {
-                pz_inventory::shared::put_in(&container, &egg);
+                pz_inventory::shared::add_item(&container, &egg);
                 return true;
             }
         }
@@ -676,7 +676,7 @@ impl AnimalWorld for AnimalView<'_> {
         let hook = sq
             .objects
             .iter()
-            .any(|o| o.try_borrow().is_ok_and(|o| self.env().obj_has_prop(&o, "ButcherHook") || o.is_butcher_hook()));
+            .any(|o| o.try_borrow().is_ok_and(|o| self.env().obj_has_prop(&o, "ButcherHook") || matches!(o.kind, ObjectKind::ButcherHook)));
         if hook {
             self.live.later(Todo::BackOnHook { square: (sq.x, sq.y, sq.z), animal: self.me });
         }

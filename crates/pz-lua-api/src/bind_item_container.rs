@@ -20,10 +20,8 @@
 //! methods and `doInv`/`insideInv` arguments walk real containers and
 //! return the items inside bags.
 //!
-//! Not ported: vehicle part containers (`vehiclePart` is never set, so
-//! the vehicle methods answer as for a container outside a vehicle), the
-//! world (`DirtySlice`, `flagForHotSave`),
-//! networking (offline: `requestSync`, `requestServerItemsForContainer`,
+//! Vehicle part containers are in [`vehicle`]. Not ported: the world
+//! (`DirtySlice`, `flagForHotSave`), networking (offline: `requestSync`, `requestServerItemsForContainer`,
 //! `SynchSpawn` and `removeItemOnServer` do nothing), and
 //! `Food.updateAge` / `Radio.deviceData` in `OnAddedToContainer`.
 //!
@@ -42,6 +40,10 @@
 //! `getRecipeItem`), the world (`getWorldPosition`, `isShop`), `save`/
 //! `load` (use [`SharedContainer::to_container`]/`from_container`) and
 //! `getClass`/`notifyAll`.
+
+mod vehicle;
+
+pub use vehicle::{part_container, part_of};
 
 use crate::bind_items::{item_env, item_value, ItemRef, LuaInventoryItem};
 use crate::bind_java_util::{list_value, JavaList};
@@ -197,7 +199,7 @@ pub fn set_parent_with_owner(c: &ContainerRef, parent: Value, owner: Rc<dyn Item
 
 /// `getParent()`.
 pub fn parent_of(c: &SharedContainer) -> Value {
-    lua_ref(&c.parent)
+    vehicle::parent_value(c).unwrap_or_else(|| lua_ref(&c.parent))
 }
 
 fn lua_ref(r: &Option<Rc<dyn Any>>) -> Value {
@@ -868,7 +870,7 @@ fn containing_item(c: &ContainerRef) -> Option<ItemRef> {
 
 /// `getCapacity()`.
 fn capacity(c: &ContainerRef) -> i32 {
-    let cap = c.borrow().capacity;
+    let cap = vehicle::capacity(c).unwrap_or_else(|| c.borrow().capacity);
     if containing_item(c).is_some() {
         cap.min(50)
     } else {
@@ -1663,7 +1665,8 @@ pub(crate) fn on_fluid_update(item: &ItemRef) -> pz_entity::runtime_load::HostRe
         match container.parent.as_ref() {
             None => Value::Nil,
             Some(parent) => {
-                if let Some(parent) = parent.downcast_ref::<LuaRef>() { parent.0.clone() }
+                if let Some(vehicle) = vehicle::parent_value(&container) { vehicle }
+                else if let Some(parent) = parent.downcast_ref::<LuaRef>() { parent.0.clone() }
                 else if let Some(parent) = parent.downcast_ref::<LuaParent>() { parent.value.clone() }
                 else { return Err(RuntimeHostError::Unsupported {
                     operation: "actual fluid ItemContainer parent type", kind: Some(pz_entity::ComponentType::FluidContainer),
@@ -3215,35 +3218,7 @@ fn register_fields(b: &crate::expose::ClassBuilder) {
         let v = is_fridge_or_freezer_warming(c.thread, &s)?;
         Ok(c.push(v))
     });
-    // Vehicle part containers are not shared objects yet: `vehiclePart`
-    // is always null.
-    for name in [
-        "getVehiclePart",
-        "getVehiclePartOwner",
-        "getVehicle",
-        "getVehicleDoorPart",
-        "getVehicleSeatDoorPart",
-        "getVehicleSeatDoor",
-        "getVehicleDoor",
-    ] {
-        b.method(name, |c| {
-            this(c)?;
-            Ok(c.push(Value::Nil))
-        });
-    }
-    for name in [
-        "isVehiclePart",
-        "isVehicleSeat",
-        "isOccupiedVehicleSeat",
-        "doesVehicleDoorNeedOpening",
-        "canCharacterOpenVehicleDoor",
-        "canCharacterUnlockVehicleDoor",
-    ] {
-        b.method(name, |c| {
-            this(c)?;
-            Ok(c.push(false))
-        });
-    }
+    vehicle::register(b);
     // Offline: no packets.
     for name in ["requestSync", "requestServerItemsForContainer"] {
         b.method(name, |c| {

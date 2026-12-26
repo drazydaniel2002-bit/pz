@@ -215,7 +215,7 @@ fn look_over(b: Bounds, cell: &IsoCell, sprites: &IsoSpriteManager) -> Yard {
                     _ => (),
                 }
             }
-            yard.corpses.extend(sq.bodies.iter().map(|_| (x, y, b.z)));
+            yard.corpses.extend(sq.static_moving.iter().map(|_| (x, y, b.z)));
         }
     }
     yard

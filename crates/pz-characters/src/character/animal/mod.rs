@@ -29,6 +29,7 @@
 
 pub mod actions;
 pub mod behavior;
+mod corpse;
 pub mod hurt;
 pub mod save;
 pub mod update;
@@ -422,7 +423,7 @@ impl<I: 'static> GameCharacter<I> {
 
     /// The character parts of `init`: the action group of `adef.animset`
     /// (`initType`), `initializeStates()` and the turn delta.
-    pub(crate) fn animal_character_init(
+    pub fn animal_character_init(
         &mut self,
         registry: &mut StateRegistry<I>,
         groups: &mut ActionGroups,

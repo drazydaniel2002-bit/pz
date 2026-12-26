@@ -178,7 +178,7 @@ fn construct(c: &mut NativeCall<'_>) -> LuaResult<usize> {
     Ok(c.push(object_value(&obj)?))
 }
 
-fn fluid(obj: &IsoObjectRef) -> LuaResult<Option<ComponentRef>> {
+pub(crate) fn fluid(obj: &IsoObjectRef) -> LuaResult<Option<ComponentRef>> {
     obj.try_borrow()
         .map_err(|_| borrowed("IsoFeedingTrough"))?
         .components
@@ -186,7 +186,7 @@ fn fluid(obj: &IsoObjectRef) -> LuaResult<Option<ComponentRef>> {
         .map_err(runtime_error)
 }
 
-fn master(obj: &IsoObjectRef) -> LuaResult<Option<IsoObjectRef>> {
+pub(crate) fn master(obj: &IsoObjectRef) -> LuaResult<Option<IsoObjectRef>> {
     let (x, y) = inspect(obj, |t| (t.linked_x, t.linked_y))?;
     if x <= 0 || y <= 0 {
         return Ok(Some(obj.clone()));
@@ -420,7 +420,7 @@ pub(super) fn register(t: &mut Thread) {
     }
 }
 
-fn notify_global(thread: &mut Thread, obj: &IsoObjectRef) -> LuaResult<()> {
+pub(crate) fn notify_global(thread: &mut Thread, obj: &IsoObjectRef) -> LuaResult<()> {
     use crate::global_objects::{system_by_name, Side};
     let Some(system) = system_by_name(Side::Server, "feedingTrough") else {
         return Ok(());
@@ -517,7 +517,7 @@ pub fn update(thread: &mut Thread, obj: &IsoObjectRef) -> LuaResult<()> {
     check_container(thread, obj)
 }
 
-fn check_container(thread: &mut Thread, obj: &IsoObjectRef) -> LuaResult<()> {
+pub(crate) fn check_container(thread: &mut Thread, obj: &IsoObjectRef) -> LuaResult<()> {
     if inspect(obj, |t| t.linked_x > 0 && t.linked_y > 0)? {
         return Ok(());
     }
@@ -560,7 +560,7 @@ fn check_container(thread: &mut Thread, obj: &IsoObjectRef) -> LuaResult<()> {
     Ok(())
 }
 
-fn overlay(obj: &IsoObjectRef, full: bool) -> LuaResult<()> {
+pub(crate) fn overlay(obj: &IsoObjectRef, full: bool) -> LuaResult<()> {
     let (def, has_container) = {
         let body = obj.try_borrow().map_err(|_| borrowed("IsoFeedingTrough"))?;
         (

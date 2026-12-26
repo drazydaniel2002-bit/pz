@@ -66,6 +66,17 @@ pub(crate) fn animal_zone_at((x, y, z): (i32, i32, i32)) -> LuaResult<Option<Des
     designation::try_get_zone(&registry, x, y, z).map_err(host_error)
 }
 
+/// Every animal zone, in the order they were made; `None` without a world.
+pub(crate) fn animal_zones() -> Option<Vec<DesignationZoneRef>> {
+    let registry = registry(&capture_context().ok()?).ok()?;
+    let list = registry.try_borrow().ok()?.animal_zones_slot()?.clone();
+    let list = list.try_borrow().ok()?;
+    match &*list {
+        designation::DesignationList::Zones(zones) => Some(zones.clone()),
+        _ => None,
+    }
+}
+
 pub(crate) fn register_farm_object(pos: (i32,i32,i32), object: &pz_world::IsoObjectRef, hutch: bool) -> LuaResult<()> {
     let Some(zone) = animal_zone_at(pos)? else { return Ok(()) };
     let list = {

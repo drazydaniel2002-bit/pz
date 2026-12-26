@@ -23,6 +23,7 @@ use pz_kahlua::Value;
 use pz_lua_api::bind_character_sim::{character_value, LuaGameCharacter, LuaGameCharacterRef};
 use pz_lua_api::bind_characters::{shared_characters, LuaItem};
 use pz_lua_api::bind_world::with_world;
+use pz_lua_api::live_animals::{self, view::AnimalView, LiveAnimals};
 use pz_lua_api::LuaManager;
 use pz_world::isoregion::IsoRegions;
 use pz_world::streamer::{PlayerPos, Serve, StreamEvent};
@@ -143,6 +144,7 @@ mod animation_bridge_tests {
                 floor_world: None,
                 bullet: None,
                 player_firearms: Vec::new(),
+                animals: live_animals::current(),
             };
             let mut world = StatesWorldAdapter::new(
                 &mut cell,
@@ -283,6 +285,8 @@ pub(crate) struct EngineStates<'a> {
     /// `muzzle_attachment` and `aim_reticle_iso` work while the shooter is
     /// mutably borrowed during `advance_player_update` / `update_player_after_actions`.
     pub(crate) player_firearms: Vec<PlayerFirearmSnapshot>,
+    /// The live animals of the loaded world.
+    pub(crate) animals: Option<Rc<LiveAnimals>>,
 }
 
 impl EngineStates<'_> {
@@ -339,6 +343,43 @@ impl StatesEngine for EngineStates<'_> {
         if let Some(sim) = self.sim {
             pz_characters::character::SimContext::event(sim, SimEvent::PositionedSound { name: name.into(), square });
         }
+    }
+
+    fn animal_host<'a>(
+        &'a mut self,
+        chr: i32,
+        around: pz_world_states::AnimalSurroundings<'a>,
+    ) -> Option<pz_characters::character::animal::AnimalHost<'a>> {
+        use pz_characters::character::animal::{AnimalHost, AnimalWorldRef};
+        let live = self.animals.as_deref()?;
+        let at = around.actor.as_ref().filter(|a| a.id == chr).and_then(|a| a.current_square);
+        Some(AnimalHost { defs: &live.defs, world: AnimalWorldRef::Made(Box::new(AnimalView::new(live, around, chr, at))) })
+    }
+
+    fn animal_left_map(&mut self, chr: i32) -> bool {
+        self.animals.as_deref().is_some_and(|l| l.walks_off(chr))
+    }
+
+    fn animal_thump_strength(&self, chr: i32) -> i32 {
+        self.animals.as_deref().map_or(1, |l| l.thump_strength(chr))
+    }
+
+    fn cell_animals(&self) -> Vec<i32> {
+        self.animals.as_deref().map(|l| l.lent_ids()).unwrap_or_default()
+    }
+
+    fn animal_hit_player(&mut self, player: i32, attack: pz_characters::character::animal::hurt::AnimalAttack) {
+        if let Some(l) = &self.animals {
+            l.attacks.borrow_mut().push((player, attack));
+        }
+    }
+
+    fn vehicle_driver(&self, vehicle: i16) -> Option<i32> {
+        crate::world_vehicles::contact::driver_of(vehicle)
+    }
+
+    fn vehicle_animals(&self, vehicle: i16) -> Vec<i32> {
+        self.animals.as_deref().map(|l| l.in_vehicle(vehicle)).unwrap_or_default()
     }
 
     fn do_room_alarm(&mut self, room: i64, _building: pz_world::BuildingIdx) {
@@ -879,7 +920,7 @@ impl pz_pathfind::mover::PathWorldHooks for EnginePathHooks<'_> {
 /// [`with_states_and_characters`] where the states also find paths
 /// through `path` (the zombie update).
 #[allow(clippy::too_many_arguments)]
-fn with_states_characters_and_path<R>(
+pub(crate) fn with_states_characters_and_path<R>(
     sprites: &Rc<RefCell<IsoSpriteManager>>,
     runtime: &mut StatesRuntime,
     models: LentModels<'_>,
@@ -939,6 +980,7 @@ fn with_states_characters_and_path<R>(
             floor_world: floor_world.cloned(),
             bullet: crate::world_vehicles::shared_bullet(),
             player_firearms,
+            animals: live_animals::current(),
         };
         let mut sprites = sprites.borrow_mut();
         let sounds = pz_lua_api::bind_zombie::shared_world_sounds();
@@ -1066,6 +1108,7 @@ impl IsoWorld {
         pz_lua_api::bind_halo_text::update();
         // TODO(port): `CollisionManager.ResolveContacts`.
         self.postupdate_characters(lua, sim)?;
+        self.postupdate_animals(lua, sim)?;
         // `IsoGameCharacter.postUpdateAnimating` follows movement and
         // action-context updates, before the rest of UpdateStuff.
         self.update_models(lua, sim)
@@ -1100,6 +1143,7 @@ impl IsoWorld {
         self.process_iso_objects(lua, sim);
         self.update_characters(lua, sim)?;
         self.update_vehicles(lua, sim)?;
+        self.update_animals(lua, sim)?;
         // `ProcessStaticUpdaters`: world `IsoRadio` / `IsoTelevision` and
         // local players' equipped radio items.
         self.update_radio_devices(lua);
@@ -1671,7 +1715,7 @@ impl IsoWorld {
     /// [`IsoWorld::zombies`], so that the zombies and `updateLOS` reach them
     /// by id as they do through the cell's object list. Their cells hold
     /// stand-ins until [`Self::return_players`]; returns the players' ids.
-    fn lend_players(&mut self, players: &[LuaGameCharacterRef]) -> Vec<i32> {
+    pub(crate) fn lend_players(&mut self, players: &[LuaGameCharacterRef]) -> Vec<i32> {
         let sm = pz_lua_api::bind_registry::shared_script_manager();
         let mut ids = Vec::with_capacity(players.len());
         for p in players {
@@ -1686,7 +1730,7 @@ impl IsoWorld {
     }
 
     /// Puts the players [`Self::lend_players`] lent back in their cells.
-    fn return_players(&mut self, players: &[LuaGameCharacterRef], ids: Vec<i32>) {
+    pub(crate) fn return_players(&mut self, players: &[LuaGameCharacterRef], ids: Vec<i32>) {
         for (p, id) in players.iter().zip(ids).rev() {
             let Some(i) = self.zombies.iter().rposition(|c| c.id == id) else {
                 self.log_update_error(format!("IsoPlayer {id} left the character list while it was lent"));
@@ -2530,13 +2574,14 @@ impl IsoWorld {
     /// Returns the characters whose corpse is on its square with the corpse
     /// (none when only `CorpseCount` failed), and the errors. A dying
     /// character is a zombie or a local player.
-    fn place_new_corpses(
+    pub(crate) fn place_new_corpses(
         &mut self,
         dying: &[i32],
         death_time: f32,
     ) -> (Vec<(i32, Option<pz_world::save::visual::DeadBodyRef>)>, Vec<String>) {
         let num_players = pz_lua_api::bind_players::num_players();
-        let players: Vec<LuaGameCharacterRef> = local_players().into_iter().flatten().collect();
+        let mut players: Vec<LuaGameCharacterRef> = local_players().into_iter().flatten().collect();
+        players.extend(live_animals::current().iter().flat_map(|l| l.list()));
         let IsoWorld {
             door_tables,
             sprites,
@@ -2688,7 +2733,7 @@ impl IsoWorld {
         Err(error)
     }
 
-    fn log_update_error(&mut self, e: String) {
+    pub(crate) fn log_update_error(&mut self, e: String) {
         eprintln!("ERROR: {e}");
         if self.errors.len() < 100 {
             self.errors.push(e);
@@ -2918,6 +2963,10 @@ impl IsoWorld {
             return self.finish_state_host_fault(lua, None, sim, Vec::new(), error);
         }
         self.fire_sim_events(lua, None, sim);
+        if let Err(error) = self.animate_animals(lua, sim, &mut models, (dt, days), &mut ids) {
+            self.models = Some(models);
+            return Err(error);
+        }
         models.retain_characters_with_ragdolls(ids, self.ragdolls.as_mut());
         self.models = Some(models);
         for e in errors {
@@ -2990,6 +3039,7 @@ impl IsoWorld {
                 floor_world: floor_world.clone(),
                 bullet: crate::world_vehicles::shared_bullet(),
                 player_firearms: Vec::new(),
+                animals: live_animals::current(),
             };
             let mut adapter = StatesWorldAdapter::new(
                 cell,
@@ -3448,6 +3498,7 @@ impl IsoWorld {
                     }
                 }
                 StreamEvent::HandedOff { wx, wy } => self.chunk_added(wx, wy),
+                StreamEvent::GenAnimalsPath { wx, wy } => self.animals_gen_path(wx, wy),
                 StreamEvent::VehiclesToMeta { ids, .. } => {
                     if let Some(wv) = self.vehicles_runtime.as_mut() {
                         wv.vehicles_to_meta(&ids);
@@ -3462,7 +3513,7 @@ impl IsoWorld {
                 StreamEvent::HotSave => {
                     self.hot_save_ancillary();
                 }
-                // TODO(port): `GenAnimalsPath`, the vehicle events.
+                // TODO(port): the vehicle events.
                 _ => {}
             }
         }
@@ -3579,6 +3630,7 @@ impl IsoWorld {
             wv.note_chunk_handed_off(wx, wy);
         }
         self.add_reanimated_players_to_chunk(wx, wy);
+        self.animals_chunk_added(wx, wy);
         self.render_chunks.added.push((wx, wy));
     }
 
@@ -3647,6 +3699,7 @@ impl IsoWorld {
             h.service_mut().remove_chunk_from_world(wx, wy);
         }
         self.remove_reanimated_players_from_chunk(wx, wy);
+        self.animals_chunk_removed(wx, wy);
         let sim = FrameSim::capture();
         {
             let mut hooks = EngineFliesHooks {
@@ -3964,7 +4017,7 @@ impl pz_world::dead_body::flies_sound::FliesWorld for EngineFliesWorld<'_> {
 /// The parts of the character's `CharacterEnvironment` the world answers
 /// from `getCurrentSquare()`, refreshed before its update. TODO(port): the
 /// building toxicity, can-see, and the vehicle.
-fn fill_square_environment(
+pub(crate) fn fill_square_environment(
     chr: &mut LuaGameCharacter,
     cell: &IsoCell,
     meta: &IsoMetaGrid,
@@ -4650,6 +4703,7 @@ impl IsoWorld {
                     if let Some(Err(e)) = waiting {
                         self.log_exception(e);
                     }
+                    self.save_animals(&sim);
                     self.update_regions(None);
                     // `WorldMapVisited.SaveAll()`: explored areas reach disk
                     // before `IngameState.exit` runs `WorldMap.Reset()`.

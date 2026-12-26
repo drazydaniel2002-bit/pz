@@ -4,7 +4,7 @@
 //! car; the stronger the animal, the worse the butt.
 
 use crate::character::state::StateCx;
-use crate::character::{GameCharacter, SimContext, SimEvent};
+use crate::character::{GameCharacter, SimEvent};
 
 /// An animal's attack that reached a player.
 #[derive(Clone, Copy, Debug, PartialEq)]

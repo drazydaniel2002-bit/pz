@@ -655,16 +655,8 @@ fn register_part(thread: &mut Thread) {
         Value::Nil
     });
     pmethod!(b, "getItemContainer", |p, c| {
-        // Containers are bound by the inventory port; a {isEmpty} view.
-        match &p.st().container {
-            Some(cont) => crate::bind_java_util::list_value(
-                cont.items
-                    .iter()
-                    .map(|_| Value::from(String::new()))
-                    .collect(),
-            ),
-            None => Value::Nil,
-        }
+        crate::bind_item_container::part_container(&p)
+            .map_or(Value::Nil, |container| crate::bind_item_container::container_value(&container))
     });
     let _ = part_arg;
 }
