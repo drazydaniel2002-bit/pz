@@ -29,6 +29,7 @@ pub struct DepthPlane {
 /// centre = index + 0.5) of a `width` x `height` tile with normalized depth
 /// `normalized`. Pixel to NDC exactly as `getDepthOnPlaneAt`: x spans the
 /// tile width and y its height (the viewport is 1 x 2 tiles).
+#[cfg(test)]
 pub(super) fn scene_point_of_pixel(
     width: i32,
     height: i32,

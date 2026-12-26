@@ -41,6 +41,7 @@ pub trait Upscaler {
 }
 
 /// An image and what goes with it. All have their first row at the bottom.
+#[cfg_attr(not(feature = "dlss"), allow(dead_code))]
 pub struct Inputs<'a> {
     pub color: &'a wgpu::TextureView,
     pub depth: &'a wgpu::TextureView,

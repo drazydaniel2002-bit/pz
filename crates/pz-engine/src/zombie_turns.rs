@@ -43,19 +43,17 @@ fn advance(turn: &mut ZombieTurn, id: i32, step: f32, wait: f32) {
     // nothing to share out.
     if wait <= step * 1.5 {
         turn.left = 0.0;
-    } else if turn.left <= 0.0 {
+    } else {
         // The first wait depends on the zombie: a horde that goes out of
         // sight at once does not take its turns in the same frame.
-        turn.left = wait * (id as f32 * 0.618_034).rem_euclid(1.0).max(f32::EPSILON);
-    } else {
-        turn.left = turn.left.min(wait);
+        let first = wait * (id as f32 * 0.618_034).rem_euclid(1.0) + step * 0.5;
+        turn.left = if turn.left <= 0.0 { first } else { turn.left.min(wait) } - step;
     }
-    turn.left -= step;
     // The nearest frame to the moment, not the first one after it.
     if turn.left <= step * 0.5 {
         turn.share = if step > 0.0 { turn.owed / step } else { 1.0 };
         turn.owed = 0.0;
-        turn.left = if wait <= step * 1.5 { 0.0 } else { (turn.left + wait).max(f32::EPSILON) };
+        turn.left = if wait > 0.0 { (turn.left + wait).max(f32::EPSILON) } else { 0.0 };
     } else {
         turn.share = 0.0;
     }

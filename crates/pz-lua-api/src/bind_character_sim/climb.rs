@@ -464,7 +464,7 @@ mod tests {
             }
         }
         fn character_mut(&mut self, id: i32) -> Option<&mut LuaGameCharacter> {
-            self.zombies.iter_mut().find(|z| z.id == id)
+            self.zombies.iter_mut().find(|z| z.id == id).map(|z| &mut **z)
         }
     }
 

@@ -235,7 +235,7 @@ impl Things {
                     Some(squares) => !squares.is_empty() && squares.contains(&(square.x, square.y, square.z)),
                     None => square.objects.iter().any(|o| o.try_borrow().is_ok_and(|o| o.outline.is_on(v.player, render_hl))),
                 };
-                let mut push = |there: bool, list: &mut Vec<_>| {
+                let push = |there: bool, list: &mut Vec<_>| {
                     if there {
                         list.push(slot.ref_handle());
                     }

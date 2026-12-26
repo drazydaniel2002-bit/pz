@@ -46,7 +46,6 @@ fn failed_chunk_input_keeps_current_and_later_notifications_for_retry() {
 fn view3d_frame_makes_no_corpse_atlas_entry() {
     use pz_world::save::visual::IsoDeadBody;
     use pz_world::{IsoCell, IsoChunk, IsoGridSquare, IsoMetaGrid, IsoSpriteManager};
-    use pz_world_render::{ClimateInput, PlayerRenderInput};
     use std::cell::RefCell;
     use std::rc::Rc;
     // No game files: preparing the corpse's atlas entry fails to load the
