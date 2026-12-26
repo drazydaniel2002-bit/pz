@@ -2,7 +2,8 @@
 //! first car, the first fire) builds its pipeline, which takes a driver from
 //! a few to some hundreds of milliseconds, in the middle of the game. The
 //! kinds seen are kept in a file, and a thread builds them all at the next
-//! start, while the menu is on the screen.
+//! start, while the menu is on the screen. The first time there is no file,
+//! and it starts with the usual ones ([`USUAL`]).
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -19,6 +20,10 @@ use crate::vehicle::VehicleKey;
 
 /// The first line of the file: another version starts again.
 const HEADER: &str = concat!("pz-gpu pipelines 1 ", env!("CARGO_PKG_VERSION"));
+/// What a world has: floors, walls, water, puddles, rain, fog, fire, people,
+/// corpses and cars. The kinds that this crate's users draw in their tests,
+/// in a world drawn at any zoom.
+const USUAL: &str = include_str!("usual_pipelines.txt");
 /// Far more than there are: a broken file does not keep the thread busy.
 const MOST: usize = 512;
 
@@ -237,14 +242,14 @@ pub struct Warm {
 }
 
 impl Warm {
-    /// Uses `file`, and says what it had.
+    /// Uses `file`, or starts it with the usual ones.
     pub fn open(file: PathBuf) -> Self {
-        let mut seen = Vec::new();
         let mut known = FxHashSet::default();
-        match read(&file) {
-            Some(keys) => seen.extend(keys.into_iter().filter(|k| known.insert(*k))),
-            None => drop(std::fs::write(&file, format!("{HEADER}\n"))),
-        }
+        let keys = read(&file).unwrap_or_else(|| {
+            let _ = std::fs::write(&file, format!("{HEADER}\n{USUAL}"));
+            USUAL.lines().filter_map(parse).collect()
+        });
+        let seen = keys.into_iter().filter(|k| known.insert(*k)).collect();
         Warm { file: Some(file), seen, known, coming: None }
     }
 
@@ -354,11 +359,22 @@ mod tests {
     }
 
     #[test]
+    fn the_usual_ones_are_all_understood() {
+        let keys: Vec<Key> = USUAL.lines().map(|l| parse(l).unwrap_or_else(|| panic!("{l}"))).collect();
+        assert!(keys.len() > 30 && keys.len() < MOST / 4);
+        assert_eq!(keys.iter().collect::<FxHashSet<_>>().len(), keys.len());
+        // A world is not drawn straight to the window.
+        assert!(keys.iter().all(|k| k.target() != TargetKind::Main));
+    }
+
+    #[test]
     fn a_broken_file_or_none_is_no_problem() {
         let dir = std::env::temp_dir().join(format!("pz-gpu-warm-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("pipelines.txt");
         let mut warm = Warm::open(file.clone());
+        let usual = USUAL.lines().count();
+        assert_eq!(warm.seen.len(), usual);
         for key in some_keys() {
             warm.saw(key);
             warm.saw(key);
@@ -370,8 +386,9 @@ mod tests {
         assert_eq!(Warm::open(file.clone()).seen.len(), warm.seen.len() - 1);
         // Another version's, or nothing like it.
         std::fs::write(&file, b"\xFF\xFEwhat").unwrap();
-        assert!(Warm::open(file.clone()).seen.is_empty());
-        assert_eq!(std::fs::read_to_string(&file).unwrap().trim_end(), HEADER);
+        assert_eq!(Warm::open(file.clone()).seen.len(), usual);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), format!("{HEADER}\n{USUAL}"));
+        assert_eq!(Warm::open(file.clone()).seen.len(), usual);
         // Nowhere to write.
         let mut lost = Warm::open(dir.join("no").join("where.txt"));
         lost.saw(some_keys()[0]);

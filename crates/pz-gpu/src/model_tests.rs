@@ -134,16 +134,20 @@ fn the_pipelines_of_the_last_time_are_there_before_the_first_frame() {
         second.take_warmed();
     }
     let ready = count(&second);
-    assert!(ready.0 >= 1 && cars.iter().all(|k| second.vehicles.pipelines.contains_key(k)), "{ready:?}");
+    // And the usual ones the file started with: 24 of the world's, 8 of cars
+    // and those of people, if this card draws them together.
+    assert!(ready.0 >= 25 && ready.2.is_none_or(|n| n >= 6) && ready.3 == cars.len() + 8, "{ready:?}");
+    assert!(cars.iter().all(|k| second.vehicles.pipelines.contains_key(k)), "{ready:?}");
     second.render_frame(&[(FrameParams::ui(SIDE, SIDE), &dl)], &mut TextureManager::new());
     assert_eq!(count(&second), ready, "the frame had to build some");
     assert_eq!(second.read_pixels(), first.read_pixels());
     assert_eq!(std::fs::read_to_string(&file).unwrap(), kept);
 
     // Another sharpness: the world's are built again, the others stay.
+    let others = second.pipelines.keys().filter(|k| k.target != TargetKind::Offscreen).count();
     second.sharpen(-1.0);
     assert!(second.warm.busy() && !second.vehicles.pipelines.contains_key(&cars[0]));
-    assert_eq!(second.pipelines.len(), ready.0);
+    assert_eq!(second.pipelines.len(), others);
     let _ = std::fs::remove_file(&file);
 }
 
