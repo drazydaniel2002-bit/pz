@@ -161,24 +161,19 @@ pub fn update_player_los<I: 'static>(id: i32, cx: &mut StateCx<'_, I>) -> Script
             spotted.push((id, false));
             continue;
         }
-        let Some((ox, oy, oz, o_sq)) =
-            cx.world.character_mut(oid).map(|o| (o.vars.x, o.vars.y, o.vars.z, o.current_square_xyz()))
-        else {
-            continue;
-        };
-        let dist = distance_to(ox, oy, px, py);
-        let Some(o_sq) = o_sq else { continue };
-        // isSeeEveryone(): the debug option is off.
         let Some(o) = cx.world.character_mut(oid) else { continue };
+        let (ox, oy, oz) = (o.vars.x, o.vars.y, o.vars.z);
+        let dist = distance_to(ox, oy, px, py);
+        let Some(o_sq) = o.current_square_xyz() else { continue };
+        // isSeeEveryone(): the debug option is off.
         let zombie = o.is_zombie();
         if zombie && o.zombie.is_reanimated_for_grapple_only() {
             continue;
         }
         // A client's invisible characters: network.
-        let could_see = cx.world.square_could_see(o_sq, index);
+        let (can_see, could_see) = cx.world.square_sees(o_sq, index);
         // ServerOptions.hidePlayersBehindYou is true by default, so a
         // player is tested like the others.
-        let can_see = cx.world.square_can_see(o_sq, index);
         if !asleep && (can_see || dist < range && could_see) {
             test_zombie_spot_player(id, (px, py), oid, &mut closest, cx)?;
             let on_stairs = cx.world.square(o_sq.0, o_sq.1, o_sq.2).is_some_and(|s| s.has_stairs);

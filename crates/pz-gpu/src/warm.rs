@@ -36,6 +36,7 @@ pub enum Key {
     Crowd(CrowdKey),
 }
 
+#[cfg(test)]
 impl Key {
     /// What it draws into.
     pub fn target(&self) -> TargetKind {

@@ -220,6 +220,11 @@ pub trait StateWorld<I> {
     fn square_could_see(&self, _sq: (i32, i32, i32), _player_index: i32) -> bool {
         false
     }
+    /// [`Self::square_can_see`] and [`Self::square_could_see`], which the
+    /// player's sight asks of every character's square on every frame.
+    fn square_sees(&self, sq: (i32, i32, i32), player_index: i32) -> (bool, bool) {
+        (self.square_can_see(sq, player_index), self.square_could_see(sq, player_index))
+    }
     /// The sprite names of `square.getObjects()` in order.
     fn square_sprite_names(&self, _sq: (i32, i32, i32)) -> Vec<String> {
         Vec::new()

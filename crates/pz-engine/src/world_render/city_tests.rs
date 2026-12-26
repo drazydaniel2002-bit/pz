@@ -168,6 +168,13 @@ fn write_city(root: &Path) {
     let dir = root.join("media/maps/City");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("map.info"), "title=City\nfixed2x=true\n").unwrap();
+    if zombies() > 0 {
+        // Zombies are only read where the next cell down and right is there.
+        let mut h = b"LOTH".to_vec();
+        ints(&mut h, &[1, 0, 8, 8, 0, 0, 0, 0]);
+        h.extend([0; 1024]);
+        std::fs::write(dir.join(format!("{}_1.lotheader", CELLS - 1)), h).unwrap();
+    }
     for cx in 0..CELLS {
         let mut rooms = Vec::new();
         let mut buildings = Vec::new();
@@ -379,6 +386,35 @@ impl City {
         city
     }
 
+    /// The threads and the frame's shares of the game, and a second for it
+    /// to settle.
+    fn as_the_game(&mut self) {
+        // The light in its own thread. `CITY_LIGHT=frame` works it out within
+        // each frame.
+        if std::env::var_os("CITY_LIGHT").is_none() {
+            self.horde.world.render.borrow_mut().as_mut().unwrap().lighting.run_in_thread();
+        }
+        self.horde.world.streamer_time = Some(Duration::from_millis(3));
+        // And saving what is left behind, from another thread. `CITY_SAVE=wait`
+        // writes it within each frame, `CITY_SAVE=no` leaves it out.
+        let save = std::env::var("CITY_SAVE").unwrap_or_default();
+        pz_lua_api::bind_core::shared_core().borrow_mut().set_no_save(save == "no");
+        let world = &mut self.horde.world;
+        if save.is_empty() {
+            world.save_in_background();
+            world.streamer.as_mut().unwrap().write_with(world.files.clone().unwrap());
+        }
+        // `CITY_AHEAD=no` builds each row of the map once it is asked for.
+        if std::env::var_os("CITY_AHEAD").is_none() {
+            world.streamer.as_mut().unwrap().look_ahead().unwrap();
+        }
+        world.pathfind.as_mut().unwrap().service_mut().run_in_thread();
+        self.start_stuff();
+        for _ in 0..60 {
+            self.frame(0.0, 0.0);
+        }
+    }
+
     fn place(&mut self, x: f32, y: f32) {
         let player = pz_lua_api::bind_players::player(0).unwrap();
         let mut p = player.borrow_mut();
@@ -440,7 +476,31 @@ impl City {
                 &[],
             ))
         });
+        if zombies() > 0 {
+            let chars = pz_lua_api::bind_characters::shared_characters();
+            let mut chars = chars.borrow_mut();
+            chars.add_surname("Doe");
+            chars.add_female_forename("Jane");
+            chars.add_male_forename("John");
+            drop(chars);
+            // As if they had come in with the population already there.
+            let sprites = world.sprites.clone().unwrap();
+            with_world(|w| {
+                let (cell, meta) = (w.cell.as_ref().unwrap(), w.meta_grid.as_ref().unwrap());
+                for &(wx, wy) in cell.chunks.keys() {
+                    world.population.as_mut().unwrap().add_chunk_to_world(cell, meta, &sprites.borrow(), wx, wy);
+                }
+            });
+        }
+        // As the game.
+        if let Some(p) = world.population.as_mut() {
+            p.run_in_thread();
+            p.manager.creation_time = Some(crate::iso_world::ZOMBIE_CREATION_TIME);
+        }
         world.start_population(&FrameSim::capture());
+        if zombies() > 0 {
+            assert!(world.errors.is_empty(), "{:?}", world.errors);
+        }
         self.stuff = true;
     }
 
@@ -591,29 +651,7 @@ fn city_measure() {
     let t = Instant::now();
     city.frame(0.0, 0.0);
     println!("print first frame {:?}", t.elapsed());
-    // As the game: the light in its own thread. `CITY_LIGHT=frame` works it
-    // out within each frame.
-    if std::env::var_os("CITY_LIGHT").is_none() {
-        city.horde.world.render.borrow_mut().as_mut().unwrap().lighting.run_in_thread();
-    }
-    city.horde.world.streamer_time = Some(Duration::from_millis(3));
-    // And saving what is left behind, from another thread. `CITY_SAVE=wait`
-    // writes it within each frame, `CITY_SAVE=no` leaves it out.
-    let save = std::env::var("CITY_SAVE").unwrap_or_default();
-    pz_lua_api::bind_core::shared_core().borrow_mut().set_no_save(save == "no");
-    let world = &mut city.horde.world;
-    if save.is_empty() {
-        world.save_in_background();
-        world.streamer.as_mut().unwrap().write_with(world.files.clone().unwrap());
-    }
-    // `CITY_AHEAD=no` builds each row of the map once it is asked for.
-    if std::env::var_os("CITY_AHEAD").is_none() {
-        city.horde.world.streamer.as_mut().unwrap().look_ahead().unwrap();
-    }
-    city.start_stuff();
-    for _ in 0..60 {
-        city.frame(0.0, 0.0);
-    }
+    city.as_the_game();
     for (name, speed, frames) in [("standing", 0.0, 120), ("running", 0.09, 300), ("driving", 0.4, 300)] {
         let mut times: Vec<FrameTime> = (0..frames).map(|_| city.frame(speed, 0.0)).collect();
         if std::env::var_os("CITY_TRACE").is_some() {
@@ -622,6 +660,33 @@ fn city_measure() {
             }
         }
         report(name, &mut times);
+        if zombies() > 0 {
+            println!("print {name}: {} zombies", city.horde.world.zombies.len());
+        }
+    }
+}
+
+/// A shot in the middle of a full city (`CITY_ZOMBIES`): everybody who
+/// hears it looks for a way there through the streets.
+#[test]
+#[ignore = "a measurement"]
+fn city_shot() {
+    use pz_lua_api::bind_zombie::{emit_world_sound, NoiseKind};
+    let mut city = City::new(180.0, 130.0);
+    city.frame(0.0, 0.0);
+    city.as_the_game();
+    for second in 0..10 {
+        // As the shots of a real fight.
+        if second % 3 == 0 {
+            let request = pz_characters::character::context::WorldSoundRequest {
+                source: None, x: 180, y: 130, z: 0, radius: 80, volume: 80, stress_humans: false, zombie_ignore_dist: 0.0, stress_mod: 1.0,
+            };
+            emit_world_sound(&mut city.horde.lua.thread, request, pz_kahlua::Value::Nil, NoiseKind::Once).unwrap();
+        }
+        let mut times: Vec<FrameTime> = (0..60).map(|_| city.frame(0.0, 0.0)).collect();
+        report(&format!("second {second}"), &mut times);
+        let near = |d: f32| city.horde.world.zombies.iter().filter(|z| (z.vars.x - 180.0).hypot(z.vars.y - 130.0) < d).count();
+        println!("print {} zombies, {} within 40, {} within 15", city.horde.world.zombies.len(), near(40.0), near(15.0));
     }
 }
 
@@ -644,6 +709,8 @@ fn city_drive() {
     let mut city = City::new(180.0, 130.0);
     city.horde.world.streamer_time = Some(Duration::from_millis(150));
     pz_lua_api::bind_core::shared_core().borrow_mut().set_no_save(true);
+    city.frame(0.0, 0.0);
+    city.horde.world.render.borrow_mut().as_mut().unwrap().lighting.run_in_thread();
     city.start_stuff();
     let mut times: Vec<FrameTime> = (0..160).map(|_| city.frame(speed, 0.0)).skip(40).collect();
     report("driving", &mut times);

@@ -152,7 +152,7 @@ impl ChevronColor {
 pub struct Moodle {
     moodle_type: Rc<RegistryKey>,
     /// The `MoodleType` field of the type, if it is a built-in one.
-    type_field: Option<String>,
+    type_field: Option<Rc<str>>,
     moodle_level: i32,
     pain_timer: i32,
     chevron_color: ChevronColor,
@@ -176,7 +176,7 @@ impl Moodle {
             .constants(MoodleType::REGISTRY)
             .into_iter()
             .find(|(_, id)| pz_scripts::registry::ResourceLocation::of(id).is_ok_and(|l| l == moodle_type.location))
-            .map(|(f, _)| f.to_string());
+            .map(|(f, _)| f.into());
         Moodle {
             moodle_type,
             type_field,
@@ -544,9 +544,27 @@ impl Moodles {
     pub const BAD_MOODLE_TYPE: i32 = 2;
 
     /// `new Moodles(chr)`: a moodle per `Registries.MOODLE_TYPE` value.
+    ///
+    /// Every character has its own, zombies too, and they all start the same:
+    /// they are put together once and copied until the types change.
     pub fn new(sm: &ScriptManager) -> Self {
-        let moodles = MoodleType::values(sm).into_iter().map(|t| Moodle::new(sm, t)).collect();
-        Moodles { moodles_state_changed: false, moodles }
+        thread_local! {
+            /// With the constants' generation it is from.
+            static NEW: RefCell<Option<(u64, Moodles)>> = const { RefCell::new(None) };
+        }
+        let types = MoodleType::values(sm);
+        let generation = sm.statics.items.borrow().constants.generation();
+        NEW.with_borrow_mut(|new| {
+            if let Some((_, same)) = new.as_ref().filter(|(g, m)| {
+                *g == generation && m.moodles.len() == types.len() && m.moodles.iter().zip(&types).all(|(m, t)| Rc::ptr_eq(&m.moodle_type, t))
+            }) {
+                return same.clone();
+            }
+            let moodles = types.into_iter().map(|t| Moodle::new(sm, t)).collect();
+            let fresh = Moodles { moodles_state_changed: false, moodles };
+            *new = Some((generation, fresh.clone()));
+            fresh
+        })
     }
 
     /// The moodle of `t`.

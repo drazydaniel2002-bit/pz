@@ -480,6 +480,11 @@ impl StatesEngine for EngineStates<'_> {
         pz_lua_api::bind_world::square_queries::square_vis(player_index, sq.0, sq.1, sq.2) & 4 != 0
     }
 
+    fn sees(&self, sq: (i32, i32, i32), player_index: i32) -> (bool, bool) {
+        let vis = pz_lua_api::bind_world::square_queries::square_vis(player_index, sq.0, sq.1, sq.2);
+        (vis & 2 != 0, vis & 4 != 0)
+    }
+
     /// `!square.getMovingObjects().isEmpty()` for the players and animals;
     /// the population host counts the real zombies itself.
     fn has_moving_objects(&self, sq: (i32, i32, i32)) -> bool {
@@ -2720,12 +2725,12 @@ impl IsoWorld {
                 building_keys: Vec::new(),
                 removed: Vec::new(),
             };
-            let infos = ops.infos();
+            let infos = pop.wants_real_zombies().then(|| ops.infos());
             let frame = PopulationFrame {
                 multiplier: sim.multiplier,
                 world_age_hours: sim.world_age_hours,
                 chunk_maps: &maps,
-                real_zombies: &infos,
+                real_zombies: infos.as_deref(),
             };
             let r = {
                 let mut host = pz_world_states::population_host(rand, &mut ops);
@@ -4310,7 +4315,14 @@ impl IsoWorld {
                         Some(Err(error))=>return Err(error.into()),
                         None=>return Err(pz_inventory::floor_drop::RuntimeHostError::InvalidHostState("actual save world disappeared after OnSave").into()),
                     }
-                    self.with_population(&sim, &mut |pop, host, _| pop.save(&host.zombies.infos()));
+                    let waiting = self.with_population(&sim, &mut |pop, host, _| {
+                        let made = pop.manager.create_incoming(host, None);
+                        pop.save(&host.zombies.infos());
+                        made
+                    });
+                    if let Some(Err(e)) = waiting {
+                        self.log_exception(e);
+                    }
                     self.update_regions(None);
                     // `WorldMapVisited.SaveAll()`: explored areas reach disk
                     // before `IngameState.exit` runs `WorldMap.Reset()`.

@@ -83,6 +83,10 @@ impl SaveHooks for EngineSaveHooks<'_> {
 /// `IsoWorld.WorldVersion` in this build (the save format the port reads).
 pub const WORLD_VERSION: i32 = 249;
 
+/// How much of a frame goes to making the zombies of new parts of the map
+/// real.
+pub(crate) const ZOMBIE_CREATION_TIME: std::time::Duration = std::time::Duration::from_millis(1);
+
 /// `Rand` (`RandStandard.INSTANCE`) as the world crates draw from it.
 pub struct StandardRand;
 
@@ -1658,6 +1662,7 @@ end
         // Tests follow the population frame by frame.
         if let Some(p) = self.population.as_mut().filter(|_| !cfg!(test)) {
             p.run_in_thread();
+            p.manager.creation_time = Some(ZOMBIE_CREATION_TIME);
         }
     }
 

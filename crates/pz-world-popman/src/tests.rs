@@ -507,7 +507,7 @@ fn manager_sits_a_zombie_against_a_wall_of_the_cell() {
             WorldPopulationHost::new(&w.cell, &w.meta, &w.m, &checks, &mut rand, &mut zs);
         let mut tick = |m: &mut ZombiePopulationManager<u32>| {
             clock.fetch_add(50, Relaxed);
-            m.update_main(&mut host, 1.0, 10.0, &[(0, 0)], 10, &[])
+            m.update_main(&mut host, 1.0, 10.0, &[(0, 0)], 10, Some(&[]))
                 .unwrap();
             m.thread_step();
         };

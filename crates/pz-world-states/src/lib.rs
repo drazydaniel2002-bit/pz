@@ -376,6 +376,10 @@ pub trait StatesEngine {
     fn could_see(&self, _sq: (i32, i32, i32), _player_index: i32) -> bool {
         false
     }
+    /// [`Self::can_see`] and [`Self::could_see`].
+    fn sees(&self, sq: (i32, i32, i32), player_index: i32) -> (bool, bool) {
+        (self.can_see(sq, player_index), self.could_see(sq, player_index))
+    }
 
     // ---- global object systems (pz-lua-api's `global_objects`) ----
 
@@ -1262,6 +1266,13 @@ impl<I: 'static> StateWorld<I> for StatesWorldAdapter<'_> {
 
     fn square_could_see(&self, sq: (i32, i32, i32), player_index: i32) -> bool {
         self.at(sq).is_some() && self.engine.could_see(sq, player_index)
+    }
+
+    fn square_sees(&self, sq: (i32, i32, i32), player_index: i32) -> (bool, bool) {
+        if self.at(sq).is_none() {
+            return (false, false);
+        }
+        self.engine.sees(sq, player_index)
     }
 
     fn square_sprite_names(&self, sq: (i32, i32, i32)) -> Vec<String> {

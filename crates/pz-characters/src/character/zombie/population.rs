@@ -235,8 +235,9 @@ pub struct RealZombies<'a, I: 'static, W: crate::character::state::StateWorld<I>
 }
 
 impl<I: 'static, W: crate::character::state::StateWorld<I>> RealZombies<'_, I, W> {
-    fn find(&mut self, id: i32) -> Option<usize> {
-        self.zombies.iter().position(|z| z.id == id)
+    /// From the end: the one just created is asked for the most.
+    fn find(&self, id: i32) -> Option<usize> {
+        self.zombies.iter().rposition(|z| z.id == id)
     }
 
     fn with<R>(&mut self, id: i32, f: impl FnOnce(&mut GameCharacter<I>, &mut StateCx<'_, I>) -> R) -> Option<R> {
@@ -312,7 +313,7 @@ impl<I: 'static, W: crate::character::state::StateWorld<I>> pz_world_popman::Zom
         Ok(Some(id))
     }
     fn real_zombie_info(&self, z: i32) -> Option<RealZombieInfo<i32>> {
-        let z = self.zombies.iter().find(|c| c.id == z)?;
+        let z = &self.zombies[self.find(z)?];
         Some(real_zombie_info(z, self.ctx, &*self.world))
     }
     fn set_persistent_id(&mut self, z: i32, id: i32) {

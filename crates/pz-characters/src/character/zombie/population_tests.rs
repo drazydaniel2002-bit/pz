@@ -260,7 +260,7 @@ fn population_tick_creates_a_sitting_real_zombie() {
             WorldPopulationHost::new(&w.cell, &w.meta, &w.m, &checks, &mut rand, &mut ops);
         let mut tick = |m: &mut ZombiePopulationManager<i32>| {
             clock.fetch_add(50, Relaxed);
-            m.update_main(&mut host, 1.0, 10.0, &[(0, 0)], 10, &[])
+            m.update_main(&mut host, 1.0, 10.0, &[(0, 0)], 10, Some(&[]))
                 .unwrap();
             m.thread_step();
         };
@@ -403,7 +403,7 @@ fn loaded_world_zpop_zombies_become_real() {
             multiplier: 1.0,
             world_age_hours: 10.0,
             chunk_maps: &maps,
-            real_zombies: &reals,
+            real_zombies: Some(&reals),
         };
         let mut host = WorldPopulationHost::new(&w.cell, &w.meta, &w.m, &checks, &mut rand, ops);
         if start {

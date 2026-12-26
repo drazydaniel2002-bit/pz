@@ -78,6 +78,17 @@ vea el jugador o no:
 
 Aparte, dar las órdenes a la tarjeta cuesta unos 3 ms más por cada mil.
 
+Las dos cosas a la vez, con solo dos núcleos: la ciudad de antes llena, y un disparo cada tres segundos que hace venir a
+cientos por las calles:
+
+| Zombis reales alrededor | Media | Peor fotograma |
+| --- | --- | --- |
+| 1.208 | 4,6 ms | 6 ms |
+| 3.020 | 9,2 ms | 12 ms |
+
+(Estos van sin ropa: la ciudad de prueba no tiene.) Conduciendo por ella con 8 zombis por trozo de mapa: 6,0 ms de media y
+13 el peor; antes de los dos últimos puntos de abajo, 7,8 y 21.
+
 - Los zombis que nadie ve, o que están lejos, se calculan por turnos (de 30 a 8 veces por segundo) y en su turno avanzan
   todo el tiempo que esperaron, como el juego original. Se apaga con la opción del juego de actualizar por niveles.
 - **Buscar el camino va en su propio hilo**, 20 veces por segundo, como en el juego original: un zombi que no tiene por dónde
@@ -92,6 +103,9 @@ Aparte, dar las órdenes a la tarjeta cuesta unos 3 ms más por cada mil.
   | 60.000 | 9,0 ms | 180 ms | 0,01 ms |
 
   En su hilo, la pasada del disparo cuesta un tercio que antes. Con hilo o sin él, cada zombi acaba en el mismo sitio.
+- **Los zombis de una calle que entra en el mapa se crean a ratos**, 1 ms por fotograma, y no todos en el mismo. Y cada uno
+  cuesta una quinta parte: casi todo era montarle los iconos de estado del jugador, que ahora se copian ya hechos.
+- La lista de zombis que se le pasa a la población cada 5 segundos ya no se hace en cada fotograma.
 - Se dibujan juntos en pocas órdenes si la tarjeta lo permite (casi cualquiera con Vulkan o DirectX 12). Si no, uno a uno.
 - Los huesos de los que se van a ver se colocan entre todos los núcleos.
 - La ropa se monta solo para los que están en pantalla, unos pocos por fotograma.
@@ -123,6 +137,16 @@ cargo test --release -p pz-engine --lib city_measure -- --ignored --nocapture
 
 ```bash
 cargo test --release -p pz-engine --lib horde_cost_per_phase -- --ignored --nocapture
+```
+
+La ciudad llena (`CITY_ZOMBIES`, zombis por trozo de mapa), paseando y a tiros:
+
+```bash
+CITY_ZOMBIES=8 cargo test --release -p pz-engine --lib city_measure -- --ignored --nocapture
+```
+
+```bash
+CITY_ZOMBIES=8 cargo test --release -p pz-engine --lib city_shot -- --ignored --nocapture
 ```
 
 Los caminos y la población que no se ve:

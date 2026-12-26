@@ -135,8 +135,9 @@ pub struct PopulationFrame<'a, H> {
     /// The local players' chunk maps ([`crate::player_chunk_maps`]).
     pub chunk_maps: &'a PlayerChunkMaps,
     /// The cell's zombie list (`IsoCell.getZombieList()`), as
-    /// `updateRealZombies` packs it.
-    pub real_zombies: &'a [RealZombieInfo<H>],
+    /// `updateRealZombies` packs it. Only needed when
+    /// [`WorldPopulation::wants_real_zombies`]: `None` puts it off.
+    pub real_zombies: Option<&'a [RealZombieInfo<H>]>,
 }
 
 /// `MapCollisionData.MCDThread`: a pass (`runInner`) every
@@ -246,6 +247,12 @@ impl<H: Copy + Eq> WorldPopulation<H> {
         self.manager.library.now()
     }
 
+    /// Whether the next [`Self::update`] or [`Self::start_game`] reads
+    /// [`PopulationFrame::real_zombies`].
+    pub fn wants_real_zombies(&mut self) -> bool {
+        !self.manager.client && !self.manager.is_pass_running() && self.manager.is_real_zombie_update_due()
+    }
+
     /// `doLoadGridsquare`'s `MapCollisionData.addChunkToWorld(chunk)` then
     /// `ZombiePopulationManager.addChunkToWorld(chunk)` for chunk
     /// `(wx, wy)` of `cell` (`isNewChunk()` is the chunk's `add_zombies`).
@@ -307,6 +314,7 @@ impl<H: Copy + Eq> WorldPopulation<H> {
         pm.mcd.thread_update(pm.library.get());
         pm.update_thread();
         self.main_update(host, frame)?;
+        self.manager.create_incoming(host, None)?;
         self.worker.started = true;
         self.manager.mcd.thread_alive = true;
         self.worker.next_pass_ms = self.now();

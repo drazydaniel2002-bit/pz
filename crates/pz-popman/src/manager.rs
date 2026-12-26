@@ -22,7 +22,8 @@ use pz_sandbox::ZombieConfig;
 use pz_world::java::{coordmodulo, fastfloor, GameRand};
 use pz_world::square::IsoDirections;
 use pz_world::IsoMetaGrid;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::time::{Duration, Instant};
 
 pub const SQUARES_PER_CHUNK: i32 = 8;
 pub const CHUNKS_PER_CELL: i32 = 32;
@@ -399,6 +400,12 @@ pub struct ZombiePopulationManager<H> {
     pub radar_request_flag: bool,
     /// `MCDThread.save`.
     pub thread_save_requested: bool,
+    /// Zombies the library handed over that are not real yet, with their
+    /// path.
+    incoming: VecDeque<(Zombie, (i32, i32))>,
+    /// How much of each `updateMain` may go on making them real. `None`
+    /// makes them all at once, as the original.
+    pub creation_time: Option<Duration>,
     /// `noise(...)` lines (only while `debug_logging_enabled`).
     pub log: Vec<String>,
 }
@@ -435,6 +442,8 @@ impl<H: Copy + Eq> ZombiePopulationManager<H> {
             radar_render_flag: false,
             radar_request_flag: false,
             thread_save_requested: false,
+            incoming: VecDeque::new(),
+            creation_time: None,
             log: Vec::new(),
         }
     }
@@ -667,7 +676,8 @@ impl<H: Copy + Eq> ZombiePopulationManager<H> {
     /// `updateMain()`. `chunk_maps` are the non-ignored players' chunk map
     /// origins (`getWorldXMin/YMin`) and `chunk_grid_width` is
     /// `IsoChunkMap.chunkGridWidth`; `real_zombies` is the cell's zombie
-    /// list, packed when due. Returns whether it notified the worker
+    /// list, packed when due ([`Self::is_real_zombie_update_due`]; without
+    /// it, the next time). Returns whether it notified the worker
     /// thread (`MapCollisionData.notifyThread()`: the library or the
     /// collision grid has data for it); `Err` is an exception creating a
     /// real zombie threw, which leaves the rest of the method undone.
@@ -678,12 +688,11 @@ impl<H: Copy + Eq> ZombiePopulationManager<H> {
         world_age_hours: f64,
         chunk_maps: &[(i32, i32)],
         chunk_grid_width: i32,
-        real_zombies: &[RealZombieInfo<H>],
+        real_zombies: Option<&[RealZombieInfo<H>]>,
     ) -> Result<bool, String> {
         if self.client {
             return Ok(false);
         }
-        let now = self.now();
         self.finish_pass();
         self.library.get().n_update_main(multiplier, world_age_hours);
         let total = self.library.get().n_get_add_zombie_count();
@@ -699,21 +708,19 @@ impl<H: Copy + Eq> ZombiePopulationManager<H> {
                 if self.new_chunks.contains(&key) && host.square(fx, fy, fz).is_some_and(|sq| sq.room_id != -1) {
                     continue;
                 }
-                let dir = IsoDirections::ALL.get(r.dir as usize).copied().unwrap_or(IsoDirections::N);
-                let state = ZombieStateFlags::from_int(r.state);
                 let mut path = (r.path_x, r.path_y);
                 if path.0 != INVALID_PATH_XY && self.loaded_areas.is_on_edge(fx, fy) {
                     path = (INVALID_PATH_XY, INVALID_PATH_XY);
                 }
                 if path.0 == INVALID_PATH_XY {
-                    self.add_zombie_standing(host, &r, dir, state)?;
                     standing += 1;
                 } else {
-                    self.add_zombie_moving(host, &r, dir, state, path)?;
                     moving += 1;
                 }
+                self.incoming.push_back((r, path));
             }
         }
+        self.create_incoming(host, self.creation_time)?;
         if standing > 0 {
             self.noise(format!("unloaded -> real {total}"));
         }
@@ -733,8 +740,8 @@ impl<H: Copy + Eq> ZombiePopulationManager<H> {
             }
         }
         self.update_loaded_areas(chunk_maps, chunk_grid_width);
-        let push = if self.pending_save_cells.is_empty() { REAL_ZOMBIE_UPDATE_INTERVAL_MS } else { PUSH_BEFORE_SAVE_INTERVAL_MS };
-        if self.real_zombie_update_ms + push < now {
+        let now = self.now();
+        if let Some(real_zombies) = real_zombies.filter(|_| self.is_real_zombie_update_due()) {
             self.real_zombie_update_ms = now;
             self.update_real_zombies(real_zombies);
         }
@@ -742,6 +749,39 @@ impl<H: Copy + Eq> ZombiePopulationManager<H> {
         let d2 = self.mcd.has_data_for_thread(self.library.get());
         self.player_spawns.update(now);
         Ok(d1 || d2)
+    }
+
+    /// Makes the zombies handed over real: all of them, or those that fit
+    /// in `time`, and then more of them the more are waiting. A street full
+    /// of them that comes into the map would stop the game otherwise.
+    pub fn create_incoming<P: PopulationHost<Zombie = H>>(&mut self, host: &mut P, time: Option<Duration>) -> Result<(), String> {
+        let start = Instant::now();
+        let least = self.incoming.len() / 16;
+        let mut created = 0;
+        while let Some((r, path)) = self.incoming.pop_front() {
+            let dir = IsoDirections::ALL.get(r.dir as usize).copied().unwrap_or(IsoDirections::N);
+            let state = ZombieStateFlags::from_int(r.state);
+            let result = if path.0 == INVALID_PATH_XY {
+                self.add_zombie_standing(host, &r, dir, state)
+            } else {
+                self.add_zombie_moving(host, &r, dir, state, path)
+            };
+            if result.is_err() {
+                self.incoming.clear();
+                return result;
+            }
+            created += 1;
+            if created > least && time.is_some_and(|t| start.elapsed() >= t) {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether it is time to tell the library where the real zombies are.
+    pub fn is_real_zombie_update_due(&self) -> bool {
+        let push = if self.pending_save_cells.is_empty() { REAL_ZOMBIE_UPDATE_INTERVAL_MS } else { PUSH_BEFORE_SAVE_INTERVAL_MS };
+        self.real_zombie_update_ms + push < self.now()
     }
 
     fn is_stale_record(&mut self, persistent_id: i32) -> bool {
@@ -988,6 +1028,7 @@ impl<H: Copy + Eq> ZombiePopulationManager<H> {
         self.library.get().n_stop();
         self.finish_pass();
         self.real_zombies.clear();
+        self.incoming.clear();
         self.pending_save_cells.clear();
         self.last_save_cell_ms.clear();
         self.last_reported_unregistered = 0;

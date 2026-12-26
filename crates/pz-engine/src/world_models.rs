@@ -430,7 +430,10 @@ impl WorldModels {
         ids: impl IntoIterator<Item = i32>,
         mut ragdolls: Option<&mut crate::world_ragdolls::WorldRagdolls>,
     ) {
-        let live: HashSet<i32> = ids.into_iter().collect();
+        let live: rustc_hash::FxHashSet<i32> = ids.into_iter().collect();
+        if live.len() == self.characters.len() && live.iter().all(|id| self.characters.contains_key(id)) {
+            return;
+        }
         let retired: Vec<i32> = self
             .characters
             .keys()

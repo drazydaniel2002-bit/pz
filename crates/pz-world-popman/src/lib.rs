@@ -372,7 +372,7 @@ impl<'a, Z: ZombieOps> WorldPopulationHost<'a, Z> {
     /// `square.isFree(true)`.
     pub fn is_free(&self, sq: &IsoGridSquare) -> bool {
         let v = self.view();
-        !self.has_moving_objects(&v, sq.x, sq.y, sq.z) && is_free_ignoring_movers(sq, v.sprites)
+        is_free_ignoring_movers(sq, v.sprites) && !self.has_moving_objects(&v, sq.x, sq.y, sq.z)
     }
 
     /// `square.getWallType()`.
@@ -391,16 +391,18 @@ impl<Z: ZombieOps> PopulationHost for WorldPopulationHost<'_, Z> {
         Some(square_info(&sq, v.meta, v.sprites))
     }
 
-    /// The test in `getSquareForSittingZombie`, in the original's order.
+    /// The test in `getSquareForSittingZombie`. Who else is on the square,
+    /// the first thing the original asks, waits for there to be a wall:
+    /// here it takes going over everybody, and few squares are along one.
     fn sitting_wall_type(&self, x: i32, y: i32, z: i32, from_x: f32, from_y: f32) -> Option<i32> {
         let v = self.view();
         let sq_owner = v.cell.get_grid_square(x, y, z)?;
         let sq = sq_owner.borrow();
-        if !self.is_free(&sq) || square_place(&sq, v.meta).building.is_some() {
+        if !is_free_ignoring_movers(&sq, v.sprites) || square_place(&sq, v.meta).building.is_some() {
             return None;
         }
         let wall = self.wall_type(&sq);
-        if wall == 0 {
+        if wall == 0 || self.has_moving_objects(&v, sq.x, sq.y, sq.z) {
             return None;
         }
         let (to_x, to_y) = (sq.x as f32 + 0.5, sq.y as f32 + 0.5);

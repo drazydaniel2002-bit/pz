@@ -67,6 +67,11 @@ impl BuiltinConstants {
         }
     }
 
+    /// Another number after each change, whichever table it is in.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
     /// `(field, id)` of every constant of `registry`, in declaration order.
     pub fn constants(&self, registry: &str) -> Vec<(&str, &str)> {
         self.order
