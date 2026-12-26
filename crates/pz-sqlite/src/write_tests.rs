@@ -810,9 +810,11 @@ fn a_refused_commit_is_tried_again() {
         let mut c = Connection::open(&path).unwrap();
         c.commit_in_background().unwrap();
         let mut failures = 0;
+        let mut good = Vec::new();
         traffic(&mut c, |c, n| {
             if n % 30 == 10 {
                 c.flush().unwrap();
+                good = crate::pager::read_file(&path);
                 *crate::disk::FAIL_AT.lock().unwrap() = Some((path.clone(), pages));
             }
             if n % 30 == 11 {
@@ -823,8 +825,10 @@ fn a_refused_commit_is_tried_again() {
                 std::fs::copy(&path, &copy).unwrap();
                 let name = |p: &std::path::Path| p.with_file_name(format!("{}-journal", p.file_name().unwrap().to_str().unwrap()));
                 std::fs::copy(name(&path), name(&copy)).unwrap();
-                if let Some(out) = sqlite3(&copy, "PRAGMA integrity_check") {
-                    assert_eq!(out, "ok");
+                // Undoing the half that was written takes writing.
+                if let Ok(out) = std::process::Command::new("sqlite3").arg(&copy).arg("PRAGMA integrity_check").output() {
+                    assert_eq!(String::from_utf8_lossy(&out.stdout).trim_end(), "ok", "{}", String::from_utf8_lossy(&out.stderr));
+                    assert!(crate::pager::read_file(&copy) == good, "not what there was before");
                 }
             }
         });
