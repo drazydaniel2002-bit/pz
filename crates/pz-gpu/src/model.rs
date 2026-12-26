@@ -184,10 +184,19 @@ impl ModelPipelines {
         ModelPipelines { module, uniform_layout, layout, pipelines: Default::default(), meshes: Default::default() }
     }
 
-    pub fn ensure(&mut self, device: &wgpu::Device, main_format: wgpu::TextureFormat, key: ModelKey, mip_bias: f32) {
-        if self.pipelines.contains_key(&key) {
-            return;
+    /// Builds the pipeline of `key` if there is none; whether it did.
+    pub fn ensure(&mut self, device: &wgpu::Device, main_format: wgpu::TextureFormat, key: ModelKey, mip_bias: f32) -> bool {
+        let new = !self.pipelines.contains_key(&key);
+        if new {
+            self.pipelines.insert(key, self.builder()(device, main_format, key, mip_bias));
         }
+        new
+    }
+
+    /// Builds pipelines on its own, in any thread.
+    pub fn builder(&self) -> impl Fn(&wgpu::Device, wgpu::TextureFormat, ModelKey, f32) -> wgpu::RenderPipeline + Send + 'static {
+        let (module, layout) = (self.module.clone(), self.layout.clone());
+        move |device, main_format, key, mip_bias| {
         let (vs, attrs, stride): (&str, &[wgpu::VertexAttribute], u64) = match key.kind {
             MeshKind::Static => ("vs_static", &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2], 32),
             MeshKind::Skinned => ("vs_skinned", &SKINNED_VERTEX, 64),
@@ -195,8 +204,8 @@ impl ModelPipelines {
             MeshKind::StaticUv2 => ("vs_static", &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2], 40),
             MeshKind::SkinnedUv2 => ("vs_skinned", &SKINNED_VERTEX, 72),
         };
-        let p = pipeline(device, main_format, &self.module, &self.layout, vs, attrs, stride, (key.pass, key.target, key.mark), mip_bias);
-        self.pipelines.insert(key, p);
+        pipeline(device, main_format, &module, &layout, vs, attrs, stride, (key.pass, key.target, key.mark), mip_bias)
+        }
     }
 }
 

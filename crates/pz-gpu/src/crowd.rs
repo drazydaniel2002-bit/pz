@@ -84,12 +84,16 @@ impl Arena {
     }
 }
 
+/// The pass, the target, and whether it marks its pixels
+/// ([`crate::state::mark`]).
+pub type CrowdKey = (ModelPass, TargetKind, bool);
+
 pub struct Crowd {
     blocks_layout: wgpu::BindGroupLayout,
     textures_layout: wgpu::BindGroupLayout,
     layout: wgpu::PipelineLayout,
     module: wgpu::ShaderModule,
-    pub pipelines: FxHashMap<(ModelPass, TargetKind, bool), wgpu::RenderPipeline>,
+    pub pipelines: FxHashMap<CrowdKey, wgpu::RenderPipeline>,
     samplers: Vec<wgpu::Sampler>,
     vertices: Arena,
     indices: Arena,
@@ -232,11 +236,19 @@ impl Crowd {
         }
     }
 
-    pub fn ensure(&mut self, device: &wgpu::Device, main_format: wgpu::TextureFormat, key: (ModelPass, TargetKind, bool), mip_bias: f32) {
-        if !self.pipelines.contains_key(&key) {
-            let p = model::pipeline(device, main_format, &self.module, &self.layout, "vs_any", &SKINNED_VERTEX, VERTEX as u64 * 4, key, mip_bias);
-            self.pipelines.insert(key, p);
+    /// Builds the pipeline of `key` if there is none; whether it did.
+    pub fn ensure(&mut self, device: &wgpu::Device, main_format: wgpu::TextureFormat, key: CrowdKey, mip_bias: f32) -> bool {
+        let new = !self.pipelines.contains_key(&key);
+        if new {
+            self.pipelines.insert(key, self.builder()(device, main_format, key, mip_bias));
         }
+        new
+    }
+
+    /// Builds pipelines on its own, in any thread.
+    pub fn builder(&self) -> impl Fn(&wgpu::Device, wgpu::TextureFormat, CrowdKey, f32) -> wgpu::RenderPipeline + Send + 'static {
+        let (module, layout) = (self.module.clone(), self.layout.clone());
+        move |device, main_format, key, mip_bias| model::pipeline(device, main_format, &module, &layout, "vs_any", &SKINNED_VERTEX, VERTEX as u64 * 4, key, mip_bias)
     }
 
     /// The frame's blocks, as the draws read them.

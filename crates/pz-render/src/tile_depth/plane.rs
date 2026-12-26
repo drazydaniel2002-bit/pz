@@ -10,7 +10,9 @@
 //! offsets within the square are `dx = x + 0.5`, `dy = z + 0.5` and
 //! `dz = y / UPPER_FLOOR_Y` (levels).
 
-use super::clamp::{matrices_for_square, raw_depth_of_normalized, Vec3, UPPER_FLOOR_Y};
+use super::clamp::{matrices_for_square, raw_depth_of_normalized, UPPER_FLOOR_Y};
+#[cfg(test)]
+use super::clamp::Vec3;
 
 /// Fewest depth pixels a fit needs.
 pub const MIN_FIT_PIXELS: usize = 32;

@@ -39,15 +39,11 @@ fn model(mesh: &Rc<MeshData>, mvp: [[f32; 4]; 4], palette: &Rc<Vec<[[f32; 4]; 4]
     }))
 }
 
-/// Models and quads one after another in every order: each finds its own
-/// mesh, bones and place, whatever the one before it left set.
-#[test]
-fn each_model_and_quad_draws_with_its_own_state() {
-    const SIDE: u32 = 64;
-    let mut g = match Gpu::new_headless(SIDE, SIDE) {
-        Ok(g) => g,
-        Err(e) => return eprintln!("skipping: {e}"),
-    };
+const SIDE: u32 = 64;
+
+/// Models and quads one after another in every order, on a board of eight
+/// squares a side, and the colour of each square.
+fn board() -> (DrawList, Vec<[f32; 3]>) {
     let (a, b) = (square(1, MeshKind::Static), square(2, MeshKind::Static));
     let (body, shirt) = (square(3, MeshKind::Skinned), square(4, MeshKind::Skinned));
     let none = Rc::new(Vec::new());
@@ -80,6 +76,18 @@ fn each_model_and_quad_draws_with_its_own_state() {
         }
         expected.push(colour);
     }
+    (dl, expected)
+}
+
+/// Each finds its own mesh, bones and place, whatever the one before it left
+/// set.
+#[test]
+fn each_model_and_quad_draws_with_its_own_state() {
+    let mut g = match Gpu::new_headless(SIDE, SIDE) {
+        Ok(g) => g,
+        Err(e) => return eprintln!("skipping: {e}"),
+    };
+    let (dl, expected) = board();
     g.render_frame(&[(FrameParams::ui(SIDE, SIDE), &dl)], &mut TextureManager::new());
     let p = g.read_pixels();
     for (cell, colour) in expected.iter().enumerate() {
@@ -89,6 +97,54 @@ fn each_model_and_quad_draws_with_its_own_state() {
             assert!(close, "cell {cell} at {dx},{dy}: {:?} for {colour:?}", &p[i..i + 4]);
         }
     }
+}
+
+/// The second time the game starts, a thread has built every pipeline before
+/// it is needed, and what they draw is the same.
+#[test]
+fn the_pipelines_of_the_last_time_are_there_before_the_first_frame() {
+    use crate::state::TargetKind;
+    use crate::vehicle::VehicleKey;
+    use crate::warm::Key;
+    use pz_render::model::VehicleShader;
+
+    let (Ok(mut first), Ok(mut second)) = (Gpu::new_headless(SIDE, SIDE), Gpu::new_headless(SIDE, SIDE)) else {
+        return eprintln!("skipping: no GPU");
+    };
+    let file = std::env::temp_dir().join(format!("pz-gpu-pipelines-{}.txt", std::process::id()));
+    let _ = std::fs::remove_file(&file);
+    let (dl, _) = board();
+    first.remember_pipelines(file.clone());
+    first.render_frame(&[(FrameParams::ui(SIDE, SIDE), &dl)], &mut TextureManager::new());
+    let mut cars = Vec::new();
+    for shader in [VehicleShader::Vehicle, VehicleShader::MultiUv, VehicleShader::NoRandomMultiUv, VehicleShader::Wheel] {
+        for reflect in [false, true] {
+            cars.push(VehicleKey { kind: MeshKind::StaticUv2, shader, reflect, invert_x: false, target: TargetKind::Offscreen, mark: true });
+        }
+    }
+    cars.iter().for_each(|k| first.warm.saw(Key::Vehicle(*k)));
+    let kept = std::fs::read_to_string(&file).unwrap();
+
+    second.remember_pipelines(file.clone());
+    let count = |g: &Gpu| (g.pipelines.len(), g.models.pipelines.len(), g.crowd.as_ref().map(|c| c.pipelines.len()), g.vehicles.pipelines.len());
+    let started = std::time::Instant::now();
+    while second.warm.busy() {
+        assert!(started.elapsed().as_secs() < 60, "{:?}", count(&second));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        second.take_warmed();
+    }
+    let ready = count(&second);
+    assert!(ready.0 >= 1 && cars.iter().all(|k| second.vehicles.pipelines.contains_key(k)), "{ready:?}");
+    second.render_frame(&[(FrameParams::ui(SIDE, SIDE), &dl)], &mut TextureManager::new());
+    assert_eq!(count(&second), ready, "the frame had to build some");
+    assert_eq!(second.read_pixels(), first.read_pixels());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), kept);
+
+    // Another sharpness: the world's are built again, the others stay.
+    second.sharpen(-1.0);
+    assert!(second.warm.busy() && !second.vehicles.pipelines.contains_key(&cars[0]));
+    assert_eq!(second.pipelines.len(), ready.0);
+    let _ = std::fs::remove_file(&file);
 }
 
 /// A crowd drawn from shared buffers and by number gives the pixels of its

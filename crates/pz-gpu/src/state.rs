@@ -252,6 +252,7 @@ pub fn mark(on: bool) -> wgpu::StencilState {
 }
 
 /// Shader modules and pipeline layouts the pipelines are built from.
+#[derive(Clone)]
 pub struct Programs {
     pub sprite: wgpu::ShaderModule,
     /// `world.wgsl` with `world_tile.wgsl`.

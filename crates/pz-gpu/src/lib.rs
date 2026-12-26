@@ -34,6 +34,7 @@ mod presenter;
 mod temporal;
 mod vehicle;
 mod vispoly;
+mod warm;
 mod world3d;
 mod state;
 mod thumbnail;
@@ -50,6 +51,7 @@ pub use frame_gen::{WorldView, MAX_MULTIPLIER};
 pub use state::GlState;
 pub use thumbnail::THUMBNAIL_SIZE;
 use state::{PipeKey, Program, TargetKind};
+use warm::Key;
 
 /// One `Core.DoStartFrameStuff` call and what was drawn after it.
 #[derive(Clone, Copy, Debug)]
@@ -368,6 +370,8 @@ pub struct Gpu {
     texture_layout: wgpu::BindGroupLayout,
     chunk_depth_layout: wgpu::BindGroupLayout,
     pipelines: FxHashMap<PipeKey, wgpu::RenderPipeline>,
+    /// Pipelines built before they are needed.
+    warm: warm::Warm,
     chunks: FxHashMap<u64, ChunkTarget>,
     models: model::ModelPipelines,
     vehicles: vehicle::VehiclePipelines,
@@ -715,6 +719,7 @@ impl Gpu {
             texture_layout,
             chunk_depth_layout,
             pipelines: Default::default(),
+            warm: Default::default(),
             chunks: Default::default(),
             models,
             vehicles,
@@ -901,13 +906,16 @@ impl Gpu {
     /// size on the screen asks for.
     fn sharpen(&mut self, bias: f32) {
         if bias != self.mip_bias {
+            self.take_warmed();
             self.mip_bias = bias;
-            self.pipelines.clear();
-            self.models.pipelines.clear();
-            self.vehicles.pipelines.clear();
+            // Only the world's have it.
+            self.pipelines.retain(|k, _| k.target != TargetKind::Offscreen);
+            self.models.pipelines.retain(|k, _| k.target != TargetKind::Offscreen);
+            self.vehicles.pipelines.retain(|k, _| k.target != TargetKind::Offscreen);
             if let Some(c) = &mut self.crowd {
-                c.pipelines.clear();
+                c.pipelines.retain(|k, _| k.1 != TargetKind::Offscreen);
             }
+            self.warm_up();
         }
     }
 
@@ -1172,6 +1180,7 @@ impl Gpu {
                 self.record(&mut f, cmd);
             }
         }
+        self.take_warmed();
         for i in 0..f.batches.len() {
             if let Some(id) = f.batches[i].texture {
                 self.ensure_texture(id, textures);
@@ -1214,7 +1223,9 @@ impl Gpu {
                 for id in ids.into_iter().filter(|&id| id != NO_TEXTURE) {
                     self.ensure_texture(id, textures);
                 }
-                self.vehicles.ensure(&self.device, self.format, key, self.mip_bias);
+                if self.vehicles.ensure(&self.device, self.format, key, self.mip_bias) {
+                    self.warm.saw(Key::Vehicle(key));
+                }
                 self.ensure_vehicle_textures(ids);
                 continue;
             }
@@ -1231,13 +1242,18 @@ impl Gpu {
                             None => Some(0),
                         };
                         if let Some(slot) = slot {
-                            c.ensure(&self.device, self.format, (key.pass, key.target, key.mark), self.mip_bias);
+                            let key = (key.pass, key.target, key.mark);
+                            if c.ensure(&self.device, self.format, key, self.mip_bias) {
+                                self.warm.saw(Key::Crowd(key));
+                            }
                             f.model_blocks.uniforms[block.uniform as usize].ids = [slot, shown.map_or(0, |(.., filter)| crowd::sampler_number(filter)), block.palette, 0];
                             continue;
                         }
                         f.batches[i].crowd = None;
                     }
-                    self.models.ensure(&self.device, self.format, key, self.mip_bias);
+                    if self.models.ensure(&self.device, self.format, key, self.mip_bias) {
+                        self.warm.saw(Key::Model(key));
+                    }
                 }
                 None => self.ensure_pipeline(f.batches[i].key),
             }
@@ -2684,6 +2700,52 @@ impl Gpu {
         if !self.pipelines.contains_key(&key) {
             let p = state::create_pipeline(&self.device, &self.programs, self.format, key, self.mip_bias);
             self.pipelines.insert(key, p);
+            self.warm.saw(Key::Sprite(key));
+        }
+    }
+
+    /// Keeps in `file` which pipelines the game uses, and builds in a thread
+    /// those of the other times, so that the first car or the first fire
+    /// does not stop the game while its own is built.
+    pub fn remember_pipelines(&mut self, file: std::path::PathBuf) {
+        self.warm = warm::Warm::open(file);
+        self.warm_up();
+    }
+
+    /// Builds in a thread the pipelines known and not there.
+    fn warm_up(&mut self) {
+        self.take_warmed();
+        let there = |key: &Key| match key {
+            Key::Sprite(k) => self.pipelines.contains_key(k),
+            Key::Model(k) => self.models.pipelines.contains_key(k),
+            Key::Vehicle(k) => self.vehicles.pipelines.contains_key(k),
+            Key::Crowd(k) => self.crowd.as_ref().is_none_or(|c| c.pipelines.contains_key(k)),
+        };
+        let (device, format, bias) = (self.device.clone(), self.format, self.mip_bias);
+        let (programs, model, crowd) = (self.programs.clone(), self.models.builder(), self.crowd.as_ref().map(|c| c.builder()));
+        let (mut modules, layout) = (self.vehicles.modules.clone(), self.vehicles.layout.clone());
+        let build = move |key| match key {
+            Key::Sprite(k) => Some(state::create_pipeline(&device, &programs, format, k, bias)),
+            Key::Model(k) => Some(model(&device, format, k, bias)),
+            Key::Vehicle(k) => Some(vehicle::build(&device, &mut modules, &layout, format, k, bias)),
+            Key::Crowd(k) => crowd.as_ref().map(|c| c(&device, format, k, bias)),
+        };
+        self.warm.start(&self.device, |key| !there(key), Box::new(build));
+    }
+
+    /// Puts in their place the pipelines the thread has finished.
+    fn take_warmed(&mut self) {
+        for (key, p) in self.warm.arrived() {
+            match key {
+                Key::Sprite(k) => drop(self.pipelines.entry(k).or_insert(p)),
+                Key::Model(k) => drop(self.models.pipelines.entry(k).or_insert(p)),
+                Key::Vehicle(k) => drop(self.vehicles.pipelines.entry(k).or_insert(p)),
+                Key::Crowd(k) => {
+                    if let Some(c) = &mut self.crowd {
+                        c.pipelines.entry(k).or_insert(p);
+                    }
+                }
+            }
         }
     }
 

@@ -729,6 +729,8 @@ impl ApplicationHandler for App {
                 g.set_vsync(self.core.borrow().get_option_v_sync());
                 g.set_frame_generation(self.display.images_per_frame);
                 g.set_world_scale(self.display.world_scale);
+                // Those of the other times are built while the menu loads.
+                g.remember_pipelines(self.launch.cache_dir.join("pipelines.txt"));
                 self.gpu = Some(g);
             }
             Err(e) => eprintln!("graphics: {e}"),

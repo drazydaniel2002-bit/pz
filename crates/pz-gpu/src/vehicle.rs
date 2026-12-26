@@ -89,7 +89,7 @@ pub struct VehicleKey {
 
 /// Vehicle shader modules, layouts and pipelines.
 pub struct VehiclePipelines {
-    pub modules: FxHashMap<(VehicleShader, bool), wgpu::ShaderModule>,
+    pub modules: Modules,
     pub uniform_layout: wgpu::BindGroupLayout,
     pub texture_layout: wgpu::BindGroupLayout,
     pub layout: wgpu::PipelineLayout,
@@ -168,18 +168,30 @@ impl VehiclePipelines {
         }
     }
 
-    pub fn ensure(
-        &mut self,
-        device: &wgpu::Device,
-        main_format: wgpu::TextureFormat,
-        key: VehicleKey,
-        mip_bias: f32,
-    ) {
-        if self.pipelines.contains_key(&key) {
-            return;
+    /// Builds the pipeline of `key` if there is none; whether it did.
+    pub fn ensure(&mut self, device: &wgpu::Device, main_format: wgpu::TextureFormat, key: VehicleKey, mip_bias: f32) -> bool {
+        let new = !self.pipelines.contains_key(&key);
+        if new {
+            let p = build(device, &mut self.modules, &self.layout, main_format, key, mip_bias);
+            self.pipelines.insert(key, p);
         }
-        let module = self
-            .modules
+        new
+    }
+}
+
+/// The shaders built so far, by program and whether it reflects.
+pub type Modules = FxHashMap<(VehicleShader, bool), wgpu::ShaderModule>;
+
+/// The pipeline of `key`, and its shader if `modules` lacks it.
+pub fn build(
+    device: &wgpu::Device,
+    modules: &mut Modules,
+    layout: &wgpu::PipelineLayout,
+    main_format: wgpu::TextureFormat,
+    key: VehicleKey,
+    mip_bias: f32,
+) -> wgpu::RenderPipeline {
+        let module = modules
             .entry((key.shader, key.reflect))
             .or_insert_with(|| {
                 let src = format!(
@@ -229,9 +241,9 @@ impl VehiclePipelines {
             TargetKind::Offscreen => (state::OFFSCREEN_COLOR_FORMAT, state::DEPTH_STENCIL_FORMAT),
             TargetKind::Chunk => (state::CHUNK_COLOR_FORMAT, state::CHUNK_DEPTH_FORMAT),
         };
-        let p = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("vehicle"),
-            layout: Some(&self.layout),
+            layout: Some(layout),
             vertex: wgpu::VertexState {
                 module,
                 entry_point: Some(vs),
@@ -271,9 +283,7 @@ impl VehiclePipelines {
             }),
             multiview_mask: None,
             cache: None,
-        });
-        self.pipelines.insert(key, p);
-    }
+        })
 }
 
 /// The mesh layout a vehicle mesh is uploaded with: the 1-UV layouts
