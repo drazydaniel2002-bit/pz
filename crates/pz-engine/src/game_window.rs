@@ -186,9 +186,25 @@ fn frame_budget(settings: &pz_core::core::PerformanceSettings) -> Duration {
     Duration::from_secs(1) / fps as u32
 }
 
+/// Loading the game takes longer than Windows waits before it covers a
+/// window with a white copy of it.
+fn keep_own_picture() {
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        extern "system" {
+            fn DisableProcessWindowsGhosting();
+        }
+        // SAFETY: it takes nothing, and only changes how windows that do
+        // not answer are drawn.
+        unsafe { DisableProcessWindowsGhosting() };
+    }
+}
+
 /// Boot (`GameWindow.init`) and run the main menu until the window closes.
 pub fn run(launch: Launch, display: Display) -> crate::failure::EngineResult<()> {
     let _retirement_boundary = HostRetirementBoundary;
+    keep_own_picture();
     let event_loop = EventLoop::new().map_err(|e| e.to_string())?;
     event_loop.set_control_flow(ControlFlow::Poll);
     let core = launch_core(&launch)?;
@@ -298,6 +314,19 @@ impl App {
         drain_retired_host_owners();
     }
 
+    /// A bar on black while the game loads: `done` of 1.
+    fn show_loading(&mut self, done: f32) {
+        let Some(gpu) = self.gpu.as_mut().filter(|_| self.window.is_some()) else { return };
+        let (w, h) = gpu.size();
+        let mut dl = pz_render::DrawList::default();
+        let (bw, bh) = ((w / 5).max(120) as i32, (h / 270).max(3) as i32);
+        let (x, y) = ((w as i32 - bw) / 2, h as i32 * 9 / 10);
+        dl.renderi(None, x, y, bw, bh, pz_render::Rgba(1.0, 1.0, 1.0, 0.15));
+        dl.renderi(None, x, y, (bw as f32 * done.clamp(0.0, 1.0)) as i32, bh, pz_render::Rgba(0.75, 0.1, 0.1, 1.0));
+        let params = pz_gpu::FrameParams { clear: Some([0.0, 0.0, 0.0, 1.0]), ..pz_gpu::FrameParams::ui(w, h) };
+        gpu.render_frame(&[(params, &dl)], &mut pz_lua_api::bind_render::textures().borrow_mut());
+    }
+
     fn boot(&mut self) -> crate::failure::EngineResult<()> {
         let _collection_deferral = pz_kahlua::gc::defer_collection();
         let fs = Rc::new(RefCell::new(pz_fs::GameFs::new(&self.launch.game_dir)));
@@ -305,12 +334,15 @@ impl App {
         // GameWindow.init: "Loading Mods" before initShared's UI packs.
         let mods_enabled = self.core.borrow().get_option_mods_enabled();
         crate::boot::load_default_mods(&mut fs.borrow_mut(), mods_enabled);
+        self.show_loading(0.1);
         crate::boot::load_ui_packs(&fs.borrow());
+        self.show_loading(0.2);
         // GameWindow.init: Languages.init and Translator.loadFiles come
         // before initShared loads the scripts.
         pz_lua_api::bind_text::load_translator(&fs.borrow(), &self.core.borrow())
             .map_err(|e| format!("text init: {e}"))?;
         crate::boot::load_scripts(&self.launch.game_dir, &fs)?;
+        self.show_loading(0.4);
         // SoundManager.init / FMODManager.init (windowed runs; headless
         // runs keep the silent system).
         if self.window.is_some() {
@@ -330,12 +362,15 @@ impl App {
         self.gamepads = pz_input::with_controllers(|c| {
             pz_input::gamepads::Gamepads::new(&self.launch.game_dir, &self.launch.cache_dir, c)
         });
+        self.show_loading(0.5);
         let mut lua = LuaManager::init(fs).map_err(|error| crate::failure::EngineError::lua("LuaManager.init", error))?;
         // GameWindow.init: Translator.loadFiles and TextManager.Init.
         pz_lua_api::bind_text::boot(&lua.fs.borrow(), &self.core.borrow())
             .map_err(|e| format!("text init: {e}"))?;
         pz_lua_api::hud::init_ui(&mut lua.thread);
+        self.show_loading(0.7);
         lua.load_all_client();
+        self.show_loading(0.9);
         pz_lua_api::bind_character_sim::load_zomboid_globals(lua.thread.globals());
         lua.trigger_event("OnGameBoot", &[]);
         self.lua = Some(lua);
@@ -433,6 +468,9 @@ impl App {
             return;
         }
         let Some(lua) = self.lua.as_mut() else { return };
+        // While playing an error stops what was being done, as in the
+        // original; the menus and what is made on loading go on.
+        lua.thread.forgive.on = lua.thread.forgive.name_missing && self.states.current_name() != Some("zombie.gameStates.IngameState");
         let collection_deferral = pz_kahlua::gc::defer_collection();
         let now = Instant::now();
         let elapsed = now.duration_since(self.last_frame);
@@ -717,6 +755,8 @@ impl ApplicationHandler for App {
         let (w, h) = self.screen_size();
         let attrs = Window::default_attributes()
             .with_title(WINDOW_TITLE)
+            // Shown once there is something in it: Windows paints it white.
+            .with_visible(false)
             .with_fullscreen(self.display.fullscreen.then_some(winit::window::Fullscreen::Borderless(None)))
             .with_inner_size(winit::dpi::PhysicalSize::new(w as u32, h as u32));
         let window = match el.create_window(attrs) {
@@ -755,7 +795,11 @@ impl ApplicationHandler for App {
             }
             Err(e) => eprintln!("graphics: {e}"),
         }
-        self.window = Some(window);
+        self.window = Some(window.clone());
+        self.show_loading(0.0);
+        window.set_visible(true);
+        window.focus_window();
+        self.show_loading(0.0);
         if let Err(e) = self.boot() {
             crate::failure::record_first(&mut self.error, e);
             el.exit();

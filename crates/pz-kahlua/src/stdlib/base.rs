@@ -22,7 +22,10 @@ pub fn register(env: &TableRef) {
     reg(env, "pcall", |c| {
         let f = c.arg(0);
         let args: Vec<Value> = (1..c.nargs()).map(|i| c.arg(i)).collect();
-        match c.thread.pcall_ex(&f, &args) {
+        c.thread.forgive.pcalls += 1;
+        let done = c.thread.pcall_ex(&f, &args);
+        c.thread.forgive.pcalls -= 1;
+        match done {
             Ok(vals) => {
                 c.push(true);
                 for v in vals.iter() {

@@ -5,6 +5,7 @@
 
 pub mod compiler;
 pub mod error_log;
+pub mod forgive;
 pub mod exec;
 pub mod gc;
 pub mod java_io;

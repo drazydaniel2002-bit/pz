@@ -261,6 +261,9 @@ fn run_lua_internal(thread: &mut Thread, loader: &Rc<RefCell<Loader>>, filename:
             return Value::Nil;
         }
     };
+    if thread.forgive.name_missing {
+        crate::lua_census::note(&proto);
+    }
     let f = Value::Closure(LuaClosure::new(Rc::new(proto), thread.globals().clone()));
     // `AttachedWeaponDefinitions.instance.dirty = true; DefaultClothing.instance.dirty = true;
     // HairOutfitDefinitions.instance.dirty = true; UnderwearDefinition.instance.dirty = true;

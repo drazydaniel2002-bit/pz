@@ -279,6 +279,8 @@ pub struct Thread {
     /// Called with `(class, key)` when an engine object has no member of the
     /// name: what Lua gets in its place, if anything.
     pub on_missing_member: Option<Box<dyn FnMut(&str, &str) -> Option<Value>>>,
+    /// Whether screens go on after an error ([`crate::forgive`]).
+    pub forgive: crate::forgive::Forgive,
 }
 
 /// View of the current native call frame (`LuaCallFrame` for a Java function).

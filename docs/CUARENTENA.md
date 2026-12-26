@@ -267,7 +267,16 @@ varias de esas clases y con la versión 12 el menú se quedaba en negro. Ahora:
 - **`GameFile` y `ModStorage`**, los ficheros para Lua que estrena la 42.23, están en `bind_game_file.rs`. La carpeta de
   `ModStorage` es nuestra (`Zomboid-rs/Lua/ModStorage/<mod>`): la del juego no está documentada.
 - **La versión** que ven los mods y el menú es la instalada. Antes el motor cargaba los mods como si fuera la 42.0.
-- **Si el menú no se puede abrir, lo dice en pantalla**, con el error y la línea de Lua.
+- **`iter(lista)`**, la función nueva con la que el Lua de la 42.23 recorre listas de Java (`loadKeys` la usa para leer las
+  teclas, y sin ella la versión 13 no llegaba al menú), está en `bind_java_util/walk.rs`. No sale en las listas públicas
+  de la API; que cuente desde 1, como `ipairs`, es suposición nuestra.
+- **Un fallo no tira la pantalla entera** (`pz-kahlua/src/forgive.rs`). En los menús y mientras se carga la partida, llamar a
+  algo que no existe no devuelve nada y una función de Lua que falla devuelve el control a quien la llamó. Lo que va dentro
+  de un `pcall` falla como siempre, y jugando también: ahí seguir a medias podría estropear la partida.
+- **El registro dice por su nombre lo que falta**: cada función a la que Lua llama y no está
+  (`Cuarentena: Lua llama a X, que no existe (Fichero.lua:línea)`) y, al llegar al menú, la lista de todo lo que usa el Lua
+  instalado y el motor no tiene (`Cuarentena: falta (...)`, `lua_census.rs`). Es una lista para mirar, no de errores.
+- **Si aun así el menú no se puede abrir, lo dice en pantalla**, con el error y la línea de Lua.
 
 Las pruebas usan `tests/juego-falso`: clases propias compiladas con `javac` que imitan esas formas. **Con la 42.23 de verdad
 no se ha comprobado aquí**, porque no tenemos sus ficheros. Lo que la 42.23 añade al juego en sí (por ejemplo, las

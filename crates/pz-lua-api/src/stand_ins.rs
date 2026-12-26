@@ -228,6 +228,10 @@ fn class_table(env: &TableRef, class: &str) -> TableRef {
 
 /// Fills what is missing of the classes and the globals exposed so far.
 pub fn install(thread: &mut Thread, jar: Jar) {
+    // The screens go on without what this engine does not have; the engine
+    // turns the first off while the game is being played.
+    thread.forgive.on = true;
+    thread.forgive.name_missing = true;
     let game = Rc::new(RefCell::new(Game { jar, classes: HashMap::new() }));
 
     let globals = game.borrow_mut().members(GLOBALS);
