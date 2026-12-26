@@ -1262,7 +1262,7 @@ impl IsoCell {
     /// being loaded get their turn when they are here.
     fn visit_retired(&mut self, mut take: impl FnMut(&mut IsoChunk)) {
         // Those of a chunk on its way are for when it is here.
-        for at in crate::object_slot::chunks_with_retired(|at| self.chunks.contains_key(at)) {
+        for at in crate::object_slot::chunks_with_retired(self.chunks.len(), |at| self.chunks.contains_key(at)) {
             let chunk = self.chunks.get_mut(&at).expect("a chunk of the cell");
             take(chunk);
             if chunk.holds_retired() {

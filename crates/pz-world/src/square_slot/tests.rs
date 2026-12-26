@@ -245,6 +245,16 @@ fn the_cell_knows_whether_anything_is_retired() {
     cell.chunks.insert((5, -3), coming);
     assert_eq!(cell.take_retired_owners().objects[0].borrow().id, 23);
     assert!(!anything_retired());
+    // Also when another leaves as it comes.
+    let mut coming = IsoChunk::new(6, -3);
+    coming.set_square(1, 1, 0, Some(square(49, -23, 10)));
+    coming.get_grid_square(1, 1, 0).unwrap().borrow_mut().retire_object(spare(24));
+    assert!(cell.take_retired_owners().is_empty());
+    cell.chunks.remove(&(5, -3));
+    cell.chunks.insert((6, -3), coming);
+    crate::object_slot::arrived((6, -3));
+    assert_eq!(cell.take_retired_owners().objects[0].borrow().id, 24);
+    assert!(!anything_retired());
     // Dropped, copied or unloaded with their square.
     a.borrow_mut().retire_object(spare(22));
     assert!(SquareSlot::retain(&a).try_archive_copy().unwrap().borrow_mut().take_retired_objects().is_empty());

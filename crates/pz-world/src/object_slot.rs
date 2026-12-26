@@ -291,24 +291,47 @@ struct Retired {
     count: usize,
     /// The chunks of the lists given one, until the boundary has been there.
     chunks: rustc_hash::FxHashSet<(i32, i32)>,
+    /// Those that were not in the cell yet, with how many it had: there can
+    /// be hundreds on their way, and they are not asked about again until
+    /// one arrives.
+    away: rustc_hash::FxHashSet<(i32, i32)>,
+    loaded: usize,
 }
 
 thread_local! {
     static RETIRED: std::cell::RefCell<Retired> = Default::default();
 }
 
-/// The chunks to look for retired owners in, of those `here`. Those with
-/// owners left go back with [`look_again`].
-pub(crate) fn chunks_with_retired(here: impl Fn(&(i32, i32)) -> bool) -> Vec<(i32, i32)> {
+/// The chunks to look for retired owners in, of the `loaded` ones that are
+/// `here`. Those with owners left go back with [`look_again`].
+pub(crate) fn chunks_with_retired(loaded: usize, here: impl Fn(&(i32, i32)) -> bool) -> Vec<(i32, i32)> {
     RETIRED.with_borrow_mut(|r| {
         if r.count == 0 {
             r.chunks.clear();
+            r.away.clear();
             return Vec::new();
         }
-        let mut chunks: Vec<_> = r.chunks.extract_if(&here).collect();
+        if r.loaded != loaded {
+            r.loaded = loaded;
+            r.chunks.extend(r.away.drain());
+        }
+        if r.chunks.is_empty() {
+            return Vec::new();
+        }
+        let (mut chunks, away): (Vec<_>, Vec<_>) = r.chunks.drain().partition(here);
+        r.away.extend(away);
         chunks.sort_unstable();
         chunks
     })
+}
+
+/// `chunk` is in the cell from now on.
+pub(crate) fn arrived(chunk: (i32, i32)) {
+    RETIRED.with_borrow_mut(|r| {
+        if r.away.remove(&chunk) {
+            r.chunks.insert(chunk);
+        }
+    });
 }
 
 pub(crate) fn look_again(chunk: (i32, i32)) {

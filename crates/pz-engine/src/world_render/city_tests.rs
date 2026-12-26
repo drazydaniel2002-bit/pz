@@ -592,6 +592,28 @@ fn city_measure() {
     }
 }
 
+/// The whole map around the player, as when a game starts.
+#[test]
+#[ignore = "a measurement"]
+fn city_load() {
+    let t = Instant::now();
+    let city = City::new(180.0, 130.0);
+    println!("print loaded {:?} in {:?}", city.size(), t.elapsed());
+}
+
+/// Driving alone, for a profiler to collect in [`City::frame`]: it is much
+/// slower there, and so is given longer to load.
+#[test]
+#[ignore = "a measurement"]
+fn city_drive() {
+    let mut city = City::new(180.0, 130.0);
+    city.horde.world.streamer_time = Some(Duration::from_millis(150));
+    pz_lua_api::bind_core::shared_core().borrow_mut().set_no_save(true);
+    city.start_stuff();
+    let mut times: Vec<FrameTime> = (0..160).map(|_| city.frame(0.4, 0.0)).skip(40).collect();
+    report("driving", &mut times);
+}
+
 /// The same walk draws the same frames.
 #[test]
 #[ignore = "slow: prints the fingerprint of a walk"]

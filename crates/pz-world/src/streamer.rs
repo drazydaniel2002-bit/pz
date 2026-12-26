@@ -1309,6 +1309,7 @@ impl ChunkStreamer {
         if let Some(replaced) = cell.chunks.insert((wx, wy), chunk) {
             self.retired_chunks.push(replaced);
         }
+        crate::object_slot::arrived((wx, wy));
         true
     }
 

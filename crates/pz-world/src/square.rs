@@ -2142,25 +2142,12 @@ impl IsoCell {
                 }
             }
         }
-        let mut bits = Vec::new();
-        {
-            let ch = &self.chunks[&(wx, wy)];
-            let g = ChunkGetter(ch);
-            for z in min..=max {
-                for y in 0..8 {
-                    for x in 0..8 {
-                        if let Some(sq_owner) = ch.get_grid_square(x, y, z) {
-                            let sq = sq_owner.borrow();
-                            recalc_all_with_neighbours(&sq, meta, m, &g, &mut bits);
-                        }
-                    }
-                }
-            }
-        }
         // `recalc_all_with_neighbours` applies results as it goes in Java;
         // the bits only depend on properties, so applying them afterwards
         // gives the same matrices.
-        self.apply_matrix_bits(bits);
+        let area = area::Area::alone(&self.chunks[&(wx, wy)], m);
+        area.whole(meta);
+        area.apply();
     }
 
     /// The square part of `IsoChunk.loadInMainThread()` for chunk `(wx, wy)`
@@ -2295,108 +2282,62 @@ impl IsoCell {
                 self.ensure_surround_not_null(wx - 1, wy + 1, 7, 0, z, meta, &mut new_squares);
             }
         }
-        for (x, y, z) in new_squares {
-            self.recalc_all_with_neighbours(x, y, z, meta, m);
+        // The matrices only depend on the squares' properties, so these are
+        // brought up to date first and all the pairs worked out after.
+        for &(x, y, z) in &new_squares {
+            self.recalc_square_properties(x, y, z, m);
         }
-        // Recalc Nav.
         let (min, max) = {
             let ch = &self.chunks[&(wx, wy)];
             (ch.min_level, ch.max_level)
         };
+        let (x0, y0) = (wx * 8, wy * 8);
+        let corners = [(0, 0), (7, 0), (0, 7), (7, 7)];
         for z in min..=max {
-            let mut bits = Vec::new();
+            for (x, y) in corners {
+                if self.chunks[&(wx, wy)].get_grid_square(x, y, z).is_some() {
+                    self.recalc_square_properties(x0 + x, y0 + y, z, m);
+                }
+            }
+        }
+        let area = area::Area::in_cell(self, wx, wy, min2, max2, m);
+        for at in new_squares {
+            area.neighbours(at, meta);
+        }
+        // Recalc Nav.
+        for z in min..=max {
             for y in 0..8 {
                 for x in 0..8 {
-                    let Some(sq_owner) = self.chunks[&(wx, wy)].get_grid_square(x, y, z) else {
-                        continue;
-                    };
-                    let sq = sq_owner.borrow();
                     if !(x == 0 || x == 7 || y == 0 || y == 7) {
                         continue;
                     }
-                    use IsoDirections as D;
-                    for dz in -1..=1 {
-                        let mut dirs = Vec::with_capacity(6);
-                        if x == 0 {
-                            dirs.extend([D::W, D::NW, D::SW]);
-                        } else if x == 7 {
-                            dirs.extend([D::E, D::NE, D::SE]);
-                        }
-                        if y == 0 {
-                            dirs.push(D::N);
-                            if x != 0 {
-                                dirs.push(D::NW);
-                            }
-                            if x != 7 {
-                                dirs.push(D::NE);
-                            }
-                        } else if y == 7 {
-                            dirs.push(D::S);
-                            if x != 0 {
-                                dirs.push(D::SW);
-                            }
-                            if x != 7 {
-                                dirs.push(D::SE);
+                    let (sx, sy) = (x0 + x, y0 + y);
+                    let there = |dx: i32, dy: i32| area.has((sx + dx, sy + dy, z));
+                    if !there(0, 0) {
+                        continue;
+                    }
+                    // `RecalcAllWithNeighbour` towards the squares across
+                    // the edge.
+                    for (dx, dy) in IsoDirections::ALL.map(IsoDirections::delta) {
+                        if !(0..8).contains(&(x + dx)) || !(0..8).contains(&(y + dy)) {
+                            for dz in -1..=1 {
+                                area.pair((sx, sy, z), (sx + dx, sy + dy, z + dz));
                             }
                         }
-                        for dir in dirs {
-                            self.recalc_all_with_neighbour(&sq, dir, dz, m, &mut bits);
-                        }
                     }
-                    let n = sq.get_adjacent_square(D::N, self);
-                    let s = sq.get_adjacent_square(D::S, self);
-                    let w = sq.get_adjacent_square(D::W, self);
-                    let e = sq.get_adjacent_square(D::E, self);
-                    if let (Some(n), Some(_)) = (n.as_ref(), w.as_ref()) {
-                        if x == 0 || y == 0 {
-                            self.recalc_all_with_neighbour(&(n).borrow(), D::W, 0, m, &mut bits);
-                        }
-                    }
-                    if let (Some(n), Some(_)) = (n.as_ref(), e.as_ref()) {
-                        if x == 7 || y == 0 {
-                            self.recalc_all_with_neighbour(&(n).borrow(), D::E, 0, m, &mut bits);
-                        }
-                    }
-                    if let (Some(s), Some(_)) = (s.as_ref(), w.as_ref()) {
-                        if x == 0 || y == 7 {
-                            self.recalc_all_with_neighbour(&(s).borrow(), D::W, 0, m, &mut bits);
-                        }
-                    }
-                    if let (Some(s), Some(_)) = (s.as_ref(), e.as_ref()) {
-                        if x == 7 || y == 7 {
-                            self.recalc_all_with_neighbour(&(s).borrow(), D::E, 0, m, &mut bits);
+                    for (dx, dy) in [(-1, -1), (1, -1), (-1, 1), (1, 1)] {
+                        let edge = x == if dx < 0 { 0 } else { 7 } || y == if dy < 0 { 0 } else { 7 };
+                        if edge && there(0, dy) && there(dx, 0) {
+                            area.pair((sx, sy + dy, z), (sx + dx, sy + dy, z));
                         }
                     }
                 }
             }
-            // The squares' properties are final here and the bits only
-            // depend on properties, so applying them after the pass gives
-            // the same matrices.
-            self.apply_matrix_bits(bits);
-            for (x, y) in [(0, 0), (7, 0), (0, 7), (7, 7)] {
-                if self.chunks[&(wx, wy)].get_grid_square(x, y, z).is_some() {
-                    self.recalc_all_with_neighbours(wx * 8 + x, wy * 8 + y, z, meta, m);
-                }
+            for (x, y) in corners {
+                area.neighbours((x0 + x, y0 + y, z), meta);
             }
         }
-    }
-
-    /// `IsoChunk.RecalcAllWithNeighbour(sq, dir, dz)`'s matrix updates: both
-    /// ways between `sq` and the square at `dir` on level `z + dz`.
-    fn recalc_all_with_neighbour(
-        &self,
-        sq: &IsoGridSquare,
-        dir: IsoDirections,
-        dz: i32,
-        m: &IsoSpriteManager,
-        out: &mut Vec<MatrixBits>,
-    ) {
-        let (dx, dy) = dir.delta();
-        if let Some(sq2_owner) = self.get_grid_square(sq.x + dx, sq.y + dy, sq.z + dz) {
-            let sq2 = sq2_owner.borrow();
-            out.push(matrix_bits(sq, &sq2, m, self));
-            out.push(matrix_bits(&sq2, sq, m, self));
-        }
+        area.apply();
     }
 
     /// `chunk.EnsureSurroundNotNullX(x, y, z)` on chunk `(cwx, cwy)`.
@@ -2548,6 +2489,7 @@ fn ensure_squares(ch: &mut IsoChunk, meta: &IsoMetaGrid) {
     }
 }
 
+mod area;
 mod collide_mover;
 pub use collide_mover::{
     window_load_sprites, CollideAdjacent, CollideEnv, CollideMover, CollidedFlags, HoppableAction,
