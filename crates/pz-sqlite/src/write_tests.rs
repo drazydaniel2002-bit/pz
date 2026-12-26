@@ -742,3 +742,94 @@ fn rows_until_error_keeps_the_rows_before_a_bad_record() {
     assert_eq!(rows.len(), 2);
     assert!(err.is_some());
 }
+
+/// The rows cars leave: some new, some changed, some gone.
+fn traffic(c: &mut Connection, mut each: impl FnMut(&mut Connection, usize)) {
+    c.execute(VEHICLES).unwrap();
+    c.execute("CREATE INDEX ivwx ON vehicles (wx);").unwrap();
+    c.execute("PRAGMA journal_mode=TRUNCATE").unwrap();
+    c.set_autocommit(false).unwrap();
+    let mut seed = 11;
+    for n in 0..120i64 {
+        let id = n * 7 % 45 + 1;
+        let data = Value::Blob(blob(&mut seed, 500 + (n as usize * 911) % 9000));
+        let t = c.table("vehicles").unwrap();
+        if c.row(&t, id).unwrap().is_none() {
+            c.insert("vehicles", &[("id", Value::Integer(id)), ("wx", Value::Integer(n % 9)), ("data", data)]).unwrap();
+        } else if n % 5 == 0 {
+            c.delete("vehicles", id).unwrap();
+        } else {
+            c.update("vehicles", id, &[("wx", Value::Integer(n % 9)), ("data", data)]).unwrap();
+        }
+        c.commit().unwrap_or_else(|e| assert!(e.to_string().contains("simulated"), "{e}"));
+        each(c, n as usize);
+    }
+}
+
+/// A thread writes the same file as commits that wait for the disk, whether
+/// each is written on its own or many together.
+#[test]
+fn commits_in_background() {
+    let (_a, one) = tmp("bg-one");
+    traffic(&mut Connection::open(&one).unwrap(), |_, _| {});
+    let expected = crate::pager::read_file(&one);
+    let rows = |path: &std::path::Path| {
+        let mut c = Connection::open(path).unwrap();
+        let t = c.table("vehicles").unwrap();
+        c.rows(&t).unwrap()
+    };
+    for every in [1, 7, 1000] {
+        let (_b, path) = tmp(&format!("bg-{every}"));
+        let mut c = Connection::open(&path).unwrap();
+        c.commit_in_background().unwrap();
+        traffic(&mut c, |c, n| {
+            if n % every == 0 {
+                c.flush().unwrap();
+                // What another program would read now.
+                assert_eq!(std::fs::metadata(path.with_file_name(format!("{}-journal", path.file_name().unwrap().to_str().unwrap()))).map_or(0, |m| m.len()), 0);
+                let t = c.table("vehicles").unwrap();
+                assert_eq!(rows(&path), c.rows(&t).unwrap());
+            }
+        });
+        drop(c);
+        assert!(crate::pager::read_file(&path) == expected, "flushed every {every}");
+        if let Some(out) = sqlite3(&path, "PRAGMA integrity_check") {
+            assert_eq!(out, "ok");
+        }
+    }
+}
+
+/// What the disk refuses is told once, kept, and written later; the file is
+/// never left with half of it.
+#[test]
+fn a_refused_commit_is_tried_again() {
+    for pages in [0, 2] {
+        let (_a, one) = tmp(&format!("refused-one-{pages}"));
+        traffic(&mut Connection::open(&one).unwrap(), |_, _| {});
+        let (_b, path) = tmp(&format!("refused-{pages}"));
+        let mut c = Connection::open(&path).unwrap();
+        c.commit_in_background().unwrap();
+        let mut failures = 0;
+        traffic(&mut c, |c, n| {
+            if n % 30 == 10 {
+                c.flush().unwrap();
+                *crate::disk::FAIL_AT.lock().unwrap() = Some((path.clone(), pages));
+            }
+            if n % 30 == 11 {
+                assert!(c.flush().is_err());
+                failures += 1;
+                // As a crash would leave it, for whoever opens it next.
+                let copy = path.with_file_name("copy.db");
+                std::fs::copy(&path, &copy).unwrap();
+                let name = |p: &std::path::Path| p.with_file_name(format!("{}-journal", p.file_name().unwrap().to_str().unwrap()));
+                std::fs::copy(name(&path), name(&copy)).unwrap();
+                if let Some(out) = sqlite3(&copy, "PRAGMA integrity_check") {
+                    assert_eq!(out, "ok");
+                }
+            }
+        });
+        assert_eq!(failures, 4);
+        drop(c);
+        assert!(crate::pager::read_file(&path) == crate::pager::read_file(&one));
+    }
+}

@@ -32,6 +32,7 @@
 mod btree;
 pub mod conn;
 mod ddl;
+mod disk;
 mod pager;
 pub mod record;
 pub mod schema;

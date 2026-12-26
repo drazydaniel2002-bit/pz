@@ -583,6 +583,7 @@ fn main() {
                     uuids: &mut uuids,
                     game_time: &gt,
                     core: &core,
+                    files: None,
                 });
                 assert!(errors.is_empty(), "{errors:?}");
             }

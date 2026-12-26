@@ -573,6 +573,15 @@ fn city_measure() {
         city.horde.world.render.borrow_mut().as_mut().unwrap().lighting.run_in_thread();
     }
     city.horde.world.streamer_time = Some(Duration::from_millis(3));
+    // And saving what is left behind, from another thread. `CITY_SAVE=wait`
+    // writes it within each frame, `CITY_SAVE=no` leaves it out.
+    let save = std::env::var("CITY_SAVE").unwrap_or_default();
+    pz_lua_api::bind_core::shared_core().borrow_mut().set_no_save(save == "no");
+    let world = &mut city.horde.world;
+    if save.is_empty() {
+        world.save_in_background();
+        world.streamer.as_mut().unwrap().write_with(world.files.clone().unwrap());
+    }
     city.start_stuff();
     for _ in 0..60 {
         city.frame(0.0, 0.0);

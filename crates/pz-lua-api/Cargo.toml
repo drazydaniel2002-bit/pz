@@ -29,6 +29,7 @@ pz-pathfind.workspace = true
 pz-input.workspace = true
 pz-classfile.workspace = true
 pz-sqlite.workspace = true
+pz-jobs.workspace = true
 pz-network.workspace = true
 regex.workspace = true
 pz-popman.workspace = true

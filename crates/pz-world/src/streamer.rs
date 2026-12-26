@@ -63,11 +63,12 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
+use std::sync::Arc;
 
 use pz_sqlite::Connection;
 
 use crate::chunk::{
-    finish_brand_new, load_brand_new_cached, BrandNewHook, ChunkLoadEnv, IsoCell, IsoChunk, LotCache,
+    finish_brand_new, BrandNewBlock, BrandNewHook, ChunkLoadEnv, IsoCell, IsoChunk, LotCache,
 };
 use crate::fix2x::Fix2xTable;
 use crate::java::{fastfloor, GameRand};
@@ -247,8 +248,9 @@ pub enum Serve {
     /// At most this many `threadLoop` iterations (each serves at most one
     /// chunk and writes at most one queued save).
     Jobs(usize),
-    /// The same, starting none after this long, unless there is a map to
-    /// fill (a player who jumped).
+    /// The same, but going on past this long only if there is a map to fill
+    /// (a player who jumped). A brand new chunk, that comes with the three
+    /// around it, may take several calls.
     JobsWithin(usize, std::time::Duration),
     /// Until there is nothing to load and nothing to save.
     UntilIdle,
@@ -402,6 +404,29 @@ impl IsoChunkMap {
     }
 }
 
+/// What a brand new chunk is built with.
+fn brand_new_env<'r, 'a: 'r>(
+    ctx: &'r mut StreamCtx<'a>,
+) -> (&'r IsoMetaGrid, ChunkLoadEnv<'r>, Option<&'r mut (dyn BrandNewHook + 'r)>) {
+    let env = ChunkLoadEnv {
+        sprites: ctx.sprites,
+        fix2x: ctx.fix2x,
+        rand: ctx.rand,
+        tables: ctx.object_tables,
+        settings: ctx.object_settings,
+        hooks: ctx.object_hooks,
+        blood_body_parts: ctx.save_tables.blood_body_parts,
+    };
+    (ctx.meta, env, brand_new_hook(&mut ctx.brand_new))
+}
+
+/// A brand new chunk being built.
+struct Block {
+    id: ChunkId,
+    source: ChunkSource,
+    chunks: BrandNewBlock,
+}
+
 /// A chunk waiting in `ChunkSaveWorker.toSaveQueue`.
 struct QueuedSave {
     wx: i32,
@@ -451,8 +476,14 @@ pub struct ChunkStreamer {
     /// in a block of 2x2, and the others are wanted next, most often. (The
     /// original returns them to its store and builds each block four times.)
     spare: VecDeque<IsoChunk>,
+    /// The block being built, if the last job left it halfway.
+    block: Option<Block>,
+    /// Whether a job may do so ([`Serve::JobsWithin`]).
+    by_pieces: bool,
     /// The open map files.
     lots: LotCache,
+    /// The thread that writes the chunks, if the game does not wait for it.
+    files: Option<Arc<pz_jobs::files::Files>>,
     events: Vec<StreamEvent>,
 }
 
@@ -481,9 +512,20 @@ impl ChunkStreamer {
             vehicle_queue: VecDeque::new(),
             retired_chunks: Vec::new(),
             spare: VecDeque::new(),
+            block: None,
+            by_pieces: false,
             lots: LotCache::default(),
+            files: None,
             events: Vec::new(),
         }
+    }
+
+    /// Chunks are written by `files` from now on, as the original's streamer
+    /// thread does. A chunk that comes back is read from there until it is in
+    /// the disk; [`StreamEvent::Saved`] then says that it will be written, and
+    /// what fails is in `files` alone.
+    pub fn write_with(&mut self, files: Arc<pz_jobs::files::Files>) {
+        self.files = Some(files);
     }
 
     /// Enable before loading a world. Ordinary callers retain the historical
@@ -590,7 +632,7 @@ impl ChunkStreamer {
 
     /// `WorldStreamer.isBusy()` (single player): jobs are waiting.
     pub fn is_busy(&self) -> bool {
-        !self.job_queue.is_empty() || !self.job_list.is_empty()
+        !self.job_queue.is_empty() || !self.job_list.is_empty() || self.block.is_some()
     }
 
     /// Chunks waiting in `ChunkSaveWorker.toSaveQueue`.
@@ -971,6 +1013,10 @@ impl ChunkStreamer {
     /// One `WorldStreamer.threadLoop()` iteration (single player). Returns
     /// whether it had a job or a save to do.
     fn thread_loop(&mut self, players: &[Option<PlayerPos>], ctx: &mut StreamCtx<'_>) -> bool {
+        if self.block.is_some() {
+            self.build_block(ctx);
+            return true;
+        }
         while let Some(id) = self.job_queue.pop_front() {
             if !self.job_list.contains(&id) {
                 self.job_list.push(id);
@@ -1052,7 +1098,7 @@ impl ChunkStreamer {
         // hook must not drop the final item owner under the caller's guards.
         self.retired_chunks.push(q.chunk);
         let chunk = self.retired_chunks.last().expect("queued chunk retired");
-        Self::save_chunk_file(&mut self.events, q.wx, q.wy, chunk, ctx);
+        Self::save_chunk_file(&mut self.events, self.files.as_deref(), q.wx, q.wy, chunk, ctx);
     }
 
     /// `IsoChunk.Save(bPreventChunkReuse)` (not a hot save): the chunk's
@@ -1060,6 +1106,7 @@ impl ChunkStreamer {
     /// after the erosion data), then `SafeWrite`. Nothing with saving off.
     fn save_chunk_file(
         events: &mut Vec<StreamEvent>,
+        files: Option<&pz_jobs::files::Files>,
         wx: i32,
         wy: i32,
         chunk: &IsoChunk,
@@ -1099,6 +1146,10 @@ impl ChunkStreamer {
         }
         let result = bytes.and_then(|bytes| {
             let path = chunk_path(ctx.save_dir, wx, wy);
+            if let Some(files) = files {
+                files.write(path, bytes);
+                return Ok(());
+            }
             if let Some(dir) = path.parent() {
                 std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
             }
@@ -1125,59 +1176,77 @@ impl ChunkStreamer {
         let path = chunk_path(ctx.save_dir, wx, wy);
         let mut source = ChunkSource::BrandNew;
         let mut chunk = None;
-        if path.exists() {
-            let loaded = std::fs::read(&path)
-                .map_err(|e| e.to_string())
-                .and_then(|b| load_chunk(&b, wx, wy, &ctx.save_ctx()).map_err(|e| e.0));
+        let unwritten = self.files.as_ref().and_then(|f| f.unwritten(&path));
+        if unwritten.is_some() || path.exists() {
+            let load = |b: &[u8]| load_chunk(b, wx, wy, &ctx.save_ctx()).map_err(|e| e.0);
+            let loaded = match &unwritten {
+                Some(b) => load(b),
+                None => std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| load(&b)),
+            };
             match loaded {
                 Ok(l) => {
                     source = ChunkSource::Disk;
                     chunk = Some(l.chunk);
                 }
                 Err(e) => {
+                    if let Some(files) = &self.files {
+                        files.flush();
+                    }
                     backup_blam(ctx.save_dir, wx, wy, &e);
                     source = ChunkSource::BrandNewAfterError(e);
                 }
             }
         }
-        let mut chunk = match chunk {
+        let chunk = match chunk {
             Some(c) => c,
             None => {
-                let mut env = ChunkLoadEnv {
-                    sprites: ctx.sprites,
-                    fix2x: ctx.fix2x,
-                    rand: ctx.rand,
-                    tables: ctx.object_tables,
-                    settings: ctx.object_settings,
-                    hooks: ctx.object_hooks,
-                    blood_body_parts: ctx.save_tables.blood_body_parts,
+                let Some(i) = self.spare.iter().position(|c| (c.wx, c.wy) == (wx, wy)) else {
+                    self.block = Some(Block { id, source, chunks: BrandNewBlock::new(wx, wy) });
+                    self.build_block(ctx);
+                    return;
                 };
-                let hook = brand_new_hook(&mut ctx.brand_new);
-                if let Some(i) = self.spare.iter().position(|c| (c.wx, c.wy) == (wx, wy)) {
-                    let mut chunk = self.spare.remove(i).expect("a spare chunk");
-                    finish_brand_new(&mut chunk, ctx.meta, &mut env, hook);
-                    chunk
-                } else {
-                    let (chunk, others) =
-                        load_brand_new_cached(ctx.meta, wx, wy, &mut env, hook, &mut self.lots);
-                    for other in others {
-                        let at = (other.wx, other.wy);
-                        let known = self.spare.iter().any(|c| (c.wx, c.wy) == at)
-                            || self.records.values().any(|r| r.loaded && (r.wx, r.wy) == at);
-                        if known {
-                            self.retired_chunks.push(other);
-                        } else {
-                            self.spare.push_back(other);
-                        }
-                    }
-                    let keep = SPARE_ROWS * self.width as usize;
-                    while self.spare.len() > keep {
-                        self.retired_chunks.extend(self.spare.pop_front());
-                    }
-                    chunk
-                }
+                let mut chunk = self.spare.remove(i).expect("a spare chunk");
+                let (meta, mut env, hook) = brand_new_env(ctx);
+                finish_brand_new(&mut chunk, meta, &mut env, hook);
+                chunk
             }
         };
+        self.serve_chunk(id, source, chunk, ctx);
+    }
+
+    /// Goes on with the 2x2 block of a brand new chunk: to its end, or one
+    /// step of it if the game waits.
+    fn build_block(&mut self, ctx: &mut StreamCtx<'_>) {
+        let Some(mut block) = self.block.take() else { return };
+        let (meta, mut env, hook) = brand_new_env(ctx);
+        while block.chunks.load_next(meta, &mut env, &mut self.lots) {
+            if self.by_pieces {
+                self.block = Some(block);
+                return;
+            }
+        }
+        let (chunk, others) = block.chunks.finish(meta, &mut env, hook);
+        for other in others {
+            let at = (other.wx, other.wy);
+            let known = self.spare.iter().any(|c| (c.wx, c.wy) == at)
+                || self.records.values().any(|r| r.loaded && (r.wx, r.wy) == at);
+            if known {
+                self.retired_chunks.push(other);
+            } else {
+                self.spare.push_back(other);
+            }
+        }
+        let keep = SPARE_ROWS * self.width as usize;
+        while self.spare.len() > keep {
+            self.retired_chunks.extend(self.spare.pop_front());
+        }
+        self.serve_chunk(block.id, block.source, chunk, ctx);
+    }
+
+    /// The end of `DoChunkAlways`: the chunk's vehicles, and it waits for
+    /// the main thread.
+    fn serve_chunk(&mut self, id: ChunkId, source: ChunkSource, mut chunk: IsoChunk, ctx: &mut StreamCtx<'_>) {
+        let (wx, wy) = (chunk.wx, chunk.wy);
         self.events.push(StreamEvent::Served { wx, wy, source });
         if let Some(conn) = ctx.vehicles_db.as_deref_mut() {
             let save_ctx = SaveCtx {
@@ -1344,15 +1413,16 @@ impl ChunkStreamer {
             }
             Serve::JobsWithin(n, time) => {
                 let start = std::time::Instant::now();
-                for _ in 0..n {
-                    if !self.thread_loop(players, ctx) {
-                        break;
-                    }
+                self.by_pieces = true;
+                let mut done = 0;
+                while done < n && self.thread_loop(players, ctx) {
+                    done += usize::from(self.block.is_none());
                     let waiting = self.job_list.len() + self.job_queue.len();
                     if waiting <= 3 * self.width as usize && start.elapsed() >= time {
                         break;
                     }
                 }
+                self.by_pieces = false;
             }
             Serve::UntilIdle => while self.thread_loop(players, ctx) {},
         }
@@ -1455,7 +1525,7 @@ impl ChunkStreamer {
                     };
                     let (wx, wy) = (self.records[&id].wx, self.records[&id].wy);
                     if let Some(chunk) = cell.chunks.get(&(wx, wy)) {
-                        Self::save_chunk_file(&mut self.events, wx, wy, chunk, ctx);
+                        Self::save_chunk_file(&mut self.events, self.files.as_deref(), wx, wy, chunk, ctx);
                     }
                 }
             }
@@ -1473,6 +1543,7 @@ impl ChunkStreamer {
         self.job_list.clear();
         self.job_queue.clear();
         self.retired_chunks.extend(self.spare.drain(..));
+        self.retired_chunks.extend(self.block.take().into_iter().flat_map(|b| b.chunks.into_chunks()));
         self.save_now(ctx);
         let w = self.width;
         for m in 0..self.maps.len() {

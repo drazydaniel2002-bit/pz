@@ -224,33 +224,67 @@ pub fn load_brand_new_cached(
     wx: i32,
     wy: i32,
     env: &mut ChunkLoadEnv<'_>,
-    mut gen: Option<&mut dyn BrandNewHook>,
+    gen: Option<&mut dyn BrandNewHook>,
     cache: &mut LotCache,
 ) -> (IsoChunk, Vec<IsoChunk>) {
-    let wx_t = get_corner_of_generation(wx);
-    let wy_t = get_corner_of_generation(wy);
-    let mut chunks = ChunksCache::default();
-    for i in wx_t..wx_t + 2 {
-        for j in wy_t..wy_t + 2 {
-            let mut c = IsoChunk::new(i, j);
-            load_cell_binary_chunk(meta, i, j, &mut c, env, cache);
-            chunks.put(i, j, c);
-        }
+    let mut block = BrandNewBlock::new(wx, wy);
+    while block.load_next(meta, env, cache) {}
+    block.finish(meta, env, gen)
+}
+
+/// [`load_brand_new_cached`] a chunk of the block at a time.
+pub struct BrandNewBlock {
+    wanted: (i32, i32),
+    chunks: ChunksCache,
+}
+
+impl BrandNewBlock {
+    pub fn new(wx: i32, wy: i32) -> Self {
+        BrandNewBlock { wanted: (wx, wy), chunks: ChunksCache::default() }
     }
-    if let Some(g) = gen.as_deref_mut() {
-        if g.do_worldgen() {
-            g.generate_chunks(&mut chunks, meta, env);
+
+    /// Loads one more from the map files. Whether there was one left.
+    pub fn load_next(&mut self, meta: &IsoMetaGrid, env: &mut ChunkLoadEnv<'_>, cache: &mut LotCache) -> bool {
+        let n = self.chunks.order.len() as i32;
+        if n == 4 {
+            return false;
         }
+        let (wx, wy) = self.wanted;
+        let (i, j) = (get_corner_of_generation(wx) + n / 2, get_corner_of_generation(wy) + n % 2);
+        let mut c = IsoChunk::new(i, j);
+        load_cell_binary_chunk(meta, i, j, &mut c, env, cache);
+        self.chunks.put(i, j, c);
+        true
     }
-    let mut this = chunks.chunks.remove(&(wx, wy)).expect("requested chunk");
-    finish_brand_new(&mut this, meta, env, gen);
-    let others = chunks
-        .order
-        .iter()
-        .filter(|&&k| k != (wx, wy))
-        .map(|k| chunks.chunks.remove(k).expect("cached chunk"))
-        .collect();
-    (this, others)
+
+    /// With the four loaded, the rest of it: the wanted chunk and the others.
+    pub fn finish(
+        self,
+        meta: &IsoMetaGrid,
+        env: &mut ChunkLoadEnv<'_>,
+        mut gen: Option<&mut dyn BrandNewHook>,
+    ) -> (IsoChunk, Vec<IsoChunk>) {
+        let BrandNewBlock { wanted, mut chunks } = self;
+        if let Some(g) = gen.as_deref_mut() {
+            if g.do_worldgen() {
+                g.generate_chunks(&mut chunks, meta, env);
+            }
+        }
+        let mut this = chunks.chunks.remove(&wanted).expect("requested chunk");
+        finish_brand_new(&mut this, meta, env, gen);
+        let others = chunks
+            .order
+            .iter()
+            .filter(|&&k| k != wanted)
+            .map(|k| chunks.chunks.remove(k).expect("cached chunk"))
+            .collect();
+        (this, others)
+    }
+
+    /// The chunks loaded so far, of a block nobody wants any more.
+    pub fn into_chunks(self) -> impl Iterator<Item = IsoChunk> {
+        self.chunks.chunks.into_values()
+    }
 }
 
 /// What only the requested chunk of the block gets: the basements placed

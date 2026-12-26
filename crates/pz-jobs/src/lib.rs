@@ -10,6 +10,8 @@
 //!   caller works too, so with every helper busy, or on a computer with one
 //!   core, it is a plain loop.
 
+pub mod files;
+
 use std::collections::VecDeque;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering};

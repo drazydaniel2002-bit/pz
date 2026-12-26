@@ -1024,3 +1024,73 @@ fn a_block_is_built_once_for_its_four_chunks() {
     s.update(&at(13), Serve::JobsWithin(100, Default::default()), &mut cell, &mut f.ctx());
     assert_eq!((made(&f, "generate"), made(&f, "basements")), (3, 10));
 }
+
+/// With the map built a piece per frame, and the chunks written by a thread:
+/// going anywhere ends with the same map, and what was changed in a chunk is
+/// there when it comes back, in the disk already or not.
+#[test]
+fn a_map_in_pieces_and_saves_in_background() {
+    let mut f = Fixture::new();
+    let mut s = ChunkStreamer::new(1, 5);
+    let files = Arc::new(pz_jobs::files::Files::new().unwrap());
+    s.write_with(files.clone());
+    let mut cell = IsoCell::default();
+    s.load_world(10, 10, &mut cell, &mut f.ctx());
+    let none = Serve::JobsWithin(4, std::time::Duration::ZERO);
+    let mut marks = HashMap::new();
+    let mut random = 7u32;
+    let mut next = |n: u32| {
+        random = random.wrapping_mul(1_103_515_245).wrapping_add(12345);
+        (random >> 16) % n
+    };
+    let (mut x, mut y) = (84.0f32, 84.0f32);
+    let mut halfway = 0;
+    for step in 0..400 {
+        // A chunk or so at a time, and back often; and a jump sometimes.
+        let (nx, ny) = match next(20) {
+            0 => ((40 + next(400)) as f32, (40 + next(400)) as f32),
+            1..=9 => (x + 8.0, y),
+            10..=14 => (x - 8.0, y),
+            15..=17 => (x, y + 8.0),
+            _ => (x, y - 8.0),
+        };
+        let (nx, ny) = (nx.clamp(40.0, 460.0), ny.clamp(40.0, 460.0));
+        let mut p = PlayerPos::moved(x, y, nx, ny);
+        (x, y) = (nx, ny);
+        for _ in 0..next(9) + 1 {
+            s.update(&[Some(p)], none, &mut cell, &mut f.ctx());
+            p = PlayerPos::at(x, y);
+            halfway += usize::from(s.block.is_some());
+        }
+        if next(3) == 0 {
+            while s.is_busy() || s.pending_hand_offs() > 0 {
+                s.update(&[Some(p)], none, &mut cell, &mut f.ctx());
+            }
+            assert_eq!(cell.chunks.len(), 25, "step {step}");
+            assert!(grid(&s, 0).iter().flatten().all(|c| cell.chunks.contains_key(&c.unwrap())));
+            for (at, chunk) in &cell.chunks {
+                assert_eq!(chunk.saved.loot_respawn_hour, marks.get(at).copied().unwrap_or(7), "step {step}, {at:?}");
+            }
+            let at = grid(&s, 0)[2][2].unwrap();
+            cell.chunks.get_mut(&at).unwrap().saved.loot_respawn_hour = 100 + step;
+            marks.insert(at, 100 + step);
+        }
+        let failed: Vec<_> = s.take_events().into_iter().filter(|e| matches!(e, StreamEvent::SaveFailed { .. })).collect();
+        assert!(failed.is_empty(), "{failed:?}");
+        s.take_retired_chunks();
+    }
+    assert!(halfway > 100, "{halfway}");
+    s.wait_for_saves(&mut f.ctx());
+    s.save_chunk_maps(&cell, &mut f.ctx());
+    files.flush();
+    assert!(files.take_errors().is_empty());
+    assert!(marks.len() > 50);
+    for (at, mark) in &marks {
+        assert_eq!(f.saved_mark(at.0, at.1), Some(*mark), "{at:?}");
+    }
+    // Leaving with one halfway.
+    s.update(&[Some(PlayerPos::moved(x, y, x + 24.0, y))], none, &mut cell, &mut f.ctx());
+    assert!(s.is_busy());
+    s.stop(&mut cell, &mut f.ctx());
+    assert!(!s.is_busy() && cell.chunks.is_empty());
+}

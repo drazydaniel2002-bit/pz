@@ -21,15 +21,16 @@
 //! No file locks are taken: the database must not be written by another
 //! process at the same time.
 
+use crate::disk::{self, Batch, Disk};
 use crate::{be32, Error, Header, Result, TextEncoding};
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{File, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-const JOURNAL_MAGIC: [u8; 8] = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
+pub(crate) const JOURNAL_MAGIC: [u8; 8] = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
 /// Sector size recorded in journals this pager writes.
-const SECTOR: usize = 512;
+pub(crate) const SECTOR: usize = 512;
 /// `PENDING_BYTE`: the page holding this offset is never used.
 const PENDING_BYTE: u64 = 0x4000_0000;
 /// `SQLITE_VERSION_NUMBER` written at offset 96 (the sqlite-jdbc build the
@@ -38,7 +39,7 @@ pub const VERSION_NUMBER: u32 = 3_048_000;
 /// Page size of new databases (`SQLITE_DEFAULT_PAGE_SIZE`).
 pub const DEFAULT_PAGE_SIZE: u32 = 4096;
 
-fn put32(b: &mut [u8], at: usize, v: u32) {
+pub(crate) fn put32(b: &mut [u8], at: usize, v: u32) {
     b[at..at + 4].copy_from_slice(&v.to_be_bytes());
 }
 
@@ -57,7 +58,7 @@ fn check_write_format(header: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn journal_path(path: &Path) -> PathBuf {
+pub(crate) fn journal_path(path: &Path) -> PathBuf {
     let mut j = path.as_os_str().to_owned();
     j.push("-journal");
     PathBuf::from(j)
@@ -65,7 +66,7 @@ fn journal_path(path: &Path) -> PathBuf {
 
 /// Journal page checksum (`pager_cksum`): the nonce plus every 200th byte
 /// counted back from `page_size - 200`.
-fn cksum(nonce: u32, data: &[u8]) -> u32 {
+pub(crate) fn cksum(nonce: u32, data: &[u8]) -> u32 {
     let mut c = nonce;
     let mut i = data.len() as isize - 200;
     while i > 0 {
@@ -75,7 +76,7 @@ fn cksum(nonce: u32, data: &[u8]) -> u32 {
     c
 }
 
-fn nonce() -> u32 {
+pub(crate) fn nonce() -> u32 {
     use std::hash::{BuildHasher, Hasher};
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
     h.write_u128(
@@ -93,7 +94,7 @@ fn read_at(f: &mut File, off: u64, buf: &mut [u8]) -> std::io::Result<usize> {
 
 /// Plays back a hot journal into `db` (`pager_playback` for a hot
 /// journal). Returns whether anything was rolled back.
-fn playback(db: &mut File, jpath: &Path) -> Result<bool> {
+pub(crate) fn playback(db: &mut File, jpath: &Path) -> Result<bool> {
     let mut j = match File::open(jpath) {
         Ok(j) => j,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
@@ -178,7 +179,7 @@ fn finish_journal(jpath: &Path) -> Result<()> {
 }
 
 /// Syncs the directory holding `path` so a new directory entry survives.
-fn sync_dir(path: &Path) {
+pub(crate) fn sync_dir(path: &Path) {
     if let Some(dir) = path.parent() {
         let dir = if dir.as_os_str().is_empty() {
             Path::new(".")
@@ -219,6 +220,8 @@ pub(crate) struct Pager {
     /// Pages changed by the open transaction.
     dirty: BTreeMap<u32, Vec<u8>>,
     pub journal_mode: JournalMode,
+    /// The thread that writes, if commits do not wait for the file.
+    disk: Option<Disk>,
 }
 
 impl Pager {
@@ -253,6 +256,7 @@ impl Pager {
             clean: HashMap::new(),
             dirty: BTreeMap::new(),
             journal_mode: JournalMode::Delete,
+            disk: None,
         };
         if len > 0 {
             let mut b = vec![0u8; 100];
@@ -454,7 +458,7 @@ impl Pager {
             return Ok(());
         }
         let r = self.commit_inner();
-        if r.is_err() {
+        if r.is_err() && self.disk.is_none() {
             // The journal (if written) still holds the original pages; the
             // next open rolls it back. Forget the cached file contents.
             self.clean.clear();
@@ -473,82 +477,53 @@ impl Pager {
         put32(h, 92, counter);
         put32(h, 96, VERSION_NUMBER);
 
-        let size = self.page_size as usize;
-        let jpath = journal_path(&self.path);
-        let journaled: Vec<u32> = self
-            .dirty
-            .keys()
-            .copied()
-            .filter(|&p| p <= self.db_size)
-            .collect();
-        let new_journal = !jpath.exists();
-        let mut j = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&jpath)?;
-        let nonce = nonce();
-        let mut buf = vec![0u8; SECTOR.max(28)];
-        buf[..8].copy_from_slice(&JOURNAL_MAGIC);
-        put32(&mut buf, 8, journaled.len() as u32);
-        put32(&mut buf, 12, nonce);
-        put32(&mut buf, 16, self.db_size);
-        put32(&mut buf, 20, SECTOR as u32);
-        put32(&mut buf, 24, self.page_size);
-        for &pg in &journaled {
-            self.load_clean(pg)?;
-            let orig = &self.clean[&pg];
-            buf.extend_from_slice(&pg.to_be_bytes());
-            buf.extend_from_slice(orig);
-            buf.extend_from_slice(&cksum(nonce, orig).to_be_bytes());
+        let mut old = BTreeMap::new();
+        let changed: Vec<u32> = self.dirty.keys().copied().filter(|&p| p <= self.db_size).collect();
+        for page in changed {
+            self.load_clean(page)?;
+            old.insert(page, self.clean[&page].clone());
         }
-        j.write_all(&buf)?;
-        j.sync_all()?;
-        if new_journal {
-            sync_dir(&jpath);
+        let mut batch = Batch {
+            page_size: self.page_size,
+            journal_mode: self.journal_mode,
+            old_size: self.db_size,
+            new_size: self.npages,
+            old,
+            new: BTreeMap::new(),
+        };
+        if let Some(disk) = &self.disk {
+            // The pages are committed either way: the thread keeps them.
+            batch.new = self.dirty.clone();
+            let earlier = disk.commit(batch);
+            self.committed();
+            return earlier;
         }
+        batch.new = std::mem::take(&mut self.dirty);
+        let r = disk::write(&mut self.file, &self.path, &batch);
+        self.dirty = batch.new;
+        r?;
+        self.committed();
+        Ok(())
+    }
 
-        for (i, (&pg, data)) in self.dirty.iter().enumerate() {
-            #[cfg(test)]
-            if CRASH_AFTER.with(|c| c.get()) == Some(i) {
-                return Err(Error::Io(std::io::Error::other("simulated crash")));
-            }
-            #[cfg(not(test))]
-            let _ = i;
-            self.file
-                .seek(SeekFrom::Start(u64::from(pg - 1) * size as u64))?;
-            self.file.write_all(data)?;
-        }
-        let want = u64::from(self.npages) * size as u64;
-        if self.file.metadata()?.len() != want {
-            self.file.set_len(want)?;
-        }
-        self.file.sync_all()?;
-
-        // Commit point.
-        match self.journal_mode {
-            JournalMode::Truncate => {
-                j.set_len(0)?;
-                j.sync_all()?;
-                drop(j);
-            }
-            JournalMode::Persist => {
-                j.seek(SeekFrom::Start(0))?;
-                j.write_all(&[0u8; 28])?;
-                j.sync_all()?;
-                drop(j);
-            }
-            JournalMode::Delete => {
-                drop(j);
-                std::fs::remove_file(&jpath)?;
-            }
-        }
-
+    /// The open transaction is what the file holds, or will.
+    fn committed(&mut self) {
         self.db_size = self.npages;
         let dirty = std::mem::take(&mut self.dirty);
         self.clean.extend(dirty);
+    }
+
+    /// Commits are written by a thread of their own from now on.
+    pub fn go_to_background(&mut self) -> Result<()> {
+        if self.disk.is_none() {
+            self.disk = Some(Disk::go_to_background(&self.path)?);
+        }
         Ok(())
+    }
+
+    /// Waits until every commit is in the file.
+    pub fn flush(&mut self) -> Result<()> {
+        self.disk.as_ref().map_or(Ok(()), Disk::flush)
     }
 }
 

@@ -3139,6 +3139,9 @@ impl IsoWorld {
     /// chunk that was handed off (`doLoadGridsquare`: the population, the
     /// pathfinder, the renderer) or left the world (`removeFromWorld`).
     pub fn hand_off_events(&mut self) {
+        for (path, e) in self.files.as_ref().map(|f| f.take_errors()).unwrap_or_default() {
+            self.log_update_error(format!("saving {}: {e}", path.display()));
+        }
         let Some(events) = self.streamer.as_mut().map(|s| s.take_events()) else {
             return;
         };
@@ -3182,6 +3185,7 @@ impl IsoWorld {
             meta_world,
             spawned_zones,
             uuids,
+            files,
             ..
         } = self;
         let result = with_world(|w| {
@@ -3199,6 +3203,7 @@ impl IsoWorld {
                 uuids,
                 game_time: &gt,
                 core: &core,
+                files: files.as_deref(),
             };
             Some(pz_lua_api::world_save::hot_save_ancillary_actual(&mut hs))
         });
@@ -4282,6 +4287,8 @@ impl IsoWorld {
         if let Some(rds) = pz_lua_api::bind_randomized_world::snapshot_unique_rds_spawned() {
             self.meta_world.unique_rds_spawned = rds;
         }
+        // The hot saves before this one hold older versions of its files.
+        self.wait_for_files();
         let report = match with_save_game(self, sandbox, can_save_players, None, |g| save_game_before_event(g)) {
             Some(Ok(mut report)) => {
                 if report.saved {
@@ -4291,6 +4298,7 @@ impl IsoWorld {
                         s.save_chunk_maps(cell, ctx);
                     });
                     self.hand_off_events();
+                    self.wait_for_files();
                     let sim = FrameSim::capture();
                     let reanimated = self.reanimated_players_to_save(&sim);
                     let mut hooks = QuitSaveHooks { capture: thumbnail };
@@ -4338,6 +4346,15 @@ impl IsoWorld {
         Ok(report)
     }
 
+    /// Until what was saved in background is in the disk.
+    fn wait_for_files(&mut self) {
+        let Some(files) = self.files.as_ref() else { return };
+        files.flush();
+        for (path, e) in files.take_errors() {
+            self.log_update_error(format!("saving {}: {e}", path.display()));
+        }
+    }
+
     /// The stops of `IngameState.exit`: `WorldStreamer.stop` (the queued
     /// saves, then every chunk's `removeFromWorld`),
     /// `ZombiePopulationManager.stop`, the pathfinder, then
@@ -4370,6 +4387,7 @@ impl IsoWorld {
         pz_inventory::component_host::retire_components(retired);
         self.with_stream(|s, cell, ctx| s.stop(cell, ctx));
         self.hand_off_events();
+        self.wait_for_files();
         // TODO(port): `LightingThread.stop`, `AnimalPopulationManager.stop`,
         // `AnimalInstanceManager.stop`, `IsoPuddles.freeHMTextureBuffer`.
         if let Some(p) = self.population.as_mut() {

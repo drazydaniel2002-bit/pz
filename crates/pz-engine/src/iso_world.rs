@@ -184,6 +184,9 @@ pub struct IsoWorld {
     pub streamer: Option<ChunkStreamer>,
     /// How long the map may take of a frame to follow the players.
     pub(crate) streamer_time: Option<std::time::Duration>,
+    /// The thread that writes the chunks and the hot save (`None`: the game
+    /// waits for the disk).
+    pub(crate) files: Option<std::sync::Arc<pz_jobs::files::Files>>,
     /// A failed native activation stops subsequent handoffs and retains the
     /// actual cursor/receiver for diagnostics and an explicit load abort.
     pub failed_chunk_activation:
@@ -371,6 +374,7 @@ impl IsoWorld {
             item_configurator: pz_inventory::item_configurator::ItemConfigurator::new(),
             streamer: None,
             streamer_time: crate::world_update::STREAMER_TIME_PER_FRAME,
+            files: None,
             failed_chunk_activation: None,
             meta_world: MetaWorld::default(),
             spawned_zones: SpawnedZombieZones::default(),
@@ -688,6 +692,20 @@ impl IsoWorld {
         }
     }
 
+    /// What is saved while playing goes to the disk from threads of its own:
+    /// the original writes the chunks, the cars and the player from its
+    /// streamer thread. Without them (the system refuses a thread) the game
+    /// waits for the disk.
+    pub(crate) fn save_in_background(&mut self) {
+        match pz_jobs::files::Files::new() {
+            Ok(files) => self.files = Some(std::sync::Arc::new(files)),
+            Err(e) => self.log_error(format!("saving in background: {e}")),
+        }
+        if let Some(Err(e)) = self.vehicles.conn.as_mut().map(|c| c.commit_in_background()) {
+            self.log_error(format!("vehicles.db: {e}"));
+        }
+    }
+
     /// `IsoWorld.init()` on the loader (`GameLoadingState`'s
     /// `runInner`, between `IsoWorld.instance = new IsoWorld()` and
     /// `OnGameTimeLoaded`). Returns `Err` where the original throws out of
@@ -785,6 +803,9 @@ impl IsoWorld {
             if let Err(e) = self.vehicles.create(&self.save_dir.to_string_lossy()) {
                 self.log_error(format!("VehiclesDB2.init: {e}"));
             }
+        }
+        if !no_save && self.streamer_time.is_some() {
+            self.save_in_background();
         }
         println!("triggerEvent OnInitWorld");
         lua.trigger_event("OnInitWorld", &[]);
@@ -1026,7 +1047,13 @@ impl IsoWorld {
         let save_dir = self.save_dir.to_string_lossy().into_owned();
         let is_player_alive = pz_lua_api::savefile::is_player_alive(no_save, &save_dir, 1);
         // `PlayerDB.setAllow(true)`.
-        self.player_db = Some(PlayerDb::new(no_save, &save_dir));
+        let mut player_db = PlayerDb::new(no_save, &save_dir);
+        if self.files.is_some() {
+            if let Some(Err(e)) = player_db.store.conn.as_mut().map(|c| c.commit_in_background()) {
+                self.log_error(format!("players.db: {e}"));
+            }
+        }
+        self.player_db = Some(player_db);
         let load_character;
         if is_player_alive {
             load_character = true;
@@ -1087,6 +1114,9 @@ impl IsoWorld {
             .as_mut()
             .unwrap()
             .set_deferred_world_activation(true);
+        if let (Some(streamer), Some(files)) = (&mut self.streamer, &self.files) {
+            streamer.write_with(files.clone());
+        }
         set_cell(Some(IsoCell::default()));
         with_world(|w| {
             if let Some(items) = &self.items {

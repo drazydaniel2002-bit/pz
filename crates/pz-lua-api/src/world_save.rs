@@ -545,6 +545,8 @@ pub struct HotSave<'a> {
     pub uuids: &'a mut dyn UuidSource,
     pub game_time: &'a GameTime,
     pub core: &'a Core,
+    /// The thread that writes the files, if the game does not wait for it.
+    pub files: Option<&'a pz_jobs::files::Files>,
 }
 
 /// The part of `ChunkSaveWorker.HotsaveAncilliarySystems` this crate can
@@ -591,6 +593,10 @@ pub fn hot_save_ancillary_actual(h: &mut HotSave<'_>) -> HostResult<Vec<String>>
     }
     if !h.no_save {
         for (name, bytes) in files {
+            if let Some(files) = h.files {
+                files.write(h.save_dir.join(name), bytes);
+                continue;
+            }
             if let Err(e) = write(h.save_dir, &name, &bytes) {
                 errors.push(format!("{name}: {e}"));
             }

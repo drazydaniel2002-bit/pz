@@ -198,7 +198,7 @@ fn actual_hot_save_host_failure_escapes_before_any_buffer_is_written() {
     let error = hot_save_ancillary_actual(&mut HotSave {
         save_dir: &d.0, no_save: false, meta: &mut w.meta,
         meta_world: &w.meta_world, spawned_zones: &w.spawned,
-        uuids: &mut w.uuids, game_time: &w.gt, core: &w.core,
+        uuids: &mut w.uuids, game_time: &w.gt, core: &w.core, files: None,
     }).unwrap_err();
     assert!(matches!(error, pz_entity::runtime_load::RuntimeHostError::Borrowed(_)));
     assert!(d.names().is_empty());
@@ -387,6 +387,7 @@ fn hot_save_writes_meta_zones_and_time_unless_saving_is_off() {
             uuids: &mut w.uuids,
             game_time: &w.gt,
             core: &w.core,
+            files: None,
         };
         assert!(hot_save_ancillary(&mut h).is_empty());
         if no_save {

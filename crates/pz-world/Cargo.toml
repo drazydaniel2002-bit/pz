@@ -19,6 +19,7 @@ pz-classfile.workspace = true
 pz-entity.workspace = true
 pz-scripts.workspace = true
 pz-sqlite.workspace = true
+pz-jobs.workspace = true
 quick-xml.workspace = true
 
 [dev-dependencies]

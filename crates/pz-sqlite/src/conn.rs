@@ -114,6 +114,19 @@ impl Connection {
         self.pager.commit()
     }
 
+    /// From now on a thread writes the commits, and they do not wait for the
+    /// disk. What a commit returns is then the failure of an earlier one,
+    /// whose changes are tried again with the next. The file has them all
+    /// after [`Connection::flush`], or once the connection is dropped.
+    pub fn commit_in_background(&mut self) -> Result<()> {
+        self.pager.go_to_background()
+    }
+
+    /// Waits until every commit is in the file.
+    pub fn flush(&mut self) -> Result<()> {
+        self.pager.flush()
+    }
+
     /// Discards pending changes (`Connection.rollback`).
     pub fn rollback(&mut self) {
         self.pager.rollback();
