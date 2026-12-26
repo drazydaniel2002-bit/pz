@@ -116,7 +116,7 @@ pub(crate) fn aim_of(c: &LuaGameCharacter, ctx: &dyn pz_characters::SimContext) 
         driver: seat == 0,
         seat_container_weight: v
             .part_for_seat_container(seat)
-            .and_then(|p| p.st().container.as_ref().map(|c| c.get_contents_weight())),
+            .and_then(|p| p.st().container.as_ref().map(|c| c.borrow().get_contents_weight())),
         inventory_weight: c.capacity_weight(&sm, ctx),
         speed_kmh: v.current_speed_kmh(),
     })

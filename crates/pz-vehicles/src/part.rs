@@ -12,7 +12,8 @@ use crate::jmath::{lerp, Vector3f};
 use crate::rand;
 use crate::vehicle::BaseVehicle;
 use pz_inventory::device::DeviceData;
-use pz_inventory::{ComponentBlob, ItemContainer, SavedItem};
+use pz_inventory::shared::ContainerRef;
+use pz_inventory::{ComponentBlob, SavedItem};
 use pz_kahlua::{TableRef, Value};
 use pz_scripts::objects::vehicles::{Model, Part as ScriptPart};
 use std::cell::{Ref, RefCell, RefMut};
@@ -80,7 +81,8 @@ pub struct PartState {
     pub created: bool,
     pub part_id: Option<String>,
     pub script_part: Option<Rc<ScriptPart>>,
-    pub container: Option<ItemContainer>,
+    /// `container`, with its live items.
+    pub container: Option<ContainerRef>,
     pub item: Option<PartItem>,
     pub mod_data: Option<TableRef>,
     pub last_updated: f32,
@@ -321,7 +323,7 @@ impl VehiclePart {
         let occupied = self.is_occupied_seat();
         let st = self.st();
         if let Some(c) = &st.container {
-            return items::container_capacity(c, occupied);
+            return items::container_capacity(&c.borrow(), occupied);
         }
         let sp = st.script_part.as_ref().unwrap();
         let sc = sp.container.as_ref().unwrap();
@@ -351,8 +353,8 @@ impl VehiclePart {
         if !self.is_container() {
             return;
         }
-        if let Some(c) = self.st_mut().container.as_mut() {
-            c.capacity = cap;
+        if let Some(c) = &self.st().container {
+            c.borrow_mut().capacity = cap;
         }
     }
 
@@ -547,8 +549,8 @@ impl VehiclePart {
             .as_ref()
             .is_some_and(|p| p.id.as_deref() == Some("TrailerTrunk"));
         if trailer {
-            if let Some(c) = self.st_mut().container.as_mut() {
-                c.capacity = 80.max(condition);
+            if let Some(c) = &self.st().container {
+                c.borrow_mut().capacity = 80.max(condition);
             }
         }
     }

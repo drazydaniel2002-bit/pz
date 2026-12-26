@@ -111,7 +111,7 @@ pub(super) fn register(b: &ClassBuilder) {
     vmethod!(b, "getTotalContainerItemWeight", |v, c| f(v
         .parts()
         .iter()
-        .filter_map(|p| p.st().container.as_ref().map(pz_vehicles::items::capacity_weight))
+        .filter_map(|p| p.st().container.as_ref().map(|c| pz_vehicles::items::capacity_weight(&c.borrow())))
         .sum::<f32>()));
     vmethod!(b, "getNearestVehiclePart", |v, c| {
         let (x, y) = (num_arg(c, 1) as f32, num_arg(c, 2) as f32);

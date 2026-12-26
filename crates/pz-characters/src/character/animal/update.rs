@@ -13,6 +13,9 @@ use crate::character::state::{StateCx, StateRegistry};
 use crate::character::states::ids;
 use crate::character::GameCharacter;
 
+/// Beyond this a zombie is nothing to an animal (`behavior.spotted`).
+const SIGHT_OF_ZOMBIES: f32 = 10.0;
+
 impl<I: 'static> GameCharacter<I> {
     /// `IsoAnimal.update()`.
     pub fn update_animal(
@@ -28,7 +31,7 @@ impl<I: 'static> GameCharacter<I> {
             self.animal_reattach_back_to_hook(cx);
             // ensureCorrectSkin (rendering).
             if cx.ctx.is_server() {
-                if let Some(h) = cx.world.animal_host(self.id) {
+                if let Some(mut h) = cx.world.animal_host(self.id) {
                     h.world.instance_manager_update();
                 }
             }
@@ -85,12 +88,11 @@ impl<I: 'static> GameCharacter<I> {
         }
         self.animal_behavior_update(cx);
         if cx.has_host_error() { return Ok(()); }
-        if let Some(mut host) = cx.world.animal_host(self.id) {
-            let r = self.with_animal_env(ctx, &mut host, |a, c, env| a.data_update(c, env));
-            if let Some(Err(error)) = r {
-                cx.record_animal_error(error);
-                return Ok(());
-            }
+        let updated = cx.world.animal_host(self.id)
+            .and_then(|mut host| self.with_animal_env(ctx, &mut host, |a, c, env| a.data_update(c, env)));
+        if let Some(Err(error)) = updated {
+            cx.record_animal_error(error);
+            return Ok(());
         }
         if self.is_dead() {
             return Ok(());
@@ -160,7 +162,16 @@ impl<I: 'static> GameCharacter<I> {
     pub fn animal_update_los(&mut self, cx: &mut StateCx<'_, I>) {
         let (x, y, z) = (self.vars.x, self.vars.y, self.vars.z);
         let mut spotted = Vec::new();
-        for id in cx.world.characters_near(x, y, z, f32::MAX) {
+        // A zombie further than ten squares does nothing to an animal but
+        // count: with a horde around, only their number is asked for.
+        let mut near = cx.world.characters_near(x, y, z, SIGHT_OF_ZOMBIES);
+        let mut far = cx.world.zombies_on_level(z);
+        for p in cx.world.players() {
+            if !near.contains(&p) {
+                near.push(p);
+            }
+        }
+        for id in near {
             if id == self.id {
                 continue;
             }
@@ -180,6 +191,7 @@ impl<I: 'static> GameCharacter<I> {
             }
             if o.is_zombie() {
                 spotted.push(Spotted { chr: id, dist });
+                far -= 1;
             }
             // instanceof IsoPlayer and not IsoAnimal.
             if o.is_player() && !o.is_ghost_mode(cx.ctx) {
@@ -188,6 +200,9 @@ impl<I: 'static> GameCharacter<I> {
         }
         if let Some(f) = self.animal.as_mut() {
             f.spotted = spotted.clone();
+        }
+        if far > 0 {
+            self.behavior_far_zombies(far as f32, cx);
         }
         for s in spotted {
             self.behavior_spotted(s.chr, s.dist, cx);
@@ -208,7 +223,7 @@ impl<I: 'static> GameCharacter<I> {
             self.update_player_after_actions(out, cx)?;
         }
         if cx.has_host_error() { return Ok(()); }
-        if let Some(host) = cx.world.animal_host(self.id) {
+        if let Some(mut host) = cx.world.animal_host(self.id) {
             host.world.instance_manager_update();
         }
         Ok(())

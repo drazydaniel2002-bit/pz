@@ -143,7 +143,7 @@ impl StateWorld<i32> for World<'_> {
     fn animal_host(&mut self, _chr: i32) -> Option<AnimalHost<'_>> {
         Some(AnimalHost {
             defs: self.defs,
-            world: &mut self.created,
+            world: (&mut self.created).into(),
         })
     }
 }

@@ -92,7 +92,7 @@ impl BaseVehicle {
     pub fn is_seat_holding_items(&self, seat: i32) -> bool {
         self.part_for_seat_container(seat)
             .and_then(|p| p.st().container.clone())
-            .is_some_and(|c| !c.items.is_empty())
+            .is_some_and(|c| !c.borrow().is_empty())
     }
 
     /// `isSeatOccupied(seat)`: items lie on it, or someone sits there.

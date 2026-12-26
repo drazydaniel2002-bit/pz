@@ -29,6 +29,7 @@
 
 pub mod actions;
 pub mod behavior;
+pub mod hurt;
 pub mod save;
 pub mod update;
 
@@ -229,7 +230,38 @@ pub fn ordered_stat_decls(stats: &CharacterStats) -> ScriptResult<Rc<[CharacterS
 /// `pz-animals`' world bound to this animal.
 pub struct AnimalHost<'a> {
     pub defs: &'a AnimalDefinitionTables,
-    pub world: &'a mut dyn AnimalWorld,
+    pub world: AnimalWorldRef<'a>,
+}
+
+/// The animal's world: somebody else's, or a view of it made for one call.
+pub enum AnimalWorldRef<'a> {
+    Borrowed(&'a mut dyn AnimalWorld),
+    Made(Box<dyn AnimalWorld + 'a>),
+}
+
+impl<'a, W: AnimalWorld> From<&'a mut W> for AnimalWorldRef<'a> {
+    fn from(world: &'a mut W) -> Self {
+        AnimalWorldRef::Borrowed(world)
+    }
+}
+
+impl<'a> std::ops::Deref for AnimalWorldRef<'a> {
+    type Target = dyn AnimalWorld + 'a;
+    fn deref(&self) -> &Self::Target {
+        match self {
+            AnimalWorldRef::Borrowed(w) => &**w,
+            AnimalWorldRef::Made(w) => &**w,
+        }
+    }
+}
+
+impl std::ops::DerefMut for AnimalWorldRef<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        match self {
+            AnimalWorldRef::Borrowed(w) => &mut **w,
+            AnimalWorldRef::Made(w) => &mut **w,
+        }
+    }
 }
 
 /// `GameTime` as the animal code reads it, from the [`SimContext`].

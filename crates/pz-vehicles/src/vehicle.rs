@@ -19,6 +19,7 @@ use crate::part::{
 use crate::physics::{Bullet, WHEEL_PARAMS};
 use crate::poly::VehiclePoly;
 use crate::rand;
+use pz_inventory::shared::SharedContainer;
 use pz_inventory::ItemContainer;
 use pz_scripts::manager::ScriptManager;
 use pz_scripts::objects::vehicles::{Model, VehicleScript};
@@ -1103,9 +1104,9 @@ impl BaseVehicle {
                         let cont = pst.container.get_or_insert_with(|| {
                             let mut c = ItemContainer::new(Some(&sp_id));
                             c.id = 0;
-                            c
+                            SharedContainer::from_container(c)
                         });
-                        cont.capacity = c.capacity;
+                        cont.borrow_mut().capacity = c.capacity;
                     }
                     _ => pst.container = None,
                 }
@@ -1647,7 +1648,7 @@ impl BaseVehicle {
             .parts
             .borrow()
             .iter()
-            .any(|p| p.st().container.as_ref().is_some_and(|c| !c.explored));
+            .any(|p| p.st().container.as_ref().is_some_and(|c| !c.borrow().explored));
         if any {
             env::events().vehicle_event(self, "randomizeContainers");
         }
@@ -2280,7 +2281,7 @@ impl BaseVehicle {
         for p in self.parts() {
             let st = p.st();
             if let Some(c) = &st.container {
-                plus += items::capacity_weight(c);
+                plus += items::capacity_weight(&c.borrow());
             }
             if let Some(PartItem::Item(i)) = &st.item {
                 plus += items::weight(&i.borrow());

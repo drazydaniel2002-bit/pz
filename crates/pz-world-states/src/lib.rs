@@ -70,6 +70,8 @@ fn near_vehicles(at: (f32, f32, f32), f: impl Fn(&pz_vehicles::BaseVehicle) -> b
 }
 
 mod character_index;
+mod animals;
+pub use animals::AnimalSurroundings;
 
 use std::collections::HashMap;
 
@@ -386,6 +388,42 @@ pub trait StatesEngine {
     /// (`pushedBehind` / `pushedFront`).
     fn fence_collapsed(&mut self, _fence: ObjectRef, _trip: &[i32], _crush: &[i32]) {}
 
+    // ---- animals (the owner of the live animals) ----
+
+    /// The definitions and the animals' own view of `around` for the animal
+    /// `chr`; `None`: no animals.
+    fn animal_host<'a>(
+        &'a mut self,
+        _chr: i32,
+        _around: AnimalSurroundings<'a>,
+    ) -> Option<pz_characters::character::animal::AnimalHost<'a>> {
+        None
+    }
+    /// An animal on a trail walks into squares that are not loaded; true
+    /// when it left the world with its herd.
+    fn animal_left_map(&mut self, _chr: i32) -> bool {
+        false
+    }
+    /// What a hit of the animal takes from a built thing.
+    fn animal_thump_strength(&self, _chr: i32) -> i32 {
+        1
+    }
+    /// The live animals of the cell, in list order.
+    fn cell_animals(&self) -> Vec<i32> {
+        Vec::new()
+    }
+    /// An animal's attack reaches a player: the owner hurts the player
+    /// once the animals have updated.
+    fn animal_hit_player(&mut self, _player: i32, _attack: pz_characters::character::animal::hurt::AnimalAttack) {}
+    /// The character that drives a vehicle.
+    fn vehicle_driver(&self, _vehicle: i16) -> Option<i32> {
+        None
+    }
+    /// The animals a vehicle carries.
+    fn vehicle_animals(&self, _vehicle: i16) -> Vec<i32> {
+        Vec::new()
+    }
+
     // ---- lighting (pz-lighting) ----
 
     /// `square.isCanSee(playerIndex)` (`lighting[playerIndex].bCanSee()`).
@@ -675,6 +713,8 @@ pub struct StatesWorldAdapter<'a> {
     /// The chunks' saved vehicles, from the first question on: none is
     /// added or moved while characters update.
     parked: std::cell::OnceCell<Vec<vehicles::ParkedVehicle>>,
+    /// How many zombies the animals at a height have on their floor.
+    zombies_on_level: Vec<(f32, i32)>,
 }
 
 /// The characters a `pathToCharacter` goal is looked up in: the list the
@@ -775,6 +815,7 @@ impl<'a> StatesWorldAdapter<'a> {
             path: None,
             bits_tables: None,
             parked: Default::default(),
+            zombies_on_level: Vec::new(),
         }
     }
 
@@ -1338,6 +1379,83 @@ impl<I: 'static> StateWorld<I> for StatesWorldAdapter<'_> {
     }
 
     /// `isFree(true)`.
+    fn virtualize_animal_if_unloaded(&mut self, chr: i32, next_x: i32, next_y: i32) -> bool {
+        self.animal_leaves_map(chr, next_x, next_y)
+    }
+    fn animal_host(&mut self, chr: i32) -> Option<pz_characters::character::animal::AnimalHost<'_>> {
+        let actor = self.updating.iter().rev().find(|t| t.id == chr).copied();
+        self.engine.animal_host(
+            chr,
+            AnimalSurroundings {
+                cell: &mut *self.cell,
+                meta: self.meta,
+                sprites: &mut *self.sprites,
+                characters: self.characters.as_deref_mut(),
+                actor,
+            },
+        )
+    }
+    fn square_is_free_ignoring_characters(&self, sq: (i32, i32, i32)) -> bool {
+        self.free_ignoring_characters(sq)
+    }
+    fn is_blocked_to(&self, a: (i32, i32, i32), b: (i32, i32, i32)) -> bool {
+        self.blocked_between(a, b)
+    }
+    fn is_window_to(&self, a: (i32, i32, i32), b: (i32, i32, i32)) -> bool {
+        self.has_window_to(a, b)
+    }
+    fn is_wall_to(&self, a: (i32, i32, i32), b: (i32, i32, i32)) -> bool {
+        self.wall_between(a, b)
+    }
+    fn square_have_roof(&self, sq: (i32, i32, i32)) -> bool {
+        self.has_roof(sq)
+    }
+    fn square_has_solid_trans(&self, sq: (i32, i32, i32)) -> bool {
+        self.has_solid_trans(sq)
+    }
+    fn sound_source_player(&self, source: &pz_audio::world_sound::SoundSource) -> Option<i32> {
+        (source.is_player && !source.is_zombie && !source.is_animal).then_some(source.id as i32)
+    }
+    fn sound_source_is_radio_or_television(&self, source: &pz_audio::world_sound::SoundSource) -> bool {
+        // The other things of a player's base are heard as any noise is.
+        source.is_player_base
+    }
+    fn vehicle_test_collide_animal(&mut self, vehicle: i16, animal: &mut GameCharacter<I>) -> bool {
+        let v = &animal.vars;
+        let Some(kmh) = self.vehicle_hits(vehicle, (v.next_x, v.next_y), (v.x, v.y)) else { return false };
+        let driver = self.engine.vehicle_driver(vehicle);
+        animal.on_animal_hit_by_vehicle(kmh, driver);
+        true
+    }
+    fn vehicle_animals(&self, vehicle: i16) -> Vec<i32> {
+        self.engine.vehicle_animals(vehicle)
+    }
+    fn cell_animals(&self) -> Vec<i32> {
+        self.engine.cell_animals()
+    }
+    fn zombies_on_level(&mut self, z: f32) -> i32 {
+        // No zombie moves while the animals update.
+        if let Some((_, count)) = self.zombies_on_level.iter().find(|(at, _)| *at == z) {
+            return *count;
+        }
+        let list = self.characters.as_deref().and_then(|c| c.downcast_ref::<CharacterList<I>>());
+        let count = list.map_or(0, |l| l.iter().filter(|c| c.counts_for_animals(z)).count() as i32);
+        self.zombies_on_level.push((z, count));
+        count
+    }
+    fn animal_hit_player(&mut self, player: i32, animal: &mut GameCharacter<I>, damage: f32) {
+        self.engine.animal_hit_player(player, pz_characters::character::animal::hurt::AnimalAttack {
+            damage,
+            from: (animal.vars.x, animal.vars.y),
+            attacker: animal.id,
+        });
+    }
+    fn thumpable_animal_hit(&mut self, obj: ObjectRef, animal: i32) -> (bool, bool) {
+        self.animal_hits_thumpable(obj, animal)
+    }
+    fn object_damage(&mut self, obj: ObjectRef, damage: f32) {
+        self.animal_damages(obj, damage)
+    }
     fn square_is_free(&self, sq: (i32, i32, i32)) -> bool {
         let Some(s) = self.at(sq) else { return false };
         !self.engine.has_moving_objects(sq) && self.env().is_free(&s.borrow())

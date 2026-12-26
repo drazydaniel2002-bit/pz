@@ -749,6 +749,12 @@ pub trait StateWorld<I> {
     fn vehicle_animals(&self, _vehicle: i16) -> Vec<i32> {
         Vec::new()
     }
+    /// The cell's zombies within one floor of `z`, on a loaded square and
+    /// not brought back only to be grappled (`IsoAnimal.updateLOS` calls
+    /// `spotted` for each).
+    fn zombies_on_level(&mut self, _z: f32) -> i32 {
+        0
+    }
     /// `getCell().getAnimals()` (character ids).
     fn cell_animals(&self) -> Vec<i32> {
         Vec::new()

@@ -739,7 +739,7 @@ impl<I: 'static> GameCharacter<I> {
         let done = cx
             .world
             .animal_host(self.id)
-            .is_some_and(|h| h.world.reattach_to_hook(sq));
+            .is_some_and(|mut h| h.world.reattach_to_hook(sq));
         if done {
             let a = &mut self.af_mut().animal;
             a.attach_back_to_hook_x = 0;
@@ -1031,7 +1031,7 @@ impl<I: 'static> GameCharacter<I> {
                         let x = sq.0 as f32 + cx.ctx.rand_next_float(-0.8, 0.8);
                         let y = sq.1 as f32 + cx.ctx.rand_next_float(-0.8, 0.8);
                         let k = cx.ctx.rand_next(8);
-                        if let Some(h) = cx.world.animal_host(self.id) {
+                        if let Some(mut h) = cx.world.animal_host(self.id) {
                             h.world.add_blood_splat(
                                 square_ref(sq.0, sq.1, sq.2),
                                 x,

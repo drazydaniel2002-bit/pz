@@ -72,7 +72,7 @@ impl StateWorld<i32> for World<'_> {
     fn animal_host(&mut self, _chr: i32) -> Option<AnimalHost<'_>> {
         Some(AnimalHost {
             defs: &self.defs,
-            world: &mut self.rec,
+            world: (&mut self.rec).into(),
         })
     }
     fn characters_near(&self, _x: f32, _y: f32, _z: f32, _r: f32) -> Vec<i32> {
@@ -320,7 +320,7 @@ fn remove_from_world_calls_the_population_hooks() {
     let defs = AnimalDefinitionTables::default();
     let mut host = AnimalHost {
         defs: &defs,
-        world: &mut rec,
+        world: (&mut rec).into(),
     };
     c.animal_remove_from_world(&mut host);
     let a = &c.animal_fields().unwrap().animal;
@@ -439,7 +439,7 @@ fn actual_eat_state_keeps_failed_ground_target_and_completed_animation_prefix() 
     }
     struct FeedWorld { defs: AnimalDefinitionTables, feed: BrokenFeed }
     impl StateWorld<i32> for FeedWorld {
-        fn animal_host(&mut self, _: i32) -> Option<AnimalHost<'_>> { Some(AnimalHost { defs: &self.defs, world: &mut self.feed }) }
+        fn animal_host(&mut self, _: i32) -> Option<AnimalHost<'_>> { Some(AnimalHost { defs: &self.defs, world: (&mut self.feed).into() }) }
     }
     let (sm, chars, mut c) = animal(14);
     c.animal_fields_mut().unwrap().def = Some(defs());
@@ -463,7 +463,7 @@ fn actual_eat_state_keeps_failed_ground_target_and_completed_animation_prefix() 
 fn fertilize_fault_puts_actual_target_back_and_stops_action_reset() {
     struct FertWorld { defs: AnimalDefinitionTables, rec: pz_animals::env::NoWorld, female: Option<Chr> }
     impl StateWorld<i32> for FertWorld {
-        fn animal_host(&mut self, _: i32) -> Option<AnimalHost<'_>> { Some(AnimalHost { defs: &self.defs, world: &mut self.rec }) }
+        fn animal_host(&mut self, _: i32) -> Option<AnimalHost<'_>> { Some(AnimalHost { defs: &self.defs, world: (&mut self.rec).into() }) }
         fn character_mut(&mut self, id: i32) -> Option<&mut Chr> { self.female.as_mut().filter(|c| c.id == id) }
         fn take_character(&mut self, id: i32) -> Option<Box<Chr>> {
             if self.female.as_ref().is_some_and(|c| c.id == id) { self.female.take().map(Box::new) } else { None }

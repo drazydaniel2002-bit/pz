@@ -7,6 +7,7 @@ use crate::jmath::{Quaternionf, Vector3f};
 use crate::part::{PartItem, VehicleDoor, VehicleLight, VehiclePart, VehicleWindow};
 use crate::vehicle::{BaseVehicle, VehicleRef};
 use pz_inventory::lua_table::{LuaKey, LuaTable, LuaValue};
+use pz_inventory::shared::SharedContainer;
 use pz_inventory::SavedItem;
 use pz_kahlua::{TableRef, Value};
 use pz_world::save::vehicle as saved;
@@ -118,7 +119,7 @@ pub fn from_save_with(s: &saved::BaseVehicle, loading: impl FnOnce()) -> Vehicle
             if let Some(c) = &p.container {
                 let mut c = c.clone();
                 c.id = 0;
-                ps.container = Some(c);
+                ps.container = Some(SharedContainer::from_container(c));
             }
             ps.mod_data = p.mod_data.as_ref().map(mod_data_to_lua);
             ps.device_data = p.device_data.clone();
@@ -208,7 +209,7 @@ pub fn part_to_save(p: &VehiclePart) -> saved::VehiclePart {
         PartItem::Item(i) => SavedItem::Item(Box::new(i.borrow().clone())),
         PartItem::Raw(r) => r.clone(),
     });
-    sp.container = ps.container.clone();
+    sp.container = ps.container.as_ref().map(|c| c.borrow().to_container());
     sp.mod_data = ps.mod_data.as_ref().map(lua_to_mod_data);
     sp.device_data = ps.device_data.clone();
     sp.light = ps.light.as_ref().map(|l| saved::VehicleLight {

@@ -521,7 +521,7 @@ impl<I: 'static> GameCharacter<I> {
         let Some(own) = self.own_square() else {
             return;
         };
-        let added = cx.world.animal_host(self.id).is_some_and(|w| {
+        let added = cx.world.animal_host(self.id).is_some_and(|mut w| {
             let Some(hsq) = w.world.hutch_square(h).and_then(square_ref_xyz) else {
                 return false;
             };
@@ -1551,7 +1551,7 @@ impl<I: 'static> GameCharacter<I> {
                     let x = sq.0 as f32 + cx.ctx.rand_next_float(-0.8, 0.8);
                     let y = sq.1 as f32 + cx.ctx.rand_next_float(-0.8, 0.8);
                     let k = cx.ctx.rand_next(20);
-                    if let Some(h) = cx.world.animal_host(c.id) {
+                    if let Some(mut h) = cx.world.animal_host(c.id) {
                         h.world
                             .add_blood_splat(square_ref(sq.0, sq.1, sq.2), x, y, sq.2 as f32, k);
                     }
@@ -1756,6 +1756,15 @@ impl<I: 'static> GameCharacter<I> {
         self.beh_mut().timer_flee_again = 200.0;
         // playStressedSound().
         self.flee_path(gx, gy, go, cx);
+    }
+
+    /// `spotted` for `count` zombies further than ten squares: nothing but
+    /// the alert of the animal running out a little faster for each.
+    pub fn behavior_far_zombies(&mut self, count: f32, cx: &mut StateCx<'_, I>) {
+        self.af_mut().spotted_chr = None;
+        let m = cx.ctx.multiplier();
+        let b = self.beh_mut();
+        b.last_alerted = (b.last_alerted - m * count).max(0.0);
     }
 
     /// `spotted(other, false, dist)`.
@@ -2103,7 +2112,7 @@ mod tests {
             self.host_queries += 1;
             // Definitions and world callbacks borrow disjoint actual owners.
             // The small callback object only supplies the connected animal.
-            Some(crate::character::animal::AnimalHost { defs: &self.defs, world: &mut self.other_world })
+            Some(crate::character::animal::AnimalHost { defs: &self.defs, world: (&mut self.other_world).into() })
         }
         fn character_mut(&mut self, id: i32) -> Option<&mut GameCharacter<i32>> {
             (self.other.id == id).then_some(&mut self.other)

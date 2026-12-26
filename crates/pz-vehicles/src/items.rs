@@ -5,7 +5,8 @@
 
 use pz_inventory::context::NoOwner;
 use pz_inventory::template::VehiclePartStats;
-use pz_inventory::{InventoryItem, ItemClass, ItemContainer};
+use pz_inventory::shared::SharedContainer;
+use pz_inventory::{InventoryItem, ItemClass};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -68,12 +69,12 @@ pub fn unequipped_weight(item: &InventoryItem) -> f32 {
 
 /// `getCapacityWeight()` of a vehicle part container (its parent is the
 /// vehicle, so it is the contents weight).
-pub fn capacity_weight(c: &ItemContainer) -> f32 {
+pub fn capacity_weight(c: &SharedContainer) -> f32 {
     c.get_contents_weight_with(crate::env::items().context())
 }
 
 /// `ItemContainer.getCapacity()` of a vehicle part container.
-pub fn container_capacity(c: &ItemContainer, occupied_seat: bool) -> i32 {
+pub fn container_capacity(c: &SharedContainer, occupied_seat: bool) -> i32 {
     let mut capacity = c.capacity;
     if occupied_seat {
         capacity /= 4;
