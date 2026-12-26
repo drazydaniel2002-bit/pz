@@ -17,11 +17,10 @@
 
 use std::rc::Rc;
 
-use pz_anim::{AdvancedAnimator, AnimationPlayer, AnimationSet, MapVariableSource};
+use pz_anim::{AdvancedAnimator, AnimationPlayer, AnimationSet, MapVariableSource, SharedRig};
 use pz_characters::character::state::action::{ActionContext, ActionGroup};
 use pz_iso_render::joml::Matrix4f;
 use pz_iso_render::models::encode_light;
-use pz_model::SkinningData;
 use pz_render::model::ModelLight;
 use pz_render::{gl, DrawCmd};
 
@@ -170,11 +169,11 @@ pub struct AvatarAnimation {
 }
 
 impl AvatarAnimation {
-    pub fn new(skinning: Rc<SkinningData>, set: Rc<AnimationSet>) -> Self {
+    pub fn new(rig: Rc<SharedRig>, set: Rc<AnimationSet>) -> Self {
         let mut animator = AdvancedAnimator::new();
         animator.set_anim_set(Some(set.clone()));
         AvatarAnimation {
-            player: AnimationPlayer::new(skinning),
+            player: AnimationPlayer::with_rig(rig),
             animator,
             actions: ActionContext::new(),
             set,

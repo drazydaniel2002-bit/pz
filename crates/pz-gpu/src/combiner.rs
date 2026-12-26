@@ -14,6 +14,7 @@
 //! (`createTexture`). The combiner's framebuffer is bottom-up like GL's, so
 //! texture rows map to the same rows of the result.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use bytemuck::{Pod, Zeroable};
@@ -91,6 +92,10 @@ pub(crate) struct CombinerState {
     /// Result textures by texture id.
     targets: HashMap<u32, wgpu::Texture>,
     created: u32,
+    /// What was combined and the card does not know yet: a character's
+    /// clothes are some passes each, and sending them costs the same for
+    /// one as for all.
+    pending: RefCell<Option<wgpu::CommandEncoder>>,
 }
 
 /// `TextureCombiner.fboPool` keeps at most this many free textures a size.
@@ -133,6 +138,7 @@ impl CombinerState {
             pool: Vec::new(),
             targets: HashMap::new(),
             created: 0,
+            pending: RefCell::default(),
         }
     }
 
@@ -366,11 +372,13 @@ impl Gpu {
             }],
         });
         let target = self.views[&result_id].clone();
-        let mut enc = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("TextureCombiner"),
-            });
+        let mut pending = self.combiner.pending.take();
+        let enc = pending.get_or_insert_with(|| {
+            self.device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("TextureCombiner"),
+                })
+        });
         {
             // TextureFBO.startDrawing(true, true): cleared to (0, 0, 0, 0).
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -406,8 +414,16 @@ impl Gpu {
                 pass.draw_indexed(i as u32 * 6..i as u32 * 6 + 6, 0, 0..1);
             }
         }
-        self.queue.submit([enc.finish()]);
+        self.combiner.pending.replace(pending);
         result
+    }
+
+    /// Sends what was combined since the last time. For whoever draws or
+    /// reads a texture.
+    pub(crate) fn send_combined(&self) {
+        if let Some(enc) = self.combiner.pending.take() {
+            self.queue.submit([enc.finish()]);
+        }
     }
 
     /// `TextureCombiner.releaseTexture`.
@@ -440,6 +456,7 @@ impl Gpu {
     /// texture v = 0, the first row of the images it was made from).
     pub fn read_combined(&self, tex: &Texture) -> Option<Vec<u8>> {
         let texture = self.combiner.targets.get(&tex.id?)?;
+        self.send_combined();
         let (w, h) = (texture.width(), texture.height());
         let row = (w * 4).div_ceil(256) * 256;
         let buf = self.device.create_buffer(&wgpu::BufferDescriptor {

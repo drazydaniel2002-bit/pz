@@ -98,8 +98,8 @@ impl RagdollBuilder {
             match sb::find_bone(skeleton, i) {
                 None => d[k..k + 7].copy_from_slice(&[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]),
                 Some(bone) => {
-                    let kf = &t_pose.bone_frames(bone)[1];
-                    let (p, r) = (kf.position, kf.rotation);
+                    let frames = t_pose.bone_frames(bone);
+                    let (p, r) = (frames.position(1), frames.rotation(1));
                     d[k..k + 7].copy_from_slice(&[
                         -p.x * 1.5,
                         -p.y * 1.5,

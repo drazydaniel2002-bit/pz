@@ -17,7 +17,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use pz_anim::AnimationSet;
+use pz_anim::library::ClipLibrary;
+use pz_anim::{AnimationSet, SharedRig};
 use pz_character_model::combine::run_jobs;
 use pz_character_model::data::{
     ClothingItem, HumanModel, ModelScriptRef, Population, ResolvedItemVisual,
@@ -31,7 +32,7 @@ use pz_character_model::ui_model::{ui_model_draws, AvatarAnimation, UiModelCamer
 use pz_characters::character::state::action::ActionGroups;
 use pz_fs::GameFs;
 use pz_lua_api::bind_ui3d::{AnimatedModel, UIModelRenderer, UIModelView};
-use pz_model::assets::{resolve_model_file, AssetKind, MediaIndex};
+use pz_model::assets::{resolve_model_file, AssetKind, MediaIndex, ModelFileType};
 use pz_model::loader::{load_animation, load_mesh, MeshParams};
 use pz_model::SkinningData;
 use pz_render::image::ImageData;
@@ -109,13 +110,11 @@ pub(crate) struct Assets {
     pub(crate) pop: Population,
     actions: ActionGroups,
     sets: HashMap<String, Rc<AnimationSet>>,
+    clips: ClipLibrary,
     /// Body skeleton with the clips, per sex.
-    skeletons: HashMap<(bool, String), Rc<SkinningData>>,
-    /// What the animation players of each skeleton share, by its address
-    /// (the rig keeps the skeleton alive).
-    rigs: HashMap<*const SkinningData, Rc<pz_anim::SharedRig>>,
+    skeletons: HashMap<(bool, String), Rc<SharedRig>>,
     /// Arbitrary skinned mesh skeletons (animals, etc.) with an anim set's clips.
-    mesh_skeletons: HashMap<(String, String), Rc<SkinningData>>,
+    mesh_skeletons: HashMap<(String, String), Rc<SharedRig>>,
     clothing: FxHashMap<String, Option<Rc<ClothingItem>>>,
 }
 
@@ -281,8 +280,8 @@ impl Assets {
             pop,
             actions: ActionGroups::from_media(game_dir.join("media")),
             sets: HashMap::new(),
+            clips: ClipLibrary::default(),
             skeletons: HashMap::new(),
-            rigs: HashMap::new(),
             mesh_skeletons: HashMap::new(),
             clothing: Default::default(),
         })
@@ -291,9 +290,9 @@ impl Assets {
     /// Stands `sd` in for both bodies, posed by `set`, without game files.
     #[cfg(test)]
     pub(crate) fn insert_test_body(&mut self, set: AnimationSet, sd: SkinningData, mesh: LoadedMesh) {
-        let (sd, name) = (Rc::new(sd), set.name.to_lowercase());
+        let (rig, name) = (SharedRig::new(Rc::new(sd)), set.name.to_lowercase());
         for (female, body) in [(false, "skinned/malebody"), (true, "skinned/femalebody")] {
-            self.skeletons.insert((female, name.clone()), sd.clone());
+            self.skeletons.insert((female, name.clone()), rig.clone());
             self.res.meshes.borrow_mut().insert((body.into(), false), Some(mesh.clone()));
         }
         self.sets.insert(name, Rc::new(set));
@@ -319,7 +318,7 @@ impl Assets {
         &mut self,
         female: bool,
         set: &AnimationSet,
-    ) -> Option<Rc<SkinningData>> {
+    ) -> Option<Rc<SharedRig>> {
         let key = (female, set.name.to_lowercase());
         if let Some(s) = self.skeletons.get(&key) {
             return Some(s.clone());
@@ -336,38 +335,46 @@ impl Assets {
             &MeshParams::default(),
         )
         .ok()?;
-        let mut sd = scene.skeleton.clone()?;
-        for name in animation_clip_names(set) {
-            let folders = if set.name.to_lowercase().starts_with("zombie") {
-                &["Zombie", "Bob", "Kate"][..]
-            } else {
-                &["Bob", "Kate"][..]
-            };
-            let found = folders.iter().find_map(|f| {
-                resolve_model_file(&self.media, &format!("{f}/{name}"), AssetKind::Animation)
-            });
-            let Some((p, ty)) = found else { continue };
-            let (Ok(data), Some(fmt)) = (std::fs::read(&p), ty.import_format()) else {
-                continue;
-            };
-            if let Ok(clips) = load_animation(&data, fmt, Some(&sd)) {
-                sd.animation_clips.extend(clips);
-            }
-        }
-        let sd = Rc::new(sd);
-        self.skeletons.insert(key, sd.clone());
-        Some(sd)
+        let folders = if set.name.to_lowercase().starts_with("zombie") {
+            &["Zombie", "Bob", "Kate"][..]
+        } else {
+            &["Bob", "Kate"][..]
+        };
+        let rig = self.rig(scene.skeleton?, set, |media, name| {
+            folders.iter().find_map(|f| {
+                resolve_model_file(media, &format!("{f}/{name}"), AssetKind::Animation)
+            })
+        });
+        self.skeletons.insert(key, rig.clone());
+        Some(rig)
     }
 
-    /// An animation player for `skeleton`, sharing its bones and clips with
-    /// the others.
-    pub(crate) fn animation_player(&mut self, skeleton: Rc<SkinningData>) -> pz_anim::AnimationPlayer {
-        let rig = self
-            .rigs
-            .entry(Rc::as_ptr(&skeleton))
-            .or_insert_with(|| pz_anim::SharedRig::new(skeleton))
-            .clone();
-        pz_anim::AnimationPlayer::with_rig(rig)
+    /// `body` with the clips `set` names, from the files `find` says.
+    fn rig(
+        &mut self,
+        body: SkinningData,
+        set: &AnimationSet,
+        find: impl Fn(&MediaIndex, &str) -> Option<(PathBuf, ModelFileType)>,
+    ) -> Rc<SharedRig> {
+        let files: Vec<_> = animation_clip_names(set)
+            .into_iter()
+            .filter_map(|name| find(&self.media, name))
+            .filter_map(|(path, ty)| Some((path, ty.import_format()?)))
+            .collect();
+        let since = std::time::Instant::now();
+        let before = self.clips.size().0;
+        let rig = self.clips.rig(body, &files);
+        let (clips, bytes) = self.clips.size();
+        if clips > before {
+            println!(
+                "[animations] {}: {} clips read in {:.2} s; {clips} take {:.0} MB",
+                set.name,
+                clips - before,
+                since.elapsed().as_secs_f32(),
+                bytes as f32 / 1048576.0
+            );
+        }
+        rig
     }
 
     /// Loads the `Skinned/MaleBody` skeleton and `Bob/Bob_TPose` clip used by
@@ -410,7 +417,7 @@ impl Assets {
         mesh: &str,
         anim_dirs: &[String],
         set: &AnimationSet,
-    ) -> Option<Rc<SkinningData>> {
+    ) -> Option<Rc<SharedRig>> {
         let key = (mesh.to_lowercase(), set.name.to_lowercase());
         if let Some(s) = self.mesh_skeletons.get(&key) {
             return Some(s.clone());
@@ -422,31 +429,21 @@ impl Assets {
             &MeshParams::default(),
         )
         .ok()?;
-        let mut sd = scene.skeleton.clone()?;
         let fallback = [set.name.clone()];
         let dirs: &[String] = if anim_dirs.is_empty() {
             &fallback
         } else {
             anim_dirs
         };
-        for name in animation_clip_names(set) {
-            let found = dirs
-                .iter()
+        let rig = self.rig(scene.skeleton?, set, |media, name| {
+            dirs.iter()
                 .find_map(|d| {
-                    resolve_model_file(&self.media, &format!("{d}/{name}"), AssetKind::Animation)
+                    resolve_model_file(media, &format!("{d}/{name}"), AssetKind::Animation)
                 })
-                .or_else(|| resolve_model_file(&self.media, name, AssetKind::Animation));
-            let Some((p, ty)) = found else { continue };
-            let (Ok(data), Some(fmt)) = (std::fs::read(&p), ty.import_format()) else {
-                continue;
-            };
-            if let Ok(clips) = load_animation(&data, fmt, Some(&sd)) {
-                sd.animation_clips.extend(clips);
-            }
-        }
-        let sd = Rc::new(sd);
-        self.mesh_skeletons.insert(key, sd.clone());
-        Some(sd)
+                .or_else(|| resolve_model_file(media, name, AssetKind::Animation))
+        });
+        self.mesh_skeletons.insert(key, rig.clone());
+        Some(rig)
     }
 
     /// `OutfitManager.getClothingItem(name)` from
@@ -476,8 +473,8 @@ impl Assets {
 fn build(a: &mut Assets, m: &mut AnimatedModel) -> Option<Avatar> {
     let v = m.visual.clone()?;
     let set = a.anim_set(&m.anim_set_name);
-    let sd = a.skeleton(v.female, &set)?;
-    let mut anim = AvatarAnimation::new(sd, set);
+    let rig = a.skeleton(v.female, &set)?;
+    let mut anim = AvatarAnimation::new(rig, set);
     let visuals: Vec<ResolvedItemVisual> = v
         .items
         .iter()

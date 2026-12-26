@@ -382,3 +382,54 @@ fn results_chain_draw_as_textures_and_return_to_the_pool() {
     assert_eq!(third.id, id);
     assert_eq!(px[0], [9, 8, 7, 255]);
 }
+
+/// What a frame draws has what was combined before it, however late that
+/// was sent.
+#[test]
+fn a_frame_draws_what_was_combined_before_it() {
+    let Some(mut g) = gpu() else { return };
+    let mut tm = TextureManager::new();
+    let colors = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]];
+    let sources = colors.map(|c| solid(&mut tm, 4, 4, c));
+    let mut dl = DrawList::default();
+    for (i, s) in sources.iter().enumerate() {
+        // Through a texture that goes back to the pool, for the next.
+        let first = g.combine_textures(&[blit(s)], &mut tm);
+        let texture = Some(g.combine_textures(&[blit(&first)], &mut tm));
+        g.release_combined(first);
+        dl.cmds.push(DrawCmd::Quad { texture, x: 4.0 * i as f32, y: 0.0, w: 4.0, h: 4.0, color: Rgba(1.0, 1.0, 1.0, 1.0) });
+    }
+    g.render_frame(&[(FrameParams { clear: Some([0.0, 0.0, 0.0, 1.0]), ..FrameParams::ui(16, 16) }, &dl)], &mut tm);
+    let screen = g.read_pixels();
+    for (i, c) in colors.iter().enumerate() {
+        assert_eq!(screen[(16 + 4 * i + 1) * 4..][..4], *c, "square {i}");
+    }
+}
+
+/// `cargo test --release -p pz-gpu --lib dressing -- --ignored --nocapture`
+#[test]
+#[ignore = "a measurement, not a check"]
+fn what_dressing_a_crowd_costs() {
+    let Some(mut g) = gpu() else { return };
+    let mut tm = TextureManager::new();
+    let cloth: Vec<Texture> = (0..6).map(|i| solid(&mut tm, 256, 256, [40 * i as u8, 90, 200, 255])).collect();
+    // A body and two garments, of six layers each.
+    let piece = |n: usize| -> Vec<CombinerCommand> { (0..6).map(|i| blit(&cloth[(n + i) % 6])).collect() };
+    g.combine_textures(&piece(0), &mut tm);
+    g.send_combined();
+    for together in [false, true, false, true] {
+        let since = std::time::Instant::now();
+        for zombie in 0..100 {
+            for n in 0..3 {
+                g.combine_textures(&piece(zombie + n), &mut tm);
+                if !together {
+                    g.send_combined();
+                }
+            }
+        }
+        g.send_combined();
+        let ms = since.elapsed().as_secs_f64() * 1000.0;
+        println!("100 zombies {}: {ms:.1} ms", if together { "together" } else { "one by one" });
+        let _ = g.device.poll(wgpu::PollType::wait_indefinitely());
+    }
+}

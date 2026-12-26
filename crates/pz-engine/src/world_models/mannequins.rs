@@ -404,13 +404,13 @@ impl WorldModels {
             if let Some(old) = self.mannequins.entries.remove(&id) {
                 retire_slot(old.slot, &mut self.retired_textures);
             }
-            let sd = a.skeleton(man.female, &set).ok_or_else(|| {
+            let rig = a.skeleton(man.female, &set).ok_or_else(|| {
                 format!(
                     "mannequin body skeleton is unavailable ({}, female={})",
                     desc.anim_set, man.female
                 )
             })?;
-            let mut player = a.animation_player(sd);
+            let mut player = AnimationPlayer::with_rig(rig);
             pose(&mut player, set, &desc);
             let chars = pz_lua_api::bind_characters::shared_characters();
             let (group, hair_colors) = {

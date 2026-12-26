@@ -41,6 +41,7 @@ pub mod animset;
 pub mod bone_transform;
 pub mod clip;
 pub mod interp;
+pub mod library;
 pub mod math;
 pub mod player;
 pub mod rand;

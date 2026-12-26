@@ -1156,6 +1156,7 @@ impl Gpu {
     /// in the frame that continues the last one, the images that go before
     /// it into `between`. Returns whether it filled `between`.
     fn draw(&mut self, segments: &[(FrameParams, &DrawList)], textures: &mut TextureManager, view: &wgpu::TextureView, between: &[wgpu::TextureView]) -> bool {
+        self.send_combined();
         let Scratch { vertices, indices, batches, model_blocks } = std::mem::take(&mut self.scratch);
         let plan = self.plan_world(segments);
         let world_scale = plan.map_or(self.world_scale, |p| p.scale()[0]);

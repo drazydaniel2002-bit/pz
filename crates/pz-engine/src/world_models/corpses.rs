@@ -360,7 +360,7 @@ impl WorldModels {
             if !self.corpses.atlas.bodies.contains_key(&key) {
                 let (set_name, _, _) = spec.dead.anim_state();
                 let set = a.anim_set(set_name);
-                let sd = a
+                let rig = a
                     .skeleton_for_mesh(&spec.skeleton_mesh, &spec.anim_dirs, &set)
                     .ok_or_else(|| {
                         format!(
@@ -368,7 +368,7 @@ impl WorldModels {
                             spec.skeleton_mesh
                         )
                     })?;
-                let mut player = a.animation_player(sd);
+                let mut player = AnimationPlayer::with_rig(rig);
                 pose(&mut player, set, &spec.dead);
                 let slot = ModelSlot::single_body(
                     &spec.mesh_name,
@@ -505,10 +505,10 @@ impl WorldModels {
                 None => {
                     let (set_name, _, _) = dead.anim_state();
                     let set = a.anim_set(set_name);
-                    let sd = a.skeleton(female, &set).ok_or_else(|| {
+                    let rig = a.skeleton(female, &set).ok_or_else(|| {
                         format!("corpse body skeleton is unavailable ({set_name}, female={female})")
                     })?;
-                    let mut player = a.animation_player(sd);
+                    let mut player = AnimationPlayer::with_rig(rig);
                     pose(&mut player, set, &dead);
                     let bone_index = |n: &str| player.skinning_bone_index(n, -1);
                     let simple_clothing = pz_lua_api::bind_core::shared_core()

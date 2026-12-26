@@ -265,10 +265,15 @@ const PALETTES: usize = 8;
 
 impl SharedRig {
     pub fn new(skinning: Rc<SkinningData>) -> Rc<SharedRig> {
+        SharedRig::with_clips(skinning, HashMap::new())
+    }
+
+    /// [`Self::new`] with clips besides the model's, already converted.
+    pub fn with_clips(skinning: Rc<SkinningData>, clips: HashMap<String, Rc<AnimClip>>) -> Rc<SharedRig> {
         Rc::new(SharedRig {
             skeleton: Rc::new(Skeleton::from_skinning_data(&skinning)),
             skinning,
-            clips: RefCell::default(),
+            clips: RefCell::new(clips),
             skins: RefCell::default(),
         })
     }
@@ -289,7 +294,7 @@ impl SharedRig {
         skin.bones.clone()
     }
 
-    fn clip(&self, name: &str) -> Option<Rc<AnimClip>> {
+    pub fn clip(&self, name: &str) -> Option<Rc<AnimClip>> {
         if let Some(c) = self.clips.borrow().get(name) {
             return Some(c.clone());
         }

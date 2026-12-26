@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::bone_transform::BoneTransform;
-use crate::clip::{AnimClip, Keyframe, MAX_BONES};
+use crate::clip::{AnimClip, BoneFrames, Keyframe, MAX_BONES};
 use crate::interp::Interpolator;
 use crate::math::{helpers, pzmath, Quaternion, Vector2, Vector3f, PI_F};
 use crate::skeleton::Skeleton;
@@ -67,16 +67,16 @@ impl KeyframeSpan {
         (self.from.is_some() || self.to.is_some()) && self.bone == bone
     }
 
-    fn contains_time(&self, frames: &[Keyframe], time: f32) -> bool {
+    fn contains_time(&self, frames: BoneFrames<'_>, time: f32) -> bool {
         match (self.from, self.to) {
-            (Some(f), Some(t)) => frames[f].time <= time && time <= frames[t].time,
+            (Some(f), Some(t)) => frames.time(f) <= time && time <= frames.time(t),
             _ => false,
         }
     }
 
     /// `lerp(time, pos, rot, scale)`.
-    fn lerp(&self, frames: &[Keyframe], time: f32, interpolate: bool) -> (Vector3f, Quaternion, Vector3f) {
-        let get = |i: usize| (frames[i].position, frames[i].rotation, frames[i].scale);
+    fn lerp(&self, frames: BoneFrames<'_>, time: f32, interpolate: bool) -> (Vector3f, Quaternion, Vector3f) {
+        let get = |i: usize| (frames.position(i), frames.rotation(i), frames.scale(i));
         match (self.from, self.to) {
             (None, None) => (Vector3f::ZERO, Quaternion::IDENTITY, Vector3f::ONE),
             (Some(f), None) => get(f),
@@ -85,7 +85,7 @@ impl KeyframeSpan {
                 if f == t || !interpolate {
                     get(t)
                 } else {
-                    Keyframe::lerp(&frames[f], &frames[t], time)
+                    frames.lerp(f, t, time)
                 }
             }
         }
@@ -647,25 +647,25 @@ impl AnimationTrack {
         if result.contains_time(frames, time) {
             return;
         }
-        if time >= frames[n - 1].time {
+        if time >= frames.time(n - 1) {
             result.from = Some(if n > 1 { n - 2 } else { 0 });
             result.to = Some(n - 1);
             return;
         }
-        if time <= frames[0].time {
+        if time <= frames.time(0) {
             result.clear();
             result.to = Some(0);
             return;
         }
         let mut start = 0;
         if let (true, Some(t)) = (result.is_span(), result.to) {
-            if frames[t].time <= time {
+            if frames.time(t) <= time {
                 start = t;
             }
         }
         result.clear();
         for idx in start..n - 1 {
-            if frames[idx].time <= time && time <= frames[idx + 1].time {
+            if frames.time(idx) <= time && time <= frames.time(idx + 1) {
                 result.from = Some(idx);
                 result.to = Some(idx + 1);
                 break;

@@ -37,6 +37,8 @@ mod corpses;
 pub use corpses::{CorpseDraw, CorpseSquare};
 mod mannequins;
 pub use mannequins::{MannequinDraw, MannequinId, MannequinSquare};
+mod wardrobe;
+use wardrobe::{Patience, Turn, Wardrobe};
 mod world_items;
 
 /// Camera-dependent character state. Lighting comes from the actual
@@ -85,7 +87,7 @@ struct CharacterModel {
     appearance: Option<Appearance>,
     equipped_textures: EquippedTextures,
     slot: Option<ModelSlot>,
-    jobs: Option<Vec<SmartTextureJob>>,
+    wardrobe: Wardrobe,
     lights: HashMap<usize, PlayerLightData>,
     shadow: HashMap<usize, ShadowSmoothing>,
     initial_turn_around_target: f32,
@@ -215,15 +217,16 @@ impl WorldModels {
         });
         if replace {
             let set = assets.anim_set(set_name);
-            let sd = assets.skeleton(female, &set).ok_or_else(|| {
+            let rig = assets.skeleton(female, &set).ok_or_else(|| {
                 format!("character body skeleton is unavailable ({set_name}, female={female})")
             })?;
-            let mut player = assets.animation_player(sd);
+            let mut player = AnimationPlayer::with_rig(rig);
             // Players are read by their own simulation (hands, muzzle).
             player.pose_on_demand = zombie;
             player.set_target_and_current_direction(chr.vars.forward_x, chr.vars.forward_y);
             let mut animator = AdvancedAnimator::new();
             animator.set_anim_set(Some(set));
+            let old = self.characters.remove(&chr.id);
             let model = CharacterModel {
                 female,
                 zombie,
@@ -234,15 +237,16 @@ impl WorldModels {
                 appearance: None,
                 equipped_textures: EquippedTextures::default(),
                 slot: None,
-                jobs: None,
+                wardrobe: old.as_ref().map(|m| m.wardrobe.next()).unwrap_or_default(),
                 lights: HashMap::new(),
                 shadow: HashMap::new(),
                 initial_turn_around_target: 0.0,
                 ragdoll: None,
             };
-            if let Some(old) = self.characters.insert(chr.id, model) {
+            if let Some(old) = old {
                 retire(old, &mut self.retired_textures);
             }
+            self.characters.insert(chr.id, model);
         }
         let model = self
             .characters
@@ -499,7 +503,8 @@ impl WorldModels {
     }
 
     /// Release removed/rebuilt slots' composited textures, then execute
-    /// the current slots' texture jobs before drawing the world's models.
+    /// the texture jobs of the slots on screen before drawing the world's
+    /// models (see [`wardrobe`]).
     pub fn prepare(&mut self, combiner: &mut dyn Combiner) {
         release_textures(&mut self.retired_textures, combiner);
         let fs = self.fs.borrow();
@@ -513,15 +518,52 @@ impl WorldModels {
         }
         let mut tm = self.tm.borrow_mut();
         let model_flags = flags::COMPRESS | flags::LIMIT_TEXTURE_SIZE_1;
-        let slots = self
+        let mut file =
+            |tm: &mut TextureManager, p: &str| tm.shared_texture_flags(&fs, p, model_flags);
+        let mut turns = Vec::new();
+        for (&id, m) in &mut self.characters {
+            m.wardrobe.next_frame();
+            let Some(slot) = m.slot.as_mut() else { continue };
+            if m.zombie {
+                m.wardrobe.undress(slot, &mut self.retired_textures);
+            }
+            if let Some(turn) = m.wardrobe.wants(!m.zombie) {
+                turns.push((turn, id));
+            }
+        }
+        turns.sort_unstable();
+        let mut patience = Patience::new();
+        for (turn, id) in turns {
+            let Some(m) = self.characters.get_mut(&id) else { continue };
+            let Some(slot) = m.slot.as_mut() else { continue };
+            if turn == Turn::Soon {
+                // The files are read in the background: all are asked for,
+                // so that the wait is only one.
+                let here = m.wardrobe.files().fold(true, |here, p| {
+                    file(&mut tm, p).is_none_or(|t| tm.has_arrived(&t)) && here
+                });
+                if !here || !patience.has_time() {
+                    continue;
+                }
+            }
+            m.wardrobe
+                .dress(slot, |jobs| run_jobs(jobs, &mut file, combiner, &mut tm));
+        }
+        let drawn = self
             .characters
             .values_mut()
-            .filter_map(|m| Some((m.slot.as_mut()?, &mut m.jobs)))
-            .chain(self.corpses.slots_mut())
-            .chain(self.mannequins.slots_mut());
-        for (slot, jobs) in slots {
-            let mut file =
-                |tm: &mut TextureManager, p: &str| tm.shared_texture_flags(&fs, p, model_flags);
+            .filter(|m| !m.wardrobe.is_waiting() && (m.wardrobe.is_seen() || !m.zombie))
+            .filter_map(|m| m.slot.as_mut());
+        for slot in drawn {
+            pz_character_model::item_texture::render_equipped_textures_with(
+                slot,
+                &|p| fs.resolve(p).is_some(),
+                &mut file,
+                combiner,
+                &mut tm,
+            );
+        }
+        for (slot, jobs) in self.corpses.slots_mut().chain(self.mannequins.slots_mut()) {
             if let Some(jobs) = jobs.take() {
                 let done = run_jobs(&jobs, &mut file, combiner, &mut tm);
                 for inst in &mut slot.instances {
@@ -548,7 +590,7 @@ impl WorldModels {
 
     /// Poses the characters about to be drawn, on every core.
     pub fn pose_characters(&mut self, ids: &rustc_hash::FxHashSet<i32>) {
-        let drawn = self.characters.iter_mut().filter(|(id, m)| ids.contains(id) && m.jobs.is_none() && m.slot.is_some());
+        let drawn = self.characters.iter_mut().filter(|(id, m)| ids.contains(id) && !m.wardrobe.is_waiting() && m.slot.is_some());
         AnimationPlayer::ensure_poses(drawn.map(|(_, m)| &mut m.player));
     }
 
@@ -561,11 +603,8 @@ impl WorldModels {
     ) -> Option<ObjectRender> {
         let assets = self.assets.as_ref()?;
         let model = self.characters.get_mut(&chr.id)?;
-        if model.jobs.is_some() {
-            return None;
-        }
         let slot = model.slot.as_ref()?;
-        if view.hidden {
+        if view.hidden || !model.wardrobe.ask() {
             return None;
         }
         model.player.ensure_pose();
@@ -644,7 +683,7 @@ impl WorldModels {
     #[cfg(test)]
     pub(crate) fn skip_test_textures(&mut self) {
         for m in self.characters.values_mut() {
-            m.jobs = None;
+            m.wardrobe = Wardrobe::default();
         }
     }
 
@@ -667,7 +706,7 @@ impl WorldModels {
                 appearance: None,
                 equipped_textures: EquippedTextures::default(),
                 slot: None,
-                jobs: None,
+                wardrobe: Wardrobe::default(),
                 lights: HashMap::new(),
                 shadow: HashMap::new(),
                 initial_turn_around_target: 0.0,
@@ -1264,7 +1303,7 @@ fn rebuild_if_changed(
     }
     model.appearance = Some(appearance);
     model.equipped_textures = textures;
-    model.jobs = Some(jobs.jobs);
+    model.wardrobe.change(jobs.jobs);
     Ok(())
 }
 

@@ -156,6 +156,12 @@ impl TextureManager {
         self.data.len()
     }
 
+    /// Whether drawing with `texture` would not wait for its file.
+    pub fn has_arrived(&self, texture: &Texture) -> bool {
+        let data = texture.id.and_then(|id| self.data(id));
+        data.is_none_or(|d| !d.pending || d.page.as_ref().is_none_or(|p| p.is_here()))
+    }
+
     /// A [`TextureLoader`] over this manager and a file system.
     pub fn loader<'a>(&'a mut self, fs: &'a GameFs) -> SharedTextures<'a> {
         SharedTextures { manager: self, fs }

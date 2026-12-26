@@ -36,6 +36,7 @@ impl Gpu {
         if let Some(e @ GpuError::DeviceLost(_)) = self.faults.get() {
             return Err(e);
         }
+        self.send_combined();
         let Some((ow, oh, (texture_size, enlarged))) = self.offscreen.as_ref().map(|o| (o.pixels.0 as f32 / o.scale[0], o.pixels.1 as f32 / o.scale[1], o.sampling())) else {
             return Ok(None);
         };
