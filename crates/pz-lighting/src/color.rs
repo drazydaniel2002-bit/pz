@@ -2,283 +2,309 @@
 //! `CalcMaxLightInfo`, `LightingState::CalculateMaxVertLight1/2`,
 //! `CalculateVertColoursForTile` and `CalculateColor`.
 
-use crate::model::{fastfloor, flags, open, Character};
+use crate::model::{fastfloor, flags, Character};
 use crate::state::LightingState;
-use crate::world::{nb, SqId};
+use crate::world::{bits, east, edge, nb, north, south, west, LevelId, THERE};
+
+/// The darkness of a square: 1 once it was seen. Until then its own 0 and
+/// the 1 of each of its up to four seen neighbours, averaged.
+pub(crate) const DARK: [f32; 6] = [0.0, 1.0 / 2.0, 2.0 / 3.0, 3.0 / 4.0, 4.0 / 5.0, 1.0];
+const SEEN: u8 = 5;
+
+/// The colour byte each channel ends up as, for each darkness.
+static TONES: [[u8; 256]; 6] = tones();
+
+const fn tones() -> [[u8; 256]; 6] {
+    let mut out = [[0; 256]; 6];
+    let mut d = 0;
+    while d < 6 {
+        let mut c = 0;
+        while c < 256 {
+            let v = DARK[d] * (c as u32 as f32 / 255.0);
+            let v = if v > 1.0 { 1.0 } else { v };
+            out[d][c] = (v * 255.0) as i32 as u8;
+            c += 1;
+        }
+        d += 1;
+    }
+    out
+}
+
+/// The squares of a level and a ring of one around it, ten a row.
+fn padded<T: Copy>(links: &[LevelId; 10], own: LevelId, get: impl Fn(LevelId, usize) -> T) -> [T; 100] {
+    std::array::from_fn(|k| {
+        let (x, y) = (k % 10, k / 10);
+        let i = (x + 7) % 8 + (y + 7) % 8 * 8;
+        let level = match (x, y) {
+            (0, 0) => links[nb::NW],
+            (9, 0) => links[nb::NE],
+            (_, 0) => links[nb::N],
+            (0, 9) => links[nb::SW],
+            (9, 9) => links[nb::SE],
+            (_, 9) => links[nb::S],
+            (0, _) => links[nb::W],
+            (9, _) => links[nb::E],
+            _ => own,
+        };
+        get(level, i)
+    })
+}
+
+/// Whose colours each corner of the four squares around a point gets, a
+/// bit for each of them. In order and in numbering: the square north-west
+/// of the point, north-east, south-east and south-west.
+///
+/// The native code makes the maximum of what each of the four sees
+/// directly (`CalculateMaxVertLight1`), blends that with what those have
+/// got, one after the other and in place (`CalculateMaxVertLight2`), and
+/// once more (`CalculateColor`). Which squares end up in a corner depends
+/// on the edges between the four and the order alone, not on the colours,
+/// so the three passes are one maximum over these.
+/// `east_later`: the two squares to the east are in the next chunk of the
+/// row, whose turn comes after both to the west.
+fn corner_reach(f: [u16; 4], east_later: bool) -> [u8; 4] {
+    let there = |k: usize| f[k] & THERE != 0;
+    let beside = |w: usize, e: usize| there(w) && there(e) && (f[w] & flags::E != 0 || f[e] & flags::W != 0);
+    let above = |n: usize, s: usize| there(n) && there(s) && (f[n] & flags::S != 0 || f[s] & flags::N != 0);
+    let across = |k: usize, flag: u16, o: usize| there(k) && there(o) && f[k] & flag != 0;
+    let (top, bottom, left, right) = (beside(0, 1), beside(3, 2), above(0, 3), above(1, 2));
+    let set = |own: usize, others: [(bool, usize); 3]| {
+        others.iter().fold(u8::from(there(own)) << own, |m, &(sees, k)| m | u8::from(sees) << k)
+    };
+    let sees = [
+        set(0, [(across(0, flags::SE, 2), 2), (top, 1), (left, 3)]),
+        set(1, [(across(1, flags::SW, 3), 3), (top, 0), (right, 2)]),
+        set(2, [(across(2, flags::NW, 0), 0), (right, 1), (bottom, 3)]),
+        set(3, [(across(3, flags::NE, 1), 1), (bottom, 2), (left, 0)]),
+    ];
+    if sees == [15; 4] {
+        return sees;
+    }
+    let blend = |from: &[u8; 4], k: usize| bits(u64::from(sees[k])).fold(from[k], |m, o| m | from[o]);
+    let mut got = sees;
+    for k in if east_later { [0, 3, 1, 2] } else { [0, 1, 3, 2] } {
+        got[k] = blend(&got, k);
+    }
+    std::array::from_fn(|k| blend(&got, k))
+}
+
+/// Channel-wise maximum.
+#[inline]
+fn max8(a: [u8; 8], b: [u8; 8]) -> [u8; 8] {
+    std::array::from_fn(|i| a[i].max(b[i]))
+}
 
 impl LightingState {
-    /// `LightingSquare::CalcLightInfo`: darkMulti from the target values of
-    /// the square and its visible cardinal neighbours, and the light colour
-    /// from sun, sky, light lists and torches.
-    pub(crate) fn calc_light_info(&mut self, id: SqId, chr: &Character) {
-        let (w, h) = (self.w, self.h);
-        let (z, idx, f, level, nbs) = {
-            let s = self.sq(id);
-            (i32::from(s.z), s.idx as usize, s.flags, s.level(), s.nb)
-        };
-        let zi = z as usize & 63;
-        let nb_idx = |o: Option<SqId>| o.map(|o| self.sq(o).idx as usize);
-        let (iw, inn, ie, is) = (nb_idx(nbs[nb::W]), nb_idx(nbs[nb::N]), nb_idx(nbs[nb::E]), nb_idx(nbs[nb::S]));
-        let sky = self.sky;
-        let torch = self.torch_cells.get(idx).map(|c| c.rgb).unwrap_or([0; 3]);
-        let d = self.back[zi].data_mut(w, h);
-        let t = d.target[idx];
-        let mut sum;
-        let mut n: u32;
-        match iw {
-            Some(j) if f & flags::W != 0 && t < d.target[j] => {
-                sum = if d.vis[j] & 1 != 0 { t + d.target[j] } else { t };
-                n = 2;
-            }
-            _ => {
-                sum = t;
-                n = 1;
-            }
-        }
-        for (bit, j) in [(flags::N, inn), (flags::E, ie), (flags::S, is)] {
-            let Some(j) = j else { continue };
-            if f & bit == 0 {
-                continue;
-            }
-            let tn = d.target[j];
-            if t < tn {
-                if d.vis[j] & 1 != 0 {
-                    sum += tn;
-                }
-                n += 1;
-            }
-        }
-        let mut cr = (level & 0xff) as i32;
-        let mut cg = ((level >> 8) & 0xff) as i32;
-        let mut cb = ((level >> 16) & 0xff) as i32;
-        if f & flags::OPEN_AIR != 0 {
-            cr = cr.max((sky & 0xff) as i32);
-            cg = cg.max(((sky >> 8) & 0xff) as i32);
-            cb = cb.max(((sky >> 16) & 0xff) as i32);
-        }
-        let list = d.statics[idx];
-        let count = list.count;
-        if count > 0 {
-            for e in &list.lights[..(count as usize).min(5)] {
-                let k = 1.0 - e.dist / f32::from(e.radius);
-                let p = e.packed;
-                cr = cr.max((k * (p & 0xff) as f32) as i32);
-                cg = cg.max((((p >> 8) & 0xff) as f32 * k) as i32);
-                cb = cb.max((((p >> 16) & 0xff) as f32 * k) as i32);
-            }
-        }
-        let dark = sum / n as f32;
-        let light_count = d.torches[idx].count.wrapping_add(count);
-        if fastfloor(chr.z) == z && (d.vis[idx] >> 1) & 1 != 0 {
-            cr += i32::from(torch[0]);
-            cg += i32::from(torch[1]);
-            cb += i32::from(torch[2]);
-        }
-        let cr = if cr < 0xff { cr } else { 0xff };
-        let cg = cg.min(0xff);
-        let cb = cb.min(0xff);
-        let vr = dark * (cr as u32 as f32 / 255.0);
-        let vg = (cg as u32 as f32 / 255.0) * dark;
-        let vb = (cb as u32 as f32 / 255.0) * dark;
-        let vr = if vr > 1.0 { 1.0 } else { vr };
-        let vg = if vg > 1.0 { 1.0 } else { vg };
-        let vb = if vb > 1.0 { 1.0 } else { vb };
-        let br = (vr * 255.0) as i32 as u8;
-        let bg = (vg * 255.0) as i32 as u8;
-        let bb = (vb * 255.0) as i32 as u8;
-        let d1000 = (dark * 1000.0) as i32;
-        let s = &mut self.squares[id as usize];
-        if s.prev_rgb != [br, bg, bb]
-            || s.prev_level != level
-            || s.prev_dark != d1000
-            || s.prev_light_count != light_count
-        {
-            d.set_dirty(w, idx);
-        }
-        s.prev_rgb = [br, bg, bb];
-        d.r[idx] = br;
-        d.g[idx] = bg;
-        d.b[idx] = bb;
-        s.prev_level = level;
-        d.level[idx] = level;
-        s.prev_light_count = light_count;
-        d.dark[idx] = dark;
-        s.prev_dark = d1000;
-    }
-
-    /// `LightingSquare::CalcMaxLightInfo`.
-    pub(crate) fn calc_max_light_info(&mut self, id: SqId) {
-        let (w, h) = (self.w, self.h);
-        let rgb_of = |st: &mut LightingState, o: SqId| -> [u8; 3] {
-            let (z, i) = {
-                let s = st.sq(o);
-                (s.z as usize & 63, s.idx as usize)
-            };
-            let d = st.back[z].data_mut(w, h);
-            [d.r[i], d.g[i], d.b[i]]
-        };
-        let own = rgb_of(self, id);
-        let (f, down, up) = {
-            let s = self.sq(id);
-            (s.flags, s.nb[nb::DOWN], s.nb[nb::UP])
-        };
-        let mut lo = own;
-        let mut hi = own;
-        if f & flags::DOWN != 0 {
-            if let Some(o) = down {
-                let c = rgb_of(self, o);
-                lo = [own[0].max(c[0]), own[1].max(c[1]), own[2].max(c[2])];
-            }
-        }
-        if f & flags::UP != 0 {
-            if let Some(o) = up {
-                let c = rgb_of(self, o);
-                hi = [own[0].max(c[0]), own[1].max(c[1]), own[2].max(c[2])];
-            }
-        }
-        let s = self.sq_mut(id);
-        s.max_down = lo;
-        s.max_up = hi;
-    }
-
-    /// The eight neighbours used by the vertex stages, in slot order
-    /// (NW, N, NE, E, SE, S, SW, W), filtered by the vision flags
-    /// (diagonals) and open edges (cardinals).
-    fn vert_neighbours(&self, id: SqId) -> [Option<SqId>; 8] {
-        let s = self.sq(id);
-        let f = s.flags;
-        let o = s.open;
-        let pick = |cond: bool, slot: usize| if cond { s.nb[slot] } else { None };
-        [
-            pick(f & flags::NW != 0, nb::NW),
-            pick(o & open::N != 0, nb::N),
-            pick(f & flags::NE != 0, nb::NE),
-            pick(o & open::E != 0, nb::E),
-            pick(f & flags::SE != 0, nb::SE),
-            pick(o & open::S != 0, nb::S),
-            pick(f & flags::SW != 0, nb::SW),
-            pick(o & open::W != 0, nb::W),
-        ]
-    }
-
-    /// Own (level, index) and the vertex neighbours' (level, index).
-    fn vert_slots(&self, id: SqId) -> (Slot, [Option<Slot>; 8]) {
-        let at = |o: SqId| {
-            let s = self.sq(o);
-            (s.z as usize & 63, s.idx as usize)
-        };
-        (at(id), self.vert_neighbours(id).map(|o| o.map(at)))
-    }
-
-    /// `LightingState::CalculateMaxVertLight1`: corner maxima of the
-    /// below/above maxima of the four squares sharing each corner.
-    pub(crate) fn calculate_max_vert_light1(&mut self, id: SqId) {
-        let (w, h) = (self.w, self.h);
-        let nbs = self.vert_neighbours(id);
-        let me = self.sq(id);
-        let mut out = [0u32; 8];
-        for (k, c) in CORNERS.iter().enumerate() {
-            let mut lo = bytes(me.max_down);
-            let mut hi = bytes(me.max_up);
-            for &slot in c {
-                if let Some(o) = nbs[slot] {
-                    let os = self.sq(o);
-                    lo = bmax(lo, bytes(os.max_down));
-                    hi = bmax(hi, bytes(os.max_up));
-                }
-            }
-            out[k] = lo | 0xff00_0000;
-            out[k + 4] = hi | 0xff00_0000;
-        }
-        let (zi, i) = (me.z as usize & 63, me.idx as usize);
-        let d = self.back[zi].data_mut(w, h);
-        for (arr, v) in d.inter.iter_mut().zip(out) {
-            arr[i] = v;
-        }
-    }
-
-    /// `LightingState::CalculateMaxVertLight2`: blends each corner with the
-    /// matching corners of the neighbours, in place (so the pass order
-    /// matters).
-    pub(crate) fn calculate_max_vert_light2(&mut self, id: SqId) {
-        let (w, h) = (self.w, self.h);
-        let ((zi, i), nbs) = self.vert_slots(id);
-        for upper in [0usize, 4] {
-            for (k, row) in BLEND.iter().enumerate() {
-                let mut acc = self.back[zi].data_mut(w, h).inter[k + upper][i];
-                for &(slot, corner) in row {
-                    if let Some((oz, oi)) = nbs[slot] {
-                        acc = bmax(acc, self.back[oz].data_mut(w, h).inter[corner + upper][oi]);
+    /// `LightingSquare::fromSquare2`: what a level gets from the shapes
+    /// around it.
+    pub(crate) fn link(&mut self, id: LevelId) {
+        let l = &self.levels[id as usize];
+        let links = l.links;
+        let side = |s: usize| self.level(links[s]);
+        let (w, n, e, s) = (side(nb::W), side(nb::N), side(nb::E), side(nb::S));
+        let mut open = [0; 4];
+        open[edge::W] = l.there & west(l.there, w.there) & (l.w | west(l.e, w.e));
+        open[edge::N] = l.there & north(l.there, n.there) & (l.n | north(l.s, n.s));
+        open[edge::E] = l.there & east(l.there, e.there) & (l.e | east(l.w, e.w));
+        open[edge::S] = l.there & south(l.there, s.there) & (l.s | south(l.n, s.n));
+        let f = padded(&links, id, |l, i| self.level(l).shape.flags[i]);
+        let mut reach = [0u16; 64];
+        for y in 0..9 {
+            for x in 0..9 {
+                let k = x + y * 10;
+                let r = corner_reach([f[k], f[k + 1], f[k + 11], f[k + 10]], x % 8 == 0 && y % 8 != 0);
+                // The point is the south-east corner of the first square,
+                // the south-west one of the second, and so on.
+                for (r, dx, dy, corner) in [(r[0], 1, 1, 2), (r[1], 0, 1, 3), (r[2], 0, 0, 0), (r[3], 1, 0, 1)] {
+                    let (sx, sy) = (x.wrapping_sub(dx), y.wrapping_sub(dy));
+                    if sx < 8 && sy < 8 {
+                        reach[sx + sy * 8] |= u16::from(r) << (corner * 4);
                     }
                 }
-                self.back[zi].data_mut(w, h).inter[k + upper][i] = acc | 0xff00_0000;
             }
         }
+        let l = self.level_mut(id);
+        l.open = open;
+        l.reach = reach;
+        l.sight_known = [0; 64];
     }
 
-    /// `LightingState::CalculateVertColoursForTile`: eight
-    /// `CalculateColor` calls, the floor corners then the wall tops.
-    pub(crate) fn calculate_vert_colours_for_tile(&mut self, id: SqId) {
-        let (w, h) = (self.w, self.h);
-        let ((zi, i), nbs) = self.vert_slots(id);
-        for upper in [0usize, 4] {
-            for (slots, k) in COLOR_CALLS {
-                // `CalculateColor`: the final colour of one vertex.
-                let mut acc = 0u32;
-                for (slot, corner) in slots.into_iter().zip(k) {
-                    if let Some((oz, oi)) = nbs[slot] {
-                        acc = bmax(acc, self.back[oz].data_mut(w, h).inter[corner + upper][oi]);
-                    }
-                }
-                let kk = k[3] + upper;
-                let d = self.back[zi].data_mut(w, h);
-                let v = bmax(acc, d.inter[kk][i]) | 0xff00_0000;
-                let s = &mut self.squares[id as usize];
-                if s.prev_vert[kk] != v {
-                    d.set_dirty(w, i);
-                }
-                s.prev_vert[kk] = v;
-                d.vert[kk][i] = v;
+    /// The colours of everything that changed.
+    pub(crate) fn colour(&mut self, chr: &Character) {
+        let all = std::mem::take(&mut self.all);
+        let new_sky = self.coloured_sky.replace(self.sky) != Some(self.sky);
+        let mut coloured = false;
+        for &id in &all {
+            let l = &self.levels[id as usize];
+            if l.recolor || l.moved || l.fresh != 0 || new_sky && l.open_air != 0 {
+                self.calc_light_info(id, chr);
+                let l = &self.levels[id as usize];
+                coloured |= l.coloured || l.moved;
             }
         }
+        if coloured {
+            for &id in &all {
+                let l = &self.levels[id as usize];
+                if l.coloured || l.moved || self.level(l.links[nb::UP]).coloured || self.level(l.links[nb::DOWN]).coloured {
+                    self.calc_max_light_info(id);
+                }
+            }
+            for &id in &all {
+                let l = &self.levels[id as usize];
+                let near = |s: usize, border: u64| self.level(l.links[s]).max_changed & border != 0;
+                const EAST: u64 = 0x8080_8080_8080_8080;
+                const WEST: u64 = EAST >> 7;
+                const SOUTH: u64 = 0xff << 56;
+                const NORTH: u64 = 0xff;
+                if l.moved
+                    || l.max_changed != 0
+                    || near(nb::W, EAST)
+                    || near(nb::E, WEST)
+                    || near(nb::N, SOUTH)
+                    || near(nb::S, NORTH)
+                    || near(nb::NW, EAST & SOUTH)
+                    || near(nb::NE, WEST & SOUTH)
+                    || near(nb::SW, EAST & NORTH)
+                    || near(nb::SE, WEST & NORTH)
+                {
+                    self.calculate_vert_colours(id);
+                }
+            }
+        }
+        for &id in &all {
+            let l = &mut self.levels[id as usize];
+            l.changed |= l.fresh;
+            l.written |= l.changed != 0;
+            (l.fresh, l.max_changed) = (0, 0);
+            (l.recolor, l.coloured, l.moved) = (false, false, false);
+        }
+        self.all = all;
     }
-}
 
-/// A square's result arrays: (level, index).
-type Slot = (usize, usize);
+    /// `LightingSquare::CalcLightInfo` of a level's squares: how dark they
+    /// are from what was seen of them and their cardinal neighbours, and
+    /// the light colour from sun, sky, light lists and torches.
+    fn calc_light_info(&mut self, id: LevelId, chr: &Character) {
+        let back = self.back;
+        let l = &self.levels[id as usize];
+        let seen = l.lit[back].seen;
+        let side = |s: usize| self.level(l.links[s]).lit[back].seen;
+        let (w, n) = (l.w & west(seen, side(nb::W)), l.n & north(seen, side(nb::N)));
+        let (e, s) = (l.e & east(seen, side(nb::E)), l.s & south(seen, side(nb::S)));
+        // The four bits of each square added up.
+        let (a0, a1) = (w ^ n, w & n);
+        let (b0, b1) = (e ^ s, e & s);
+        let (c0, carry) = (a0 ^ b0, a0 & b0);
+        let c1 = a1 ^ b1 ^ carry;
+        let c2 = a1 & b1 | carry & (a1 ^ b1);
+        let sky = self.sky.to_le_bytes();
+        // The torches add to the squares in the cone on the player's level.
+        let torch = !self.torch_touched.is_empty() && fastfloor(chr.z) == l.z;
+        let first = ((l.wx * 8 - self.ox) + (l.wy * 8 - self.oy) * self.w) as usize;
+        let row = self.w as usize;
 
-/// Neighbour slots sharing each floor corner (NW, NE, SE, SW).
-const CORNERS: [[usize; 3]; 4] = [[0, 1, 7], [2, 1, 3], [4, 5, 3], [6, 5, 7]];
+        let cells = &self.torch_cells;
+        let l = &mut self.levels[id as usize];
+        let [a, b] = &mut l.lit;
+        let (lit, was) = if back == 0 { (a, &*b) } else { (b, &*a) };
+        let (mut changed, mut coloured) = (0u64, 0u64);
+        for i in bits(l.there) {
+            let dark = if seen >> i & 1 != 0 { SEEN } else { (c0 >> i & 1 | (c1 >> i & 1) << 1 | (c2 >> i & 1) << 2) as u8 };
+            let level = lit.sun[i];
+            let mut c = [i32::from(level[0]), i32::from(level[1]), i32::from(level[2])];
+            if l.open_air >> i & 1 != 0 {
+                for k in 0..3 {
+                    c[k] = c[k].max(i32::from(sky[k]));
+                }
+            }
+            if let Some(list) = lit.statics.get(i) {
+                for e in &list.lights[..(list.count as usize).min(5)] {
+                    let k = 1.0 - e.dist / f32::from(e.radius);
+                    let p = e.packed;
+                    c[0] = c[0].max((k * (p & 0xff) as f32) as i32);
+                    c[1] = c[1].max((((p >> 8) & 0xff) as f32 * k) as i32);
+                    c[2] = c[2].max((((p >> 16) & 0xff) as f32 * k) as i32);
+                }
+            }
+            if torch && lit.can >> i & 1 != 0 {
+                let t = cells[first + (i & 7) + (i >> 3) * row].rgb;
+                for k in 0..3 {
+                    c[k] += i32::from(t[k]);
+                }
+            }
+            let tone = &TONES[dark as usize];
+            let rgb = [tone[c[0].min(0xff) as usize], tone[c[1].min(0xff) as usize], tone[c[2].min(0xff) as usize], 0];
+            let other = rgb != was.rgb[i];
+            coloured |= u64::from(other) << i;
+            changed |= u64::from(other || level != was.sun[i] || dark != was.dark[i] || lit.light_count(i) != was.light_count(i)) << i;
+            lit.rgb[i] = rgb;
+            lit.dark[i] = dark;
+        }
+        l.changed |= changed;
+        l.coloured = coloured != 0;
+        l.written |= changed != 0;
+    }
 
-/// For each corner: the neighbour slots and the corner of theirs that
-/// coincides with it (`CalculateMaxVertLight2`).
-const BLEND: [[(usize, usize); 3]; 4] = [
-    [(0, 2), (1, 3), (7, 1)],
-    [(2, 3), (1, 2), (3, 0)],
-    [(4, 0), (5, 1), (3, 3)],
-    [(6, 1), (5, 0), (7, 2)],
-];
+    /// `LightingSquare::CalcMaxLightInfo` of a level's squares: their own
+    /// colour maxed with the square below and with the one above.
+    fn calc_max_light_info(&mut self, id: LevelId) {
+        let back = self.back;
+        let l = &self.levels[id as usize];
+        let (below, above) = (self.level(l.links[nb::DOWN]), self.level(l.links[nb::UP]));
+        let (down, up) = (l.down & below.there, l.up & above.there);
+        let (own, below, above) = (&l.lit[back].rgb, &below.lit[back].rgb, &above.lit[back].rgb);
+        let mut max = l.max;
+        let mut changed = 0;
+        for i in bits(l.there) {
+            let of = |more: u64, o: &[u8; 4]| if more >> i & 1 != 0 { *o } else { [0; 4] };
+            let (lo, hi) = (of(down, &below[i]), of(up, &above[i]));
+            let m: [u8; 8] = std::array::from_fn(|k| own[i][k & 3].max(if k < 4 { lo[k] } else { hi[k & 3] }));
+            changed |= u64::from(m != max[i]) << i;
+            max[i] = m;
+        }
+        let l = self.level_mut(id);
+        l.max = max;
+        l.max_changed = changed;
+    }
 
-/// `CalculateColor` arguments: diagonal, cardinal, cardinal (slots), and
-/// the corners of those three and of the square itself.
-const COLOR_CALLS: [([usize; 3], [usize; 4]); 4] = [
-    ([0, 1, 7], [2, 3, 1, 0]),
-    ([2, 1, 3], [3, 2, 0, 1]),
-    ([4, 5, 3], [0, 1, 3, 2]),
-    ([6, 5, 7], [1, 0, 2, 3]),
-];
-
-/// RGB bytes as `r | g << 8 | b << 16`.
-#[inline]
-fn bytes(c: [u8; 3]) -> u32 {
-    u32::from(c[0]) | (u32::from(c[1]) << 8) | (u32::from(c[2]) << 16)
-}
-
-/// Channel-wise maximum of the low three bytes (the alpha byte is dropped).
-#[inline]
-fn bmax(a: u32, b: u32) -> u32 {
-    let r = (a & 0xff).max(b & 0xff);
-    let g = (a & 0xff00).max(b & 0xff00);
-    let bl = (a & 0xff_0000).max(b & 0xff_0000);
-    r | g | bl
+    /// The vertex colours of a level's squares: the floor corners, then
+    /// the wall tops.
+    fn calculate_vert_colours(&mut self, id: LevelId) {
+        let l = &self.levels[id as usize];
+        let m = padded(&l.links, id, |l, i| self.level(l).max[i]);
+        // The four squares around each point.
+        let around = |k: usize| [m[k], m[k + 1], m[k + 11], m[k + 10]];
+        let points: [[u8; 8]; 90] = std::array::from_fn(|k| {
+            if k % 10 == 9 {
+                return [0; 8];
+            }
+            let [a, b, c, d] = around(k);
+            max8(max8(a, b), max8(c, d))
+        });
+        let back = self.back;
+        let l = self.level_mut(id);
+        let [a, b] = &mut l.lit;
+        let (lit, was) = if back == 0 { (a, &*b) } else { (b, &*a) };
+        let mut changed = 0;
+        for i in bits(l.there) {
+            let (x, y) = (i & 7, i >> 3);
+            let mut vert = [0u32; 8];
+            for (corner, (dx, dy)) in [(0, 0), (1, 0), (1, 1), (0, 1)].into_iter().enumerate() {
+                let point = x + dx + (y + dy) * 10;
+                let reach = l.reach[i] >> (corner * 4) & 15;
+                let c = if reach == 15 {
+                    points[point]
+                } else {
+                    let four = around(point);
+                    bits(u64::from(reach)).fold([0; 8], |c, k| max8(c, four[k]))
+                };
+                vert[corner] = u32::from_le_bytes([c[0], c[1], c[2], 0xff]);
+                vert[corner + 4] = u32::from_le_bytes([c[4], c[5], c[6], 0xff]);
+            }
+            changed |= u64::from(vert != was.vert[i]) << i;
+            lit.vert[i] = vert;
+        }
+        l.changed |= changed;
+        l.written |= changed != 0;
+    }
 }

@@ -3,10 +3,10 @@
 
 use std::collections::VecDeque;
 
-use crate::model::{distance_squared, fastfloor, flags, open, Torch};
+use crate::model::{distance_squared, fastfloor, flags, Torch};
 use crate::session::Globals;
 use crate::state::{LightingState, TorchCell};
-use crate::world::nb;
+use crate::world::{edge, NONE};
 
 impl LightingState {
     /// `LightingState::CalculateTorchRGB`: the colour a torch adds to the
@@ -59,9 +59,11 @@ impl LightingState {
 
     /// `LightingState::AddTorchLight`.
     fn add_torch_light(&mut self, tid: usize, t: &Torch, x: i32, y: i32, level: i32, path: f32) -> bool {
-        let (w, h) = (self.w, self.h);
-        let ci = ((x - self.ox) + w * (y - self.oy)) as usize;
+        let ci = ((x - self.ox) + self.w * (y - self.oy)) as usize;
         let mut cell = self.torch_cells[ci];
+        if cell.torch.is_none() {
+            self.torch_touched.push(ci as u32);
+        }
         if cell.torch == Some(tid) {
             if cell.dist <= path {
                 return false;
@@ -78,68 +80,61 @@ impl LightingState {
             let b = (clamp(b) & 0xff) as u8;
             cell.rgb = [cell.rgb[0].max(r), cell.rgb[1].max(g), cell.rgb[2].max(b)];
             self.torch_cells[ci] = cell;
-            let list = &mut self.back[level as usize & 63].data_mut(w, h).torches[ci];
-            list.add_light(
-                t.id,
-                t.x as i32,
-                t.y as i32,
-                t.z as i32,
-                t.dist as i32,
-                f32::from(cell.rgb[0]) / 255.0,
-                f32::from(cell.rgb[1]) / 255.0,
-                f32::from(cell.rgb[2]) / 255.0,
-                2,
-                path,
-            );
+            let (id, i) = self.at(x, y, level);
+            if id != NONE {
+                let back = self.back;
+                self.level_mut(id).lit[back].torches.add(i, |list| {
+                    list.add_light(
+                        t.id,
+                        t.x as i32,
+                        t.y as i32,
+                        t.z as i32,
+                        t.dist as i32,
+                        f32::from(cell.rgb[0]) / 255.0,
+                        f32::from(cell.rgb[1]) / 255.0,
+                        f32::from(cell.rgb[2]) / 255.0,
+                        2,
+                        path,
+                    )
+                });
+            }
         } else {
             self.torch_cells[ci] = cell;
         }
         true
     }
 
-    #[inline]
-    fn in_grid(&self, x: i32, y: i32) -> bool {
-        let lx = x - self.ox;
-        let ly = y - self.oy;
-        lx >= 0 && lx < self.w && ly >= 0 && ly < self.h
-    }
-
     /// `LightingState::PropagateTorchToNeigbours`.
     #[allow(clippy::too_many_arguments)]
     fn propagate_torch(&mut self, tid: usize, t: &Torch, x: i32, y: i32, z: i32, path: f32, q: &mut VecDeque<[i32; 3]>) {
-        let Some(id) = self.get_square(x, y, z) else { return };
-        let (o, f, n) = {
-            let s = self.sq(id);
-            (s.open, s.flags, s.nb)
-        };
+        let (id, i) = self.at(x, y, z);
+        let l = self.level(id);
+        if l.there >> i & 1 == 0 {
+            return;
+        }
+        let (o, f) = (l.open.map(|o| o >> i & 1 != 0), l.shape.flags[i]);
         let r2 = t.dist * t.dist;
-        // (taken, neighbour slot, dx, dy, step)
-        let moves: [(bool, usize, i32, i32, f32); 8] = [
-            (o & open::W != 0, nb::W, -1, 0, 1.0),
-            (o & open::E != 0, nb::E, 1, 0, 1.0),
-            (o & open::N != 0, nb::N, 0, -1, 1.0),
-            (o & open::S != 0, nb::S, 0, 1, 1.0),
-            (f & flags::NW != 0, nb::NW, -1, -1, std::f32::consts::SQRT_2),
-            (f & flags::SW != 0, nb::SW, -1, 1, std::f32::consts::SQRT_2),
-            (f & flags::NE != 0, nb::NE, 1, -1, std::f32::consts::SQRT_2),
-            (f & flags::SE != 0, nb::SE, 1, 1, std::f32::consts::SQRT_2),
+        // (taken, dx, dy, step)
+        let moves: [(bool, i32, i32, f32); 8] = [
+            (o[edge::W], -1, 0, 1.0),
+            (o[edge::E], 1, 0, 1.0),
+            (o[edge::N], 0, -1, 1.0),
+            (o[edge::S], 0, 1, 1.0),
+            (f & flags::NW != 0, -1, -1, std::f32::consts::SQRT_2),
+            (f & flags::SW != 0, -1, 1, std::f32::consts::SQRT_2),
+            (f & flags::NE != 0, 1, -1, std::f32::consts::SQRT_2),
+            (f & flags::SE != 0, 1, 1, std::f32::consts::SQRT_2),
         ];
-        for (taken, slot, dx, dy, step) in moves {
-            if !taken {
-                continue;
-            }
-            let Some(nid) = n[slot] else { continue };
+        for (taken, dx, dy, step) in moves {
             let (nx, ny) = (x + dx, y + dy);
-            // The cardinal moves check the unchanged axis too.
-            if !self.in_grid(nx, ny) {
+            if !taken || self.get_square(nx, ny, z).is_none() {
                 continue;
             }
             if !(distance_squared(nx as f32 + 0.5, ny as f32 + 0.5, t.x, t.y) < r2) {
                 continue;
             }
             if self.add_torch_light(tid, t, nx, ny, z, path + step) {
-                let s = self.sq(nid);
-                q.push_back([s.x, s.y, i32::from(s.z)]);
+                q.push_back([nx, ny, z]);
             }
         }
     }
@@ -147,7 +142,16 @@ impl LightingState {
     /// `LightingState::AddTorchLighting`: floods each torch on the
     /// character's level.
     pub(crate) fn add_torch_lighting(&mut self, g: &Globals) {
-        self.torch_cells.fill(TorchCell { torch: None, dist: 0.0, rgb: [0; 3] });
+        // What the last ones lit is dark again.
+        for ci in std::mem::take(&mut self.torch_touched) {
+            self.torch_cells[ci as usize] = TorchCell::default();
+        }
+        for id in std::mem::take(&mut self.torch_levels) {
+            let back = self.back;
+            let l = self.level_mut(id);
+            l.lit[back].torches.clear();
+            (l.recolor, l.written) = (true, true);
+        }
         let chr_z = self.chr.as_ref().map(|c| c.z).unwrap_or(0.0);
         let torches = self.torches.clone();
         for tid in torches {
@@ -170,6 +174,24 @@ impl LightingState {
                 let path = self.torch_cells.get(ci).map(|c| c.dist).unwrap_or(0.0);
                 self.propagate_torch(tid, &t, x, y, z, path, &mut q);
             }
+        }
+        let mut last = NONE;
+        for k in 0..self.torch_touched.len() {
+            let ci = self.torch_touched[k] as i32;
+            let id = self.map.level((ci % self.w) >> 3, (ci / self.w) >> 3, fastfloor(chr_z));
+            if id == last || id == NONE {
+                continue;
+            }
+            last = id;
+            let l = self.level_mut(id);
+            if !l.torch {
+                (l.torch, l.recolor, l.written) = (true, true, true);
+                self.torch_levels.push(id);
+            }
+        }
+        for k in 0..self.torch_levels.len() {
+            let id = self.torch_levels[k];
+            self.level_mut(id).torch = false;
         }
     }
 }

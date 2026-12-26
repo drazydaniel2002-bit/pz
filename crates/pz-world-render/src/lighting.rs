@@ -371,6 +371,9 @@ pub struct WorldLighting {
     /// `IsoCell.chunkMap[player]` in squares, `(min_x, min_y, max_x,
     /// max_y)`, for each local player (`None`: `ignore`).
     chunk_maps: [Option<(i32, i32, i32, i32)>; 4],
+    /// Where the lighting library has each player's grid: `(chunk_x_min,
+    /// chunk_y_min, chunk_grid_width)`.
+    grids: [Option<(i32, i32, i32)>; 4],
     /// `Core.dirtyGlobalLightsCount`.
     pub dirty_global_lights: i32,
     /// `PerformanceSettings.getLockFPS()`.
@@ -418,6 +421,7 @@ impl WorldLighting {
             light_source_update: 100.0,
             cache_cleared: [true; 4],
             chunk_maps: [None; 4],
+            grids: [None; 4],
             dirty_global_lights: 0,
             lock_fps: 60,
             recalc_light_time: 0.0,
@@ -1045,6 +1049,45 @@ impl WorldLighting {
             map.map(|(x, y, w)| (x * 8, y * 8, (x + w) * 8, (y + w) * 8));
     }
 
+    /// Moves the library's grid along with the player's chunk map
+    /// (`IsoChunkMap.Left/Right/Up/Down` and `LoadChunkForLater` call
+    /// `LightingThread.scroll*` and `teleport`). The chunks that come into
+    /// it are to be sent, also those it had before and dropped.
+    fn move_grid(&mut self, session: &mut LightingSession, pi: i32, to: (i32, i32, i32)) -> Result<(), LightingError> {
+        let was = self.grids[pi as usize & 3].replace(to);
+        let (x, y, n) = to;
+        let Some(was) = was.filter(|w| *w != to && w.2 == n) else {
+            return Ok(());
+        };
+        let (dx, dy) = (x - was.0, y - was.1);
+        let near = dx.abs() <= 2 && dy.abs() <= 2;
+        if near {
+            for _ in 0..dx {
+                session.scroll_right(pi)?;
+            }
+            for _ in dx..0 {
+                session.scroll_left(pi)?;
+            }
+            for _ in 0..dy {
+                session.scroll_down(pi)?;
+            }
+            for _ in dy..0 {
+                session.scroll_up(pi)?;
+            }
+        } else {
+            session.teleport(pi, x, y)?;
+        }
+        for wy in y..y + n {
+            for wx in x..x + n {
+                let had = (was.0..was.0 + n).contains(&wx) && (was.1..was.1 + n).contains(&wy);
+                if !(near && had) {
+                    self.mark_chunk_for_player(wx, wy, pi);
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The decoded light of a square for `player`.
     pub fn square_light(&self, player: i32, x: i32, y: i32, z: i32) -> Option<&SquareLight> {
         let lvl = self
@@ -1105,7 +1148,9 @@ impl WorldLighting {
         on_screen: &dyn Fn(i32, i32, i32) -> bool,
     ) -> Result<LightingFrame, LightingError> {
         let pi = p.index;
-        self.set_chunk_map(pi, Some((p.chunk_x_min, p.chunk_y_min, p.chunk_grid_width)));
+        let grid = (p.chunk_x_min, p.chunk_y_min, p.chunk_grid_width);
+        self.set_chunk_map(pi, Some(grid));
+        self.move_grid(session, pi, grid)?;
         let lamps = self.lamp_list(settings, hooks);
         let rooms = self.room_light_list(w, hooks);
         let torches = hooks.torches();

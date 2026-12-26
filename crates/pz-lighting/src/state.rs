@@ -1,16 +1,25 @@
 //! `LightingState`: one player's lighting world, its queued map changes,
 //! and the per-update pipeline (`applyMapChanges`,
 //! `LightingState::DoLightingUpdateNew`).
+//!
+//! The native update works every square out again each time, several times
+//! over. This one keeps what it knew and follows what changed:
+//!
+//! 1. squares whose line of sight is not known are looked at, and the ones
+//!    in line of sight are put against the cone when the player moved,
+//! 2. sun and lights flood again when a light or the map changed,
+//! 3. levels with a square seen, lit or shaped differently are coloured,
+//! 4. where a colour changed the maxima of the levels above and below, and
+//!    then the vertices around, are made again.
+//!
+//! What comes out is what the native passes over everything give.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 
-use crate::model::{fastfloor, flags, open, Character, NUM_LEVELS};
-use crate::results::ResultLevel;
+use crate::model::{fastfloor, Character, NUM_LEVELS};
 use crate::session::Globals;
-use crate::world::{nb, Chunk, ChunkMap, SqId, Square};
-
-/// Size of the line-of-sight cache: 200 x 200 squares x 32 levels.
-pub(crate) const LOS_SIZE: usize = 200 * 200 * 32;
+use crate::vision::Sight;
+use crate::world::{nb, sq_id, Chunk, ChunkMap, ChunkUpdate, Level, LevelId, Shape, SqId, NONE};
 
 /// Parameters of `stateEndFrame`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -38,7 +47,7 @@ pub(crate) enum MapChange {
     Right,
     Up,
     Down,
-    Chunk { chunk: Box<Chunk>, updated: [bool; NUM_LEVELS] },
+    Chunk { chunk: Box<ChunkUpdate>, updated: [bool; NUM_LEVELS] },
     Player(Box<Character>),
     /// Light ids (indices into the global light slab).
     Lights { add: Vec<usize>, remove: Vec<usize> },
@@ -46,7 +55,14 @@ pub(crate) enum MapChange {
     EndFrame(EndFrame),
 }
 
-/// Per-square torch accumulation (`TorchLight`, 16 bytes per square).
+impl MapChange {
+    /// Whether the grid goes somewhere else.
+    pub fn moves(&self) -> bool {
+        matches!(self, MapChange::Left | MapChange::Right | MapChange::Up | MapChange::Down | MapChange::Teleport { .. })
+    }
+}
+
+/// Per-square torch accumulation (`TorchLight`).
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct TorchCell {
     pub torch: Option<usize>,
@@ -56,19 +72,19 @@ pub(crate) struct TorchCell {
 
 pub(crate) struct LightingState {
     pub player: i32,
-    /// World square coordinates of result index 0.
+    /// World square coordinates of the first square of the grid.
     pub ox: i32,
     pub oy: i32,
     /// Size in squares.
     pub w: i32,
     pub h: i32,
-    /// Level range of the last update, `[min_level, max_level)`.
-    pub max_level: i32,
-    pub min_level: i32,
     pub chr: Option<Box<Character>>,
     pub chr_square: Option<SqId>,
-    pub ambient: [f32; 4],
+    /// The character of the last visibility pass.
+    pub looked: Option<Character>,
     pub sky: u32,
+    /// The sky the squares were coloured with.
+    pub coloured_sky: Option<u32>,
     pub map: ChunkMap,
     pub dirty_global: bool,
     /// Point lights handed to this state (global light ids).
@@ -76,7 +92,6 @@ pub(crate) struct LightingState {
     pub room_lights: Vec<usize>,
     pub torches: Vec<usize>,
     pub lights_changed: bool,
-    pub time: [u64; 2],
     /// Changes queued by the main thread.
     pub queue: Vec<MapChange>,
     /// Changes handed to the update.
@@ -85,21 +100,35 @@ pub(crate) struct LightingState {
     pub done: bool,
     /// Work has been handed to the update at least once.
     pub work: bool,
-    pub los: Vec<u8>,
+    pub sight: Sight,
     pub cache_cleared: bool,
     pub last_square: [i32; 3],
     pub light_source_update: f32,
     pub temp_lights_changed: bool,
     pub frames: i32,
-    pub in_update_light_source: bool,
-    pub front: Vec<ResultLevel>,
-    pub back: Vec<ResultLevel>,
+    /// World square coordinates of the grid the getters read.
+    pub front_o: (i32, i32),
+    /// Which of [`Level::lit`] the update writes.
+    pub back: usize,
+    /// Some of the levels are [`Level::moved`].
+    pub moved: bool,
     pub torch_cells: Vec<TorchCell>,
+    /// The cells some torch reached in the last update, and their levels.
+    pub torch_touched: Vec<u32>,
+    pub torch_levels: Vec<LevelId>,
     pub visible_rooms: BTreeSet<u64>,
     pub visible_rooms_work: BTreeSet<u64>,
     pub update_counter: i32,
-    pub squares: Vec<Square>,
-    pub free_squares: Vec<SqId>,
+    /// The levels by id. The first one is empty, see [`NONE`].
+    #[allow(clippy::vec_box)]
+    pub levels: Vec<Box<Level>>,
+    pub free_levels: Vec<LevelId>,
+    /// All the levels there are, in the order of the passes.
+    pub all: Vec<LevelId>,
+    #[allow(clippy::vec_box)] // They go in and out of levels as boxes.
+    pub spare_shapes: Vec<Box<Shape>>,
+    /// The queue of the floods.
+    pub flood: VecDeque<SqId>,
     /// Sky-seed flood order for the next full relight (see
     /// `LightingSession::debug_set_sky_seed_order`).
     pub seed_order: Option<Vec<(i32, i32, i32)>>,
@@ -119,271 +148,210 @@ impl LightingState {
             oy,
             w: sw,
             h: sh,
-            max_level: 0,
-            min_level: 0,
             chr: None,
             chr_square: None,
-            ambient: [0.0; 4],
+            looked: None,
             sky: 0,
+            coloured_sky: None,
             map,
             dirty_global: true,
             lights: Vec::new(),
             room_lights: Vec::new(),
             torches: Vec::new(),
             lights_changed: true,
-            time: [0; 2],
             queue: Vec::new(),
             pending: Vec::new(),
             done: false,
             work: false,
-            los: vec![0; LOS_SIZE],
+            sight: Sight::default(),
             cache_cleared: false,
             last_square: [-1; 3],
             light_source_update: 100.0,
             temp_lights_changed: false,
             frames: 0,
-            in_update_light_source: false,
             // The native constructor initialises the front buffers with the
             // x origin for both axes.
-            front: (0..NUM_LEVELS).map(|_| ResultLevel::new(ox, ox)).collect(),
-            back: (0..NUM_LEVELS).map(|_| ResultLevel::new(ox, oy)).collect(),
+            front_o: (ox, ox),
+            back: 1,
+            moved: true,
             torch_cells: vec![TorchCell::default(); (sw.max(0) * sh.max(0)) as usize],
+            torch_touched: Vec::new(),
+            torch_levels: Vec::new(),
             visible_rooms: BTreeSet::new(),
             visible_rooms_work: BTreeSet::new(),
             update_counter: 0,
-            squares: Vec::new(),
-            free_squares: Vec::new(),
+            levels: vec![Box::new(Level::new(Box::new(Shape::new()), 0, 0, 0))],
+            free_levels: Vec::new(),
+            all: Vec::new(),
+            spare_shapes: Vec::new(),
+            flood: VecDeque::new(),
             seed_order: None,
         }
     }
 
     // ---------------------------------------------------------------
-    // Square slab
+    // Levels
 
-    pub fn alloc_square(&mut self) -> SqId {
-        if let Some(id) = self.free_squares.pop() {
-            id
-        } else {
-            self.squares.push(Square::default());
-            (self.squares.len() - 1) as SqId
+    pub fn new_shape(&mut self) -> Box<Shape> {
+        self.spare_shapes.pop().unwrap_or_else(|| Box::new(Shape::new()))
+    }
+
+    pub fn drop_shape(&mut self, mut s: Box<Shape>) {
+        if self.spare_shapes.len() < 256 {
+            s.clear();
+            self.spare_shapes.push(s);
         }
     }
 
-    pub fn free_square(&mut self, id: SqId) {
-        self.squares[id as usize].objects.clear();
-        self.free_squares.push(id);
-    }
-
-    pub fn free_chunk(&mut self, chunk: &Chunk) {
-        for id in chunk.all_squares() {
-            self.free_square(id);
+    fn new_level(&mut self, shape: Box<Shape>, wx: i32, wy: i32, z: i32) -> LevelId {
+        let level = Level::new(shape, wx, wy, z);
+        match self.free_levels.pop() {
+            Some(id) => {
+                *self.levels[id as usize] = level;
+                id
+            }
+            None => {
+                self.levels.push(Box::new(level));
+                (self.levels.len() - 1) as LevelId
+            }
         }
     }
 
-    #[inline]
-    pub fn sq(&self, id: SqId) -> &Square {
-        &self.squares[id as usize]
+    fn drop_level(&mut self, id: LevelId) {
+        let none = self.new_shape();
+        let shape = std::mem::replace(&mut self.levels[id as usize].shape, none);
+        self.drop_shape(shape);
+        self.free_levels.push(id);
     }
 
     #[inline]
-    pub fn sq_mut(&mut self, id: SqId) -> &mut Square {
-        &mut self.squares[id as usize]
+    pub fn level(&self, id: LevelId) -> &Level {
+        &self.levels[id as usize]
+    }
+
+    #[inline]
+    pub fn level_mut(&mut self, id: LevelId) -> &mut Level {
+        &mut self.levels[id as usize]
+    }
+
+    /// The level and square within it at a place of the grid, there or not.
+    #[inline]
+    pub fn at(&self, x: i32, y: i32, z: i32) -> (LevelId, usize) {
+        let lx = x.wrapping_sub(self.ox);
+        let ly = y.wrapping_sub(self.oy);
+        (self.map.level(lx >> 3, ly >> 3, z), ((lx & 7) + (ly & 7) * 8) as usize)
     }
 
     /// `LightingState::getSquare`, world square coordinates.
     #[inline]
     pub fn get_square(&self, x: i32, y: i32, z: i32) -> Option<SqId> {
-        let lx = x.wrapping_sub(self.ox);
-        let ly = y.wrapping_sub(self.oy);
-        if lx < 0 || lx >= self.w || ly < 0 || ly >= self.h {
-            return None;
-        }
-        self.map.at(lx >> 3, ly >> 3)?.square(lx & 7, ly & 7, z)
+        let (l, i) = self.at(x, y, z);
+        (self.level(l).there >> i & 1 != 0).then(|| sq_id(l, i))
+    }
+
+    /// World coordinates of a square.
+    #[inline]
+    pub fn place(&self, id: SqId) -> (i32, i32, i32) {
+        let l = self.level(id >> 6);
+        (l.wx * 8 + (id & 7) as i32, l.wy * 8 + (id >> 3 & 7) as i32, l.z)
     }
 
     // ---------------------------------------------------------------
     // Chunk map edits
 
-    fn drop_chunk(&mut self, slot: Option<Box<Chunk>>) {
-        if let Some(c) = slot {
-            self.free_chunk(&c);
+    fn drop_chunk(&mut self, c: Chunk) {
+        for id in c.levels {
+            self.drop_level(id);
         }
     }
 
-    pub fn scroll_left(&mut self) {
-        let (w, h) = (self.map.w, self.map.h);
-        if h > 0 && w > 0 {
-            for cy in 0..h {
-                let old = self.map.slot(w - 1, cy).take();
-                self.drop_chunk(old);
-                for cx in (1..w).rev() {
-                    let c = self.map.slot(cx - 1, cy).take();
-                    *self.map.slot(cx, cy) = c;
+    /// The levels of a chunk and those around it are worked out again.
+    fn mark_moved(&mut self, cx: i32, cy: i32) {
+        for y in cy - 1..=cy + 1 {
+            for x in cx - 1..=cx + 1 {
+                let Some(Some(c)) = self.map.index(x, y).map(|k| &self.map.chunks[k]) else { continue };
+                for &l in &c.levels {
+                    self.levels[l as usize].moved = true;
                 }
             }
         }
-        self.map.x -= 1;
-        self.map.full_dirty = true;
+        self.moved = true;
     }
 
-    pub fn scroll_right(&mut self) {
+    /// The grid moves over the map: chunks left outside go.
+    fn scroll(&mut self, dx: i32, dy: i32) {
         let (w, h) = (self.map.w, self.map.h);
-        if h > 0 && w > 0 {
-            for cy in 0..h {
-                let old = self.map.slot(0, cy).take();
-                self.drop_chunk(old);
-                for cx in 0..w - 1 {
-                    let c = self.map.slot(cx + 1, cy).take();
-                    *self.map.slot(cx, cy) = c;
-                }
-            }
-        }
-        self.map.x += 1;
-        self.map.full_dirty = true;
-    }
-
-    pub fn scroll_up(&mut self) {
-        let (w, h) = (self.map.w, self.map.h);
-        if w > 0 && h > 0 {
-            for cx in 0..w {
-                let old = self.map.slot(cx, h - 1).take();
-                self.drop_chunk(old);
-                for cy in (1..h).rev() {
-                    let c = self.map.slot(cx, cy - 1).take();
-                    *self.map.slot(cx, cy) = c;
-                }
-            }
-        }
-        self.map.y -= 1;
-        self.map.full_dirty = true;
-    }
-
-    pub fn scroll_down(&mut self) {
-        let (w, h) = (self.map.w, self.map.h);
-        if w > 0 && h > 0 {
-            for cx in 0..w {
-                let old = self.map.slot(cx, 0).take();
-                self.drop_chunk(old);
-                for cy in 0..h - 1 {
-                    let c = self.map.slot(cx, cy + 1).take();
-                    *self.map.slot(cx, cy) = c;
-                }
-            }
-        }
-        self.map.y += 1;
-        self.map.full_dirty = true;
-    }
-
-    pub fn teleport(&mut self, x: i32, y: i32) {
-        for i in 0..self.map.chunks.len() {
-            let c = self.map.chunks[i].take();
+        let mut old = std::mem::take(&mut self.map.chunks);
+        let slot = |x: i32, y: i32| (x >= 0 && x < w && y >= 0 && y < h).then(|| (y * w + x) as usize);
+        self.map.chunks = (0..h.max(0))
+            .flat_map(|y| (0..w.max(0)).map(move |x| (x, y)))
+            .map(|(x, y)| slot(x + dx, y + dy).and_then(|k| old[k].take()))
+            .collect();
+        self.map.x += dx;
+        self.map.y += dy;
+        for c in old.into_iter().flatten() {
+            let (cx, cy) = (c.wx - self.map.x, c.wy - self.map.y);
             self.drop_chunk(c);
+            self.mark_moved(cx, cy);
+        }
+        self.moved = true;
+        self.map.full_dirty = true;
+    }
+
+    fn teleport(&mut self, x: i32, y: i32) {
+        for i in 0..self.map.chunks.len() {
+            if let Some(c) = self.map.chunks[i].take() {
+                self.drop_chunk(c);
+            }
         }
         self.map.x = x;
         self.map.y = y;
+        self.moved = true;
         self.map.full_dirty = true;
     }
 
     /// `LightingChunkMap::setChunk`.
-    fn set_chunk(&mut self, mut chunk: Box<Chunk>, updated: &[bool; NUM_LEVELS]) {
+    fn set_chunk(&mut self, chunk: ChunkUpdate, updated: &[bool; NUM_LEVELS]) {
         let cx = chunk.wx.wrapping_sub(self.map.x);
         let cy = chunk.wy.wrapping_sub(self.map.y);
-        if cx < 0 || cx >= self.map.w || cy < 0 || cy >= self.map.h {
-            self.free_chunk(&chunk);
+        let Some(k) = self.map.index(cx, cy) else {
+            chunk.levels.into_iter().flatten().for_each(|s| self.drop_shape(s));
             return;
-        }
-        if let Some(mut old) = self.map.slot(cx, cy).take() {
-            chunk.light_touched = old.light_touched;
-            chunk.done = old.done;
-            for z in chunk.min..=chunk.max {
-                let Some(old_level) = old.level_mut(z) else { continue };
-                if !updated[z as usize & 63] {
-                    let moved = std::mem::replace(old_level, [None; 64]);
-                    let new_level = chunk.level_mut(z).expect("level in range");
-                    let replaced = std::mem::replace(new_level, moved);
-                    for id in replaced.iter().flatten() {
-                        self.free_square(*id);
-                    }
-                } else {
-                    let old_level = *old_level;
-                    let new_level = *chunk.level(z).expect("level in range");
-                    for i in 0..64 {
-                        if let (Some(o), Some(n)) = (old_level[i], new_level[i]) {
-                            let (lv, fl) = {
-                                let s = self.sq(o);
-                                (s.level(), s.flags)
-                            };
-                            let s = self.sq_mut(n);
-                            s.set_level(lv);
-                            s.flags = (s.flags & 0xcfff) | (fl & 0x3000);
-                        }
-                    }
-                }
-            }
-            self.free_chunk(&old);
-        }
-        *self.map.slot(cx, cy) = Some(chunk);
-    }
-
-    /// `LightingSquare::fromSquare2`: links the neighbours and builds the
-    /// open-edge mask.
-    pub fn link_square(&mut self, id: SqId) {
-        let (x, y, z) = {
-            let s = self.sq(id);
-            (s.x, s.y, i32::from(s.z))
         };
-        let mut n = [None; 10];
-        n[nb::W] = self.get_square(x - 1, y, z);
-        n[nb::E] = self.get_square(x + 1, y, z);
-        n[nb::N] = self.get_square(x, y - 1, z);
-        n[nb::S] = self.get_square(x, y + 1, z);
-        n[nb::NW] = self.get_square(x - 1, y - 1, z);
-        n[nb::SW] = self.get_square(x - 1, y + 1, z);
-        n[nb::NE] = self.get_square(x + 1, y - 1, z);
-        n[nb::SE] = self.get_square(x + 1, y + 1, z);
-        n[nb::UP] = self.get_square(x, y, z + 1);
-        n[nb::DOWN] = self.get_square(x, y, z - 1);
-        let f = self.sq(id).flags;
-        let fl = |o: Option<SqId>| o.map(|o| self.sq(o).flags);
-        let mut mask = 0u32;
-        if let Some(of) = fl(n[nb::W]) {
-            if f & flags::W != 0 || of & flags::E != 0 {
-                mask |= open::W;
+        let mut old = self.map.chunks[k].take();
+        let mut levels = Vec::with_capacity(chunk.levels.len());
+        for (z, sent) in (chunk.min..).zip(chunk.levels) {
+            let before = old.as_mut().filter(|o| o.min <= z && z <= o.max).map_or(NONE, |o| std::mem::replace(&mut o.levels[(z - o.min) as usize], NONE));
+            if before == NONE {
+                let shape = sent.unwrap_or_else(|| self.new_shape());
+                levels.push(self.new_level(shape, chunk.wx, chunk.wy, z));
+                continue;
             }
-        }
-        if let Some(of) = fl(n[nb::E]) {
-            if f & flags::E != 0 || of & flags::W != 0 {
-                mask |= open::E;
+            levels.push(before);
+            if !updated[z as usize & 63] {
+                sent.into_iter().for_each(|s| self.drop_shape(s));
+                continue;
             }
+            let shape = sent.unwrap_or_else(|| self.new_shape());
+            let back = self.back;
+            let l = &mut self.levels[before as usize];
+            let shape = std::mem::replace(&mut l.shape, shape);
+            l.reshaped();
+            let there = l.there;
+            let lit = &mut l.lit[back];
+            // Where there was no square nothing was seen.
+            lit.seen &= there;
+            lit.can &= there;
+            lit.could &= there;
+            l.written = true;
+            self.drop_shape(shape);
         }
-        if let Some(of) = fl(n[nb::N]) {
-            if f & flags::N != 0 || of & flags::S != 0 {
-                mask |= open::N;
-            }
+        let done = old.as_ref().is_some_and(|o| o.done);
+        for id in old.into_iter().flat_map(|o| o.levels).filter(|&l| l != NONE) {
+            self.drop_level(id);
         }
-        if let Some(of) = fl(n[nb::S]) {
-            if f & flags::S != 0 || of & flags::N != 0 {
-                mask |= open::S;
-            }
-        }
-        let s = self.sq_mut(id);
-        s.nb = n;
-        s.open = mask;
-    }
-
-    /// `LightingChunk::fromChunk2`.
-    fn link_chunk(&mut self, cx: i32, cy: i32) {
-        let ids: Vec<SqId> = match self.map.at(cx, cy) {
-            // Level by level, x outer and y inner within a level.
-            Some(c) => c.levels.iter().flat_map(|l| l.iter().flatten().copied()).collect(),
-            None => return,
-        };
-        for id in ids {
-            self.link_square(id);
-        }
-        if let Some(c) = self.map.slot(cx, cy).as_deref_mut() {
-            c.fresh = false;
-        }
+        self.map.chunks[k] = Some(Chunk { wx: chunk.wx, wy: chunk.wy, min: chunk.min, max: chunk.max, levels, done });
+        self.mark_moved(cx, cy);
     }
 
     // ---------------------------------------------------------------
@@ -393,20 +361,20 @@ impl LightingState {
     pub fn apply_map_changes(&mut self, g: &mut Globals) {
         self.map.full_dirty = false;
         self.frames = 0;
+        self.catch_up();
         let mut any_chunk = false;
         let mut lights_change: Option<(Vec<usize>, Vec<usize>)> = None;
         let pending = std::mem::take(&mut self.pending);
         for change in pending {
             match change {
-                MapChange::Left => self.scroll_left(),
-                MapChange::Right => self.scroll_right(),
-                MapChange::Up => self.scroll_up(),
-                MapChange::Down => self.scroll_down(),
+                MapChange::Left => self.scroll(-1, 0),
+                MapChange::Right => self.scroll(1, 0),
+                MapChange::Up => self.scroll(0, -1),
+                MapChange::Down => self.scroll(0, 1),
                 MapChange::Teleport { x, y } => self.teleport(x, y),
                 MapChange::Lights { add, remove } => lights_change = Some((add, remove)),
                 MapChange::EndFrame(ef) => {
                     self.sky = ef.sky;
-                    self.ambient = [ef.ambient, ef.night, ef.view_dist, ef.view_dist_max];
                     g.rgb_mod = [ef.rmod, ef.gmod, ef.bmod];
                     if !self.cache_cleared {
                         self.cache_cleared = ef.cache_cleared;
@@ -422,17 +390,13 @@ impl LightingState {
                     self.chr = Some(c);
                 }
                 MapChange::Chunk { chunk, updated } => {
-                    self.set_chunk(chunk, &updated);
+                    self.set_chunk(*chunk, &updated);
                     any_chunk = true;
                 }
             }
         }
         self.ox = self.map.x << 3;
         self.oy = self.map.y << 3;
-        for rl in &mut self.back {
-            rl.ox = self.ox;
-            rl.oy = self.oy;
-        }
         if self.map.full_dirty {
             self.cache_cleared = true;
         }
@@ -450,49 +414,49 @@ impl LightingState {
         let any_temp = self.lights.iter().any(|&l| g.lights[l].life_max > 0 && g.lights[l].life > 0);
         self.lights_changed =
             self.temp_lights_changed || any_temp || !(self.light_source_update <= 30.0) || any_chunk;
-        let (w, h) = (self.map.w, self.map.h);
-        if h > 0 && w > 0 {
-            for cy in 0..h {
-                for cx in 0..w {
-                    let Some(chunk) = self.map.at(cx, cy) else { continue };
-                    if (!chunk.done || (chunk.fresh && !self.lights_changed)) && chunk.min <= chunk.max {
-                        let levels: Vec<(i32, [Option<SqId>; 64])> =
-                            (chunk.min..=chunk.max).map(|z| (z, *chunk.level(z).unwrap())).collect();
-                        for (z, level) in levels {
-                            for ix in 0..8 {
-                                for iy in 0..8 {
-                                    let Some(id) = level[(ix * 8 + iy) as usize] else { continue };
-                                    let idx = (cx * 8 + ix) + self.w * (cy * 8 + iy);
-                                    self.sq_mut(id).idx = idx as u16;
-                                    let (rw, rh) = (self.w, self.h);
-                                    let d = self.back[z as usize & 63].data_mut(rw, rh);
-                                    let i = idx as usize;
-                                    d.level[i] = 0;
-                                    d.statics[i].count = 0;
-                                    d.lit[i] &= 0xfe;
-                                }
-                            }
-                        }
-                    }
-                    if any_chunk || self.map.full_dirty {
-                        self.link_chunk(cx, cy);
-                    }
-                    if let Some(c) = self.map.slot(cx, cy).as_deref_mut() {
-                        c.fresh = false;
-                    }
+        if self.moved {
+            self.lay_out();
+        }
+        self.chr_square = self.chr.as_ref().and_then(|c| {
+            let (x, y, z) = (c.x as i32, c.y as i32, c.z as i32);
+            self.get_square(x, y, z)
+        });
+    }
+
+    /// The back light becomes the front one where that one is newer.
+    fn catch_up(&mut self) {
+        let back = self.back;
+        for &id in &self.all {
+            let l = &mut self.levels[id as usize];
+            if l.behind {
+                l.behind = false;
+                let [a, b] = &mut l.lit;
+                if back == 0 {
+                    a.copy(b);
+                } else {
+                    b.copy(a);
                 }
             }
         }
-        self.chr_square = None;
-        if let Some(c) = &self.chr {
-            let lx = (c.x as i32).wrapping_sub(self.ox);
-            let ly = (c.y as i32).wrapping_sub(self.oy);
-            if lx >= 0 && lx < self.w && ly >= 0 && ly < self.h {
-                self.chr_square = self
-                    .map
-                    .at(lx >> 3, ly >> 3)
-                    .and_then(|ch| ch.square(lx & 7, ly & 7, c.z as i32));
+    }
+
+    /// Lays the levels out again after the map changed, and works out what
+    /// they get from those around them.
+    fn lay_out(&mut self) {
+        self.moved = false;
+        self.map.lay_out();
+        self.all.clear();
+        self.all.extend(self.map.chunks.iter().flatten().flat_map(|c| &c.levels));
+        for k in 0..self.all.len() {
+            let id = self.all[k];
+            let l = &self.levels[id as usize];
+            if !l.moved {
+                continue;
             }
+            let (cx, cy, z) = (l.wx - self.map.x, l.wy - self.map.y, l.z);
+            let links = nb::STEP.map(|(dx, dy, dz)| self.map.level(cx + dx, cy + dy, z + dz));
+            self.levels[id as usize].links = links;
+            self.link(id);
         }
     }
 
@@ -501,49 +465,15 @@ impl LightingState {
 
     /// `LightingState::DoLightingUpdateNew`. Returns whether there was a
     /// character to compute for.
-    pub fn do_lighting_update(&mut self, g: &mut Globals, nanos: u64) -> bool {
+    pub fn do_lighting_update(&mut self, g: &mut Globals) -> bool {
         let Some(chr) = self.chr.as_deref().copied() else { return false };
-        let (max_excl, min);
-        if self.map.w < 1 || self.map.h < 1 {
-            max_excl = 0x21;
-            min = 0x20;
-        } else {
-            let mut mx = 0x20;
-            let mut mn = 0x20;
-            for c in self.map.chunks.iter().flatten() {
-                if mx <= c.max {
-                    mx = c.max;
-                }
-                if c.min < mn {
-                    mn = c.min;
-                }
-            }
-            max_excl = mx + 1;
-            min = mn;
-        }
         let pos = [fastfloor(chr.x), fastfloor(chr.y), fastfloor(chr.z)];
         if self.cache_cleared || self.last_square != pos {
             self.last_square = pos;
-            self.los.fill(0);
+            self.forget_sight();
             self.cache_cleared = false;
         }
-        let (w, h) = (self.w, self.h);
-        self.time = [nanos, self.time[0]];
-        self.visible_rooms_work.clear();
-
-        for z in min..max_excl {
-            if w <= 0 {
-                continue;
-            }
-            let rows = (0..h / 2).chain((h / 2..h).rev());
-            for y in rows {
-                for x in 0..w {
-                    self.visibility_square(&chr, x, y, z);
-                }
-            }
-        }
-        self.max_level = max_excl;
-        self.min_level = min;
+        self.look(&chr);
 
         if self.lights_changed {
             self.update_light_source(g);
@@ -561,124 +491,39 @@ impl LightingState {
             self.calculate_full_lighting();
         }
         self.add_torch_lighting(g);
-
-        self.for_each_square(|s, id| s.calc_light_info(id, &chr));
-        self.for_each_square(|s, id| s.calc_max_light_info(id));
-        self.for_each_square(|s, id| s.calculate_max_vert_light1(id));
-        self.for_each_square(|s, id| s.calculate_max_vert_light2(id));
-        self.for_each_square(|s, id| s.calculate_vert_colours_for_tile(id));
+        self.colour(&chr);
         for c in self.map.chunks.iter_mut().flatten() {
             c.done = true;
         }
         true
     }
 
-    /// One square of the visibility pass.
-    fn visibility_square(&mut self, chr: &Character, x: i32, y: i32, z: i32) {
-        let (w, h) = (self.w, self.h);
-        let full = (y * w + x) as usize;
-        let chunk = self.map.at(x >> 3, y >> 3);
-        let found = chunk.and_then(|c| c.square(x & 7, y & 7, z).map(|id| (id, c.done)));
-        let Some((id, done)) = found else {
-            let d = self.back[z as usize & 63].data_mut(w, h);
-            d.vis[full] &= 0xfe;
-            return;
-        };
-        let i = full & 0xffff;
-        self.sq_mut(id).idx = i as u16;
-        let (sx, sy, sflags) = {
-            let s = self.sq(id);
-            (s.x, s.y, s.flags)
-        };
-        let zi = z as usize & 63;
-        if !done {
-            let d = self.back[zi].data_mut(w, h);
-            d.vis[i] = (d.vis[i] & 0xfe) | ((sflags >> 12) as u8 & 1);
-        } else {
-            let (fox, foy) = (self.front[zi].ox, self.front[zi].oy);
-            let src = (sx.wrapping_sub(fox)).wrapping_add(sy.wrapping_sub(foy).wrapping_mul(w));
-            if src >= 0 && src < h * w {
-                let src = src as usize;
-                let f = self.front[zi].data_mut(w, h);
-                let (fv, fd, fs, ft, fdirty) = (f.vis[src], f.dark[src], f.statics[src], f.torches[src], f.dirty[src]);
-                let d = self.back[zi].data_mut(w, h);
-                d.vis[i] = (d.vis[i] & 0xfe) | (fv & 1);
-                d.dark[i] = fd;
-                d.statics[i] = fs;
-                d.torches[i] = ft;
-                d.dirty[i] = fdirty;
-            }
-        }
-        let lights_changed = self.lights_changed;
-        {
-            let d = self.back[zi].data_mut(w, h);
-            if lights_changed {
-                d.statics[i].count = 0;
-            }
-            d.torches[i].count = 0;
-        }
-        self.calc_visibility(id, chr);
-        let full_dirty = self.map.full_dirty;
-        let d = self.back[zi].data_mut(w, h);
-        if !done {
-            let t = d.target[i];
-            let s = &mut self.squares[id as usize];
-            if s.prev_dark != (t * 1000.0) as i32 {
-                d.set_dirty(w, i);
-            }
-            d.dark[i] = t;
-            s.prev_dark = (t * 1000.0) as i32;
-        }
-        if full_dirty {
-            d.set_dirty(w, i);
-        }
-    }
-
-    /// Runs `f` for every square, chunk row by chunk row, chunk column,
-    /// level, then square index (x fastest), the order of the colour
-    /// passes.
-    fn for_each_square(&mut self, mut f: impl FnMut(&mut LightingState, SqId)) {
-        let (w, h) = (self.map.w, self.map.h);
-        for cy in 0..h {
-            for cx in 0..w {
-                let Some(c) = self.map.at(cx, cy) else { continue };
-                if c.min > c.max {
-                    continue;
-                }
-                let ids: Vec<SqId> = (c.min..=c.max)
-                    .flat_map(|z| {
-                        let l = c.level(z).unwrap();
-                        (0..64u32).filter_map(move |u| l[((u & 7) * 8 + (u >> 3)) as usize])
-                    })
-                    .collect();
-                for id in ids {
-                    f(self, id);
-                }
-            }
-        }
-    }
-
     /// `ResultLevel::swap` for the computed levels and the chunk `done`
     /// bytes, done when the main thread picks up a finished update.
     pub fn swap_results(&mut self) {
-        let lo = self.min_level;
-        let hi = self.max_level;
-        let mut z = lo;
-        while z < hi {
-            let zi = z as usize & 63;
-            std::mem::swap(&mut self.front[zi], &mut self.back[zi]);
-            z += 1;
-        }
-        let (w, h) = (self.map.w, self.map.h);
-        if h > 0 && w > 0 {
-            for cy in 0..h {
-                for cx in 0..w {
-                    let done = self.map.at(cx, cy).map(|c| c.done).unwrap_or(false);
-                    self.map.done[(cy * w + cx) as usize] = u8::from(done);
-                }
+        let full = self.map.full_dirty;
+        let back = self.back;
+        for &id in &self.all {
+            let l = &mut self.levels[id as usize];
+            l.behind = std::mem::take(&mut l.written);
+            let changed = std::mem::take(&mut l.changed);
+            l.dirty |= changed;
+            l.chunk_dirty |= full || changed != 0;
+            if full {
+                // Everything is read again. Of what reading gives only the
+                // squares just ahead of the player, which count as visible
+                // when they are in line of sight, and the light lists can
+                // be other than when they last changed.
+                let lit = &l.lit[back];
+                l.dirty |= lit.could & !lit.can | lit.statics.any | lit.torches.any;
             }
         }
-        self.visible_rooms = self.visible_rooms_work.clone();
+        self.back ^= 1;
+        self.front_o = (self.ox, self.oy);
+        for (done, c) in self.map.done.iter_mut().zip(&self.map.chunks) {
+            *done = c.as_ref().map_or(0, |c| u8::from(c.done));
+        }
+        self.visible_rooms.clone_from(&self.visible_rooms_work);
         self.update_counter = if self.update_counter >= -1 { self.update_counter.wrapping_add(1) } else { 0 };
         self.done = false;
     }

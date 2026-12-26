@@ -754,5 +754,67 @@ fn a_cell_light_stays_while_inside_any_players_chunk_map() {
     assert_eq!(lighting.light_id(key), None);
 }
 
+/// The library's grid goes along with the player's chunk map, a chunk at a
+/// time and in one jump, and what comes back into it is lit again.
+#[test]
+fn the_light_follows_the_player() {
+    let m = sprites();
+    let meta = IsoMetaGrid::empty();
+    let mut cell = IsoCell::default();
+    for wx in 0..14 {
+        for wy in 1..=3 {
+            cell.chunks.insert((wx, wy), IsoChunk::new(wx, wy));
+        }
+    }
+    for x in 0..14 * 8 {
+        for y in 8..32 {
+            put(&mut cell, &m, x, y, 0, &["floor"]);
+        }
+    }
+    for wx in 0..14 {
+        for wy in 1..=3 {
+            cell.recalc_chunk_squares(wx, wy, &meta, &m);
+        }
+    }
+    let view = WorldView {
+        cell: &cell,
+        meta: &meta,
+        sprites: &m,
+    };
+    let mut lighting = WorldLighting::new();
+    for wx in 0..14 {
+        for wy in 1..=3 {
+            lighting.sync_chunk(&view, wx, wy, &NoWorldHooks).unwrap();
+        }
+    }
+    let mut now = 0;
+    let mut stand = |lighting: &mut WorldLighting, wx: i32| {
+        for _ in 0..4 {
+            now += 33_000_000;
+            let input = PlayerFrameInput {
+                index: 0,
+                player: default_player(wx as f32 * 8.0 + 4.5, 20.5, 0.0, IsoDirection::E),
+                cone: VisionConeInput {
+                    worn_items_vision_multiplier: 1.0,
+                    ..Default::default()
+                },
+                chunk_x_min: wx - 1,
+                chunk_y_min: 1,
+                chunk_grid_width: 3,
+            };
+            lighting
+                .frame(&view, &input, &mut NoonSettings::default(), &NoWorldHooks, now, &|_, _, _| true)
+                .unwrap();
+        }
+        let l = lighting.square_light(0, wx * 8 + 6, 20, 0).unwrap();
+        assert!(l.can_see(), "chunk {wx}: seen");
+        assert!(l.light_info.r > 0.5, "chunk {wx}: {:?}", l.light_info);
+    };
+    // On foot, one chunk after another; back; and far away at once.
+    for wx in [1, 2, 3, 4, 5, 6, 4, 3, 12, 1, 2] {
+        stand(&mut lighting, wx);
+    }
+}
+
 #[path = "scene/actual_sprite.rs"]
 mod actual_sprite;

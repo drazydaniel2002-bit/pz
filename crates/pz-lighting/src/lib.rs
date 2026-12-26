@@ -18,6 +18,13 @@
 //! 4. turns all of that into a per-square colour, a darkness multiplier and
 //!    eight vertex colours (four floor corners, four wall tops).
 //!
+//! The native code does all of that for every square of the grid each time.
+//! Here an update works on 8x8 blocks (a chunk's level) with a bit per
+//! square, and only on what can come out different from last time: the
+//! blocks whose squares, sun, lights or visibility changed and the corners
+//! they share with others. Blocks without squares cost nothing, neither
+//! time nor memory. The result is the same, square by square.
+//!
 //! [`LightingSession`] mirrors the native method table one-to-one; see its
 //! docs for the hand-off model. [`jni`] ports the Java half of
 //! `LightingJNI` (chunk streaming, light sync, vision cone, result
@@ -67,9 +74,8 @@
 //! distance and direction maths of `CalcVisibility` and
 //! `CalculateTorchRGB`), truncating conversions, and the one `f64`
 //! multiply that turns the darkness values into the integers of
-//! `getSquareLighting`. Iteration orders (the visibility pass, which fills
-//! the line-of-sight cache, the flood queues, and the in-place vertex
-//! blending) follow the native loops.
+//! `getSquareLighting`. The flood queues go in the order of the native
+//! loops; the rest gives the same in any order.
 //!
 //! One order cannot be reproduced: the native code collects the sky seeds
 //! of the sunlight flood in a `std::unordered_set` keyed by heap address
@@ -89,6 +95,9 @@
 //! * Arrays the native code leaves uninitialised (colours, vertex colours,
 //!   targets of squares the update never reaches, e.g. when the player
 //!   stands outside every square) read as zero here.
+//! * The native code keeps the light of the levels above the highest one
+//!   that is loaded as it was the last time there was one up there, at the
+//!   place the grid had then. Here a level that is gone reads as zero.
 //! * Sky seeds are flooded in chunk/column order (see above).
 
 // Many comparisons are written negated (`!(a <= b)`) on purpose: they mirror
@@ -99,7 +108,6 @@ mod color;
 pub mod jni;
 mod lights;
 mod model;
-mod results;
 mod session;
 mod state;
 mod sun;

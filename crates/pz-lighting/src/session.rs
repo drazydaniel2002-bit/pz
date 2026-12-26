@@ -3,12 +3,13 @@
 
 use std::collections::BTreeMap;
 
+use crate::color::DARK;
 use crate::model::{
-    Character, Light, LightingObject, ObjectKind, ResultLights, RoomLight, Torch, Transmission,
+    Character, Light, ObjectKind, ResultLights, RoomLight, Torch, Transmission,
     NUM_LEVELS,
 };
 use crate::state::{EndFrame, LightingState, MapChange};
-use crate::world::{edge, Chunk, SqId};
+use crate::world::{ChunkUpdate, Level, Object, Shape, NONE, THERE};
 
 /// The Java exceptions the native code throws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,7 +75,8 @@ pub struct LightingSession {
     current: Option<usize>,
     cur_chunk: Option<usize>,
     cur_level: Option<i32>,
-    cur_square: Option<SqId>,
+    /// Its level, and its place there.
+    cur_square: Option<(i32, usize)>,
     globals: Globals,
     dark_step: f32,
 }
@@ -323,12 +325,11 @@ impl LightingSession {
     pub fn teleport(&mut self, p: i32, x: i32, y: i32) -> Result<(), LightingError> {
         let p = check_player(p)?;
         let st = self.states[p].as_deref_mut().ok_or(STATE_NULL)?;
-        for c in &mut st.queue {
-            if let MapChange::Teleport { x: tx, y: ty } = c {
-                *tx = x;
-                *ty = y;
-                return Ok(());
-            }
+        // One still waiting goes to the new place, unless the grid moved on
+        // from there: then that move would come after this one.
+        if let Some(MapChange::Teleport { x: tx, y: ty }) = st.queue.iter_mut().rev().find(|c| c.moves()) {
+            (*tx, *ty) = (x, y);
+            return Ok(());
         }
         st.queue.push(MapChange::Teleport { x, y });
         Ok(())
@@ -336,13 +337,13 @@ impl LightingSession {
 
     /// `DoLightingUpdateNew(nanos, dirtyGlobal)`: runs the pending update
     /// of every state that has one.
-    pub fn do_lighting_update(&mut self, nanos: u64, dirty_global: bool) {
+    pub fn do_lighting_update(&mut self, _nanos: u64, dirty_global: bool) {
         for i in 0..4 {
             let Some(st) = self.states[i].as_deref_mut() else { continue };
             if !st.done && st.work {
                 st.apply_map_changes(&mut self.globals);
                 st.dirty_global = dirty_global;
-                st.done = st.do_lighting_update(&mut self.globals, nanos);
+                st.done = st.do_lighting_update(&mut self.globals);
             }
         }
     }
@@ -365,16 +366,19 @@ impl LightingSession {
         Ok(())
     }
 
+    /// The place in [`ChunkMap::done`] of a chunk of the grid the getters
+    /// read.
+    ///
+    /// [`ChunkMap::done`]: crate::world::ChunkMap::done
+    fn front_chunk(st: &LightingState, wx: i32, wy: i32) -> Option<usize> {
+        let (ox, oy) = st.front_o;
+        st.map.index(wx.wrapping_sub(ox >> 3), wy.wrapping_sub(oy >> 3))
+    }
+
     /// `chunkLightingDone(wx, wy)`.
     pub fn chunk_lighting_done(&mut self, wx: i32, wy: i32) -> Result<bool, LightingError> {
         let st = self.cur()?;
-        let f = &st.front[32];
-        let cx = wx.wrapping_sub(f.ox / 8);
-        let cy = wy.wrapping_sub(f.oy / 8);
-        if cx < 0 || cx >= st.map.w || cy < 0 || cy >= st.map.h {
-            return Ok(false);
-        }
-        Ok(st.map.done[(st.map.w * cy + cx) as usize] != 0)
+        Ok(Self::front_chunk(st, wx, wy).is_some_and(|k| st.map.done[k] != 0))
     }
 
     /// `getChunkDirty(player, wx, wy, z)`: reads and clears.
@@ -384,21 +388,11 @@ impl LightingSession {
             return Err(IllegalState("missing stateEndUpdate?"));
         }
         let Some(st) = self.states[p].as_deref_mut() else { return Ok(false) };
-        if !(0..NUM_LEVELS as i32).contains(&z) {
+        if Self::front_chunk(st, wx, wy).is_none() {
             return Ok(false);
         }
-        let (w, h) = (st.w, st.h);
-        let rl = &mut st.front[z as usize];
-        let cx = wx.wrapping_sub(rl.ox / 8);
-        let cy = wy.wrapping_sub(rl.oy / 8);
-        if cx < 0 || cx >= st.map.w || cy < 0 || cy >= st.map.h {
-            return Ok(false);
-        }
-        let i = (st.map.w * cy + cx) as usize;
-        let d = rl.data_mut(w, h);
-        let v = d.chunk_dirty[i];
-        d.chunk_dirty[i] = 0;
-        Ok(v != 0)
+        let id = st.at(wx * 8, wy * 8, z).0;
+        Ok(id != NONE && std::mem::take(&mut st.level_mut(id).chunk_dirty))
     }
 
     /// `chunkBeginUpdate(wx, wy, minLevel, maxLevel)` (native levels).
@@ -408,27 +402,25 @@ impl LightingSession {
             return Err(IllegalState("missing chunkEndUpdate?"));
         }
         let st = self.cur()?;
-        let found = st.queue.iter().position(|c| matches!(c, MapChange::Chunk { chunk, .. } if chunk.wx == wx && chunk.wy == wy));
+        // Not one from before the grid moved: it would go with the chunks
+        // the move leaves outside.
+        let moved = st.queue.iter().rposition(MapChange::moves);
+        let first = moved.map_or(0, |k| k + 1);
+        let found = st.queue[first..].iter().position(|c| matches!(c, MapChange::Chunk { chunk, .. } if chunk.wx == wx && chunk.wy == wy));
         let pos = match found {
-            Some(pos) => pos,
+            Some(pos) => first + pos,
             None => {
-                st.queue.push(MapChange::Chunk { chunk: Box::new(Chunk::new(wx, wy)), updated: [false; NUM_LEVELS] });
+                st.queue.push(MapChange::Chunk { chunk: Box::new(ChunkUpdate::new(wx, wy)), updated: [false; NUM_LEVELS] });
                 st.queue.len() - 1
             }
         };
         let mut freed = Vec::new();
-        if let MapChange::Chunk { chunk, updated } = &mut st.queue[pos] {
-            if min <= max {
-                for z in min..=max {
-                    if let Some(u) = updated.get_mut(z as usize) {
-                        *u = false;
-                    }
-                }
-            }
-            set_min_max_level(chunk, min, max, &mut freed);
+        // Levels sent before the update took them stay sent.
+        if let MapChange::Chunk { chunk, .. } = &mut st.queue[pos] {
+            freed = chunk.set_range(min, max);
         }
-        for id in freed {
-            st.free_square(id);
+        for shape in freed {
+            st.drop_shape(shape);
         }
         self.cur_chunk = Some(pos);
         Ok(())
@@ -456,7 +448,7 @@ impl LightingSession {
             return Err(IllegalState("missing chunkLevelEndUpdate?"));
         }
         let MapChange::Chunk { chunk, updated } = &mut st.queue[pos] else { return Err(NO_CHUNK) };
-        let in_range = chunk.level(z).is_some();
+        let in_range = chunk.has(z);
         if let Some(u) = updated.get_mut(z as usize) {
             *u = true;
         }
@@ -476,12 +468,15 @@ impl LightingSession {
     pub fn square_set_null(&mut self, x: i32, y: i32, z: i32) -> Result<(), LightingError> {
         let (st, pos) = self.cur_chunk()?;
         let MapChange::Chunk { chunk, .. } = &mut st.queue[pos] else { return Err(NO_CHUNK) };
-        if z < chunk.min || ((x | y) as u32) >= 8 || z > chunk.max {
+        if ((x | y) as u32) >= 8 || !chunk.has(z) {
             return Err(IllegalArgument("invalid x,y,z"));
         }
-        let slot = &mut chunk.level_mut(z).unwrap()[(x * 8 + y) as usize];
-        if let Some(id) = slot.take() {
-            st.free_square(id);
+        if let Some(shape) = chunk.slot(z) {
+            let i = (x + y * 8) as usize;
+            shape.flags[i] = 0;
+            shape.set_room(i, -1);
+            shape.set_trans(i, [Transmission::NONE; 4]);
+            shape.objects.retain(|o| usize::from(o.at) != i);
         }
         Ok(())
     }
@@ -494,30 +489,23 @@ impl LightingSession {
             return Err(IllegalState("missing squareEndUpdate?"));
         }
         let MapChange::Chunk { chunk, .. } = &st.queue[pos] else { return Err(NO_CHUNK) };
-        if z < chunk.min || ((x | y) as u32) >= 8 || z > chunk.max {
+        if ((x | y) as u32) >= 8 || !chunk.has(z) {
             return Err(IllegalArgument("invalid x,y,z"));
         }
-        let (wx, wy) = (chunk.wx, chunk.wy);
-        let existing = chunk.level(z).unwrap()[(x * 8 + y) as usize];
-        let id = match existing {
-            Some(id) => id,
-            None => {
-                let id = st.alloc_square();
-                st.sq_mut(id).begin(x + wx * 8, y + wy * 8, z);
-                if let MapChange::Chunk { chunk, .. } = &mut st.queue[pos] {
-                    chunk.level_mut(z).unwrap()[(x * 8 + y) as usize] = Some(id);
-                }
-                id
-            }
-        };
-        self.cur_square = Some(id);
+        self.cur_square = Some((z, (x + y * 8) as usize));
         Ok(())
     }
 
-    fn cur_square(&mut self) -> Result<(&mut LightingState, SqId), LightingError> {
-        let id = self.cur_square.ok_or(NO_SQUARE)?;
-        let p = self.current.ok_or(NO_SQUARE)?;
-        Ok((self.states[p].as_deref_mut().expect("current state exists"), id))
+    /// The current square: its level, its place there and the player.
+    fn cur_square(&mut self) -> Result<(&mut Shape, usize, i32), LightingError> {
+        let (z, i) = self.cur_square.ok_or(NO_SQUARE)?;
+        let (st, pos) = self.cur_chunk().map_err(|_| NO_SQUARE)?;
+        let player = st.player;
+        let LightingState { queue, spare_shapes, .. } = st;
+        let MapChange::Chunk { chunk, .. } = &mut queue[pos] else { return Err(NO_CHUNK) };
+        let shape = chunk.slot(z).get_or_insert_with(|| spare_shapes.pop().unwrap_or_else(|| Box::new(Shape::new())));
+        shape.flags[i] |= THERE;
+        Ok((shape, i, player))
     }
 
     /// `squareSet`. `vision_unblocked` has one bit per `IsoDirections`
@@ -531,16 +519,14 @@ impl LightingSession {
         down_clear: bool,
         elevated_floor: bool,
         vision_matrix: i32,
-        building_id: i64,
+        _building_id: i64,
         room_id: i64,
-        light_level: i32,
+        _light_level: i32,
         open_air: bool,
     ) -> Result<(), LightingError> {
-        let (st, id) = self.cur_square()?;
-        let player = st.player;
+        let (s, i, player) = self.cur_square()?;
         let v = vision_unblocked as u32;
         let bit = |b: u32| ((v >> b) & 1) as u16;
-        let s = st.sq_mut(id);
         let mut f = bit(2)
             | (bit(0) << 1)
             | (bit(6) << 2)
@@ -553,37 +539,31 @@ impl LightingSession {
             | (u16::from(down_clear) << 9)
             | (u16::from(open_air) << 10)
             | (u16::from(elevated_floor) << 11)
-            | (s.flags & 0xf000);
-        s.set_level(light_level as u32);
-        s.vision_matrix = vision_matrix as u32;
-        s.building_id = building_id;
-        s.room_id = room_id;
-        for t in &mut s.trans {
-            t.r = 0.0;
-            t.g = 0.0;
-            t.b = 0.0;
+            | THERE;
+        s.vision[i] = vision_matrix as u32;
+        s.set_room(i, room_id);
+        if let Some(t) = &mut s.trans {
+            for t in &mut t[i] {
+                (t.r, t.g, t.b) = (0.0, 0.0, 0.0);
+            }
         }
-        s.objects.clear();
+        s.objects.retain(|o| usize::from(o.at) != i);
         let seen = ((vision_matrix as u32) >> ((player as u32 + 27) & 31)) & 1;
-        f = (f & 0xefff) | ((seen as u16) << 12);
-        s.flags = f;
+        f |= (seen as u16) << 12;
+        s.flags[i] = f;
         Ok(())
     }
 
     /// `squareSetLightTransmission`: W, N, E, S.
     pub fn square_set_light_transmission(&mut self, t: [Transmission; 4]) -> Result<(), LightingError> {
-        let (st, id) = self.cur_square()?;
-        let s = st.sq_mut(id);
-        s.trans[edge::W] = t[0];
-        s.trans[edge::N] = t[1];
-        s.trans[edge::E] = t[2];
-        s.trans[edge::S] = t[3];
+        let (s, i, _) = self.cur_square()?;
+        s.set_trans(i, t);
         Ok(())
     }
 
     fn add_object(&mut self, kind: ObjectKind, flags: u16) -> Result<(), LightingError> {
-        let (st, id) = self.cur_square()?;
-        st.sq_mut(id).objects.push(LightingObject { owner: id, kind, flags });
+        let (s, i, _) = self.cur_square()?;
+        s.objects.push(Object { at: i as u8, kind, flags });
         Ok(())
     }
 
@@ -623,77 +603,66 @@ impl LightingSession {
     // ---------------------------------------------------------------
     // Result getters
 
-    fn front_index(&self, p: i32, x: i32, y: i32, z: i32) -> Result<Option<(&LightingState, usize)>, LightingError> {
-        let pi = check_player(p)?;
-        let st = self.states[pi].as_deref().ok_or(STATE_NULL)?;
-        Ok(Self::index_in(st, x, y, z).map(|i| (st, i)))
+    /// The light of a square of the grid the getters read: its level, if
+    /// there is one, and its place in it.
+    fn front(st: &LightingState, x: i32, y: i32, z: i32) -> Option<Option<(&Level, usize)>> {
+        let (ox, oy) = st.front_o;
+        let (lx, ly) = (x.wrapping_sub(ox), y.wrapping_sub(oy));
+        if !(0..NUM_LEVELS as i32).contains(&z) || lx < 0 || ly < 0 || lx >= st.w || ly >= st.h {
+            return None;
+        }
+        let (id, i) = st.at(x, y, z);
+        Some((id != NONE).then(|| (st.level(id), i)))
     }
 
-    fn index_in(st: &LightingState, x: i32, y: i32, z: i32) -> Option<usize> {
-        if !(0..NUM_LEVELS as i32).contains(&z) {
-            return None;
-        }
-        let rl = &st.front[z as usize];
-        let lx = x.wrapping_sub(rl.ox);
-        let ly = y.wrapping_sub(rl.oy);
-        if lx < 0 || ly < 0 || lx >= st.w || ly >= st.h {
-            return None;
-        }
-        Some((lx + st.w * ly) as usize)
+    /// `f` of a square's level, front light and place, or its default where
+    /// there is none.
+    fn read<T: Default>(&self, p: i32, x: i32, y: i32, z: i32, f: impl FnOnce(&crate::world::Lit, usize) -> T) -> Result<T, LightingError> {
+        let st = self.states[check_player(p)?].as_deref().ok_or(STATE_NULL)?;
+        let square = Self::front(st, x, y, z).flatten();
+        Ok(square.map_or_else(T::default, |(l, i)| f(&l.lit[1 - st.back], i)))
     }
 
     /// `getVertLight(player, x, y, z, i)`: vertex colour `0xFFbbggrr`.
     pub fn get_vert_light(&self, p: i32, x: i32, y: i32, z: i32, i: i32) -> Result<i32, LightingError> {
-        let Some((st, idx)) = self.front_index(p, x, y, z)? else { return Ok(0) };
-        if !(0..8).contains(&i) {
-            return Ok(0);
-        }
-        Ok(st.front[z as usize].data.as_ref().map(|d| d.vert[i as usize][idx] as i32).unwrap_or(0))
+        self.read(p, x, y, z, |l, k| l.vert[k].get(i as usize).map_or(0, |v| *v as i32))
     }
 
     /// `getLightInfo(player, x, y, z, channel)`: 0 red, 1 green, else blue.
     pub fn get_light_info(&self, p: i32, x: i32, y: i32, z: i32, ch: i32) -> Result<f32, LightingError> {
-        let Some((st, idx)) = self.front_index(p, x, y, z)? else { return Ok(0.0) };
-        let v = st.front[z as usize].data.as_ref().map_or(0, |d| match ch {
-            1 => d.g[idx],
-            0 => d.r[idx],
-            _ => d.b[idx],
-        });
-        Ok(f32::from(v) / 255.0)
+        self.read(p, x, y, z, |l, i| f32::from(l.rgb[i][if ch == 0 || ch == 1 { ch as usize } else { 2 }]) / 255.0)
     }
 
     /// `getDarkMulti(player, x, y, z)`.
     pub fn get_dark_multi(&self, p: i32, x: i32, y: i32, z: i32) -> Result<f32, LightingError> {
-        let Some((st, idx)) = self.front_index(p, x, y, z)? else { return Ok(0.0) };
-        Ok(st.front[z as usize].data.as_ref().map_or(0.0, |d| d.dark[idx]))
+        self.read(p, x, y, z, |l, i| DARK[l.dark[i] as usize])
     }
 
-    /// `getTargetDarkMulti(player, x, y, z)`.
+    /// `getTargetDarkMulti(player, x, y, z)`: 1 for a square that was seen.
     pub fn get_target_dark_multi(&self, p: i32, x: i32, y: i32, z: i32) -> Result<f32, LightingError> {
-        let Some((st, idx)) = self.front_index(p, x, y, z)? else { return Ok(0.0) };
-        Ok(st.front[z as usize].data.as_ref().map_or(0.0, |d| d.target[idx]))
+        self.read(p, x, y, z, |l, i| (l.seen >> i & 1) as f32)
     }
 
-    fn vis_bit(&self, p: i32, x: i32, y: i32, z: i32, bit: u8) -> Result<bool, LightingError> {
-        let pi = check_player(p)?;
-        let Some(st) = self.states[pi].as_deref() else { return Ok(false) };
-        let Some(idx) = Self::index_in(st, x, y, z) else { return Ok(false) };
-        Ok(st.front[z as usize].data.as_ref().is_some_and(|d| d.vis[idx] & bit != 0))
+    fn vis_bit(&self, p: i32, x: i32, y: i32, z: i32, mask: fn(&crate::world::Lit) -> u64) -> Result<bool, LightingError> {
+        if self.states[check_player(p)?].is_none() {
+            return Ok(false);
+        }
+        self.read(p, x, y, z, |l, i| mask(l) >> i & 1 != 0)
     }
 
     /// `getSeen(player, x, y, z)`.
     pub fn get_seen(&self, p: i32, x: i32, y: i32, z: i32) -> Result<bool, LightingError> {
-        self.vis_bit(p, x, y, z, 1)
+        self.vis_bit(p, x, y, z, |l| l.seen)
     }
 
     /// `getCanSee(player, x, y, z)`.
     pub fn get_can_see(&self, p: i32, x: i32, y: i32, z: i32) -> Result<bool, LightingError> {
-        self.vis_bit(p, x, y, z, 2)
+        self.vis_bit(p, x, y, z, |l| l.can)
     }
 
     /// `getCouldSee(player, x, y, z)`.
     pub fn get_could_see(&self, p: i32, x: i32, y: i32, z: i32) -> Result<bool, LightingError> {
-        self.vis_bit(p, x, y, z, 4)
+        self.vis_bit(p, x, y, z, |l| l.could)
     }
 
     /// `getSquareLighting(player, x, y, z, int[])`. Writes the layout the
@@ -704,23 +673,30 @@ impl LightingSession {
     pub fn get_square_lighting_into(&mut self, p: i32, x: i32, y: i32, z: i32, out: &mut [i32]) -> Result<bool, LightingError> {
         let pi = check_player(p)?;
         let Some(st) = self.states[pi].as_deref_mut() else { return Ok(false) };
-        let Some(idx) = Self::index_in(st, x, y, z) else { return Ok(false) };
+        let Some(square) = Self::front(st, x, y, z) else { return Ok(false) };
         if out.len() < 43 {
             return Err(IllegalArgument("output array is too small"));
         }
-        let (w, h) = (st.w, st.h);
-        let d = st.front[z as usize].data_mut(w, h);
-        out[0] = i32::from(d.vis[idx] & 7);
-        out[1] = i32::from(d.r[idx]) | (i32::from(d.g[idx]) << 8) | (i32::from(d.b[idx]) << 16);
-        out[2] = (f64::from(d.dark[idx]) * 100000.0) as i32;
-        out[3] = (f64::from(d.target[idx]) * 100000.0) as i32;
-        out[4] = d.level[idx] as i32;
-        for k in 0..8 {
-            out[5 + k] = d.vert[k][idx] as i32;
+        if square.is_none() {
+            out[..14].fill(0);
+            return Ok(true);
         }
-        let mut lights: ResultLights = d.statics[idx];
-        let torches = d.torches[idx];
-        if torches.count > 0 {
+        let front = 1 - st.back;
+        let (id, i) = st.at(x, y, z);
+        let l = st.level_mut(id);
+        l.dirty &= !(1 << i);
+        let d = &l.lit[front];
+        let bit = |m: u64| (m >> i & 1) as i32;
+        out[0] = bit(d.seen) | bit(d.can) << 1 | bit(d.could) << 2;
+        out[1] = i32::from_le_bytes(d.rgb[i]);
+        out[2] = (f64::from(DARK[d.dark[i] as usize]) * 100000.0) as i32;
+        out[3] = bit(d.seen) * 100000;
+        out[4] = i32::from_le_bytes(d.sun[i]);
+        for (o, v) in out[5..13].iter_mut().zip(d.vert[i]) {
+            *o = v as i32;
+        }
+        let mut lights: ResultLights = d.statics.get(i).copied().unwrap_or_default();
+        if let Some(torches) = d.torches.get(i) {
             for e in &torches.lights[..(torches.count as usize).min(5)] {
                 let pk = e.packed;
                 lights.add_light(
@@ -747,7 +723,6 @@ impl LightingSession {
                 }
             }
         }
-        d.dirty[idx] = 0;
         Ok(true)
     }
 
@@ -761,14 +736,9 @@ impl LightingSession {
     pub fn get_square_dirty(&self, p: i32, x: i32, y: i32, z: i32) -> Result<bool, LightingError> {
         let pi = check_player(p)?;
         let Some(st) = self.states[pi].as_deref() else { return Ok(false) };
-        let Some(idx) = Self::index_in(st, x, y, z) else { return Ok(false) };
-        let rl = &st.front[z as usize];
-        let lx = x - rl.ox;
-        let ly = y - rl.oy;
-        let dirty = rl.data.as_ref().map_or(1, |d| d.dirty[idx]);
-        let v = if dirty & 1 != 0 { 1 } else { u8::from(st.map.full_dirty) };
-        let ci = (st.map.w * (ly >> 3) + (lx >> 3)) as usize;
-        Ok(st.map.done.get(ci).copied().unwrap_or(0) & v != 0)
+        let Some(square) = Self::front(st, x, y, z) else { return Ok(false) };
+        let done = Self::front_chunk(st, x >> 3, y >> 3).is_some_and(|k| st.map.done[k] != 0);
+        Ok(done && square.is_none_or(|(l, i)| l.dirty >> i & 1 != 0))
     }
 
     /// [`Self::get_square_dirty`] for every square of a chunk level, as
@@ -778,17 +748,9 @@ impl LightingSession {
         let Some(st) = self.states[pi].as_deref() else { return Ok(0) };
         // Chunks and the grid line up: all of a chunk's squares are in it
         // or none.
-        let Some(first) = Self::index_in(st, wx * 8, wy * 8, z) else { return Ok(0) };
-        let rl = &st.front[z as usize];
-        let ci = (st.map.w * (wy - rl.oy / 8) + wx - rl.ox / 8) as usize;
-        if st.map.done.get(ci).copied().unwrap_or(0) == 0 {
-            return Ok(0);
-        }
-        let Some(d) = rl.data.as_ref().filter(|_| !st.map.full_dirty) else { return Ok(u64::MAX) };
-        Ok((0..8).fold(0, |mask, y| {
-            let row = &d.dirty[first + y * st.w as usize..][..8];
-            row.iter().enumerate().fold(mask, |m, (x, &v)| m | u64::from(v & 1) << (x + y * 8))
-        }))
+        let Some(square) = Self::front(st, wx * 8, wy * 8, z) else { return Ok(0) };
+        let done = Self::front_chunk(st, wx, wy).is_some_and(|k| st.map.done[k] != 0);
+        Ok(if done { square.map_or(u64::MAX, |(l, _)| l.dirty) } else { 0 })
     }
 
     // ---------------------------------------------------------------
@@ -988,27 +950,4 @@ impl LightingSession {
         *self = LightingSession::default();
         self.dark_step = dark_step;
     }
-}
-
-/// `LightingChunk::setMinMaxLevel`: keeps the levels inside the new range
-/// and adds empty ones; squares of dropped levels are returned in `freed`.
-fn set_min_max_level(chunk: &mut Chunk, min: i32, max: i32, freed: &mut Vec<SqId>) {
-    if chunk.min == min && chunk.max == max {
-        return;
-    }
-    let mut levels = Vec::new();
-    for z in min..=max {
-        match chunk.level(z) {
-            Some(l) => levels.push(*l),
-            None => levels.push([None; 64]),
-        }
-    }
-    for z in chunk.min..=chunk.max {
-        if z < min || z > max {
-            freed.extend(chunk.level(z).unwrap().iter().flatten().copied());
-        }
-    }
-    chunk.levels = levels;
-    chunk.min = min;
-    chunk.max = max;
 }

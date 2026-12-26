@@ -37,17 +37,6 @@ pub mod flags {
     pub const ELEVATED: u16 = 1 << 11;
     /// The player has already seen the square.
     pub const SEEN: u16 = 1 << 12;
-    /// Set while the square is a sky seed of the sunlight flood.
-    pub const SUN_SEEDED: u16 = 1 << 13;
-}
-
-/// Bits of the open-edge mask derived from the flags of a square and its
-/// cardinal neighbours (an edge is open when either side sees through it).
-pub(crate) mod open {
-    pub const N: u32 = 1;
-    pub const W: u32 = 1 << 2;
-    pub const S: u32 = 1 << 4;
-    pub const E: u32 = 1 << 6;
 }
 
 /// Bits of the per-square visibility byte returned in slot 0 of
@@ -202,14 +191,6 @@ impl ResultLights {
         self.lights[slot] = ResultLight { id, x, y, z, radius: radius as u8, packed, dist };
         true
     }
-}
-
-/// A light-blocking object attached to a square (`squareAdd*`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct LightingObject {
-    pub owner: u32,
-    pub kind: ObjectKind,
-    pub flags: u16,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
