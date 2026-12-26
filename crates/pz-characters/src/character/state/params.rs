@@ -3,7 +3,7 @@
 //! `IsoGameCharacter.getStateMachineParams(stateClass)`).
 
 use std::any::Any;
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 use super::StateId;
 
@@ -71,7 +71,7 @@ impl<T: Clone + 'static> Param<T> {
 /// The per-character parameter maps, one per state class.
 #[derive(Default)]
 pub struct StateParams {
-    maps: HashMap<StateId, HashMap<&'static str, Box<dyn Any>>>,
+    maps: FxHashMap<StateId, FxHashMap<&'static str, Box<dyn Any>>>,
 }
 
 impl std::fmt::Debug for StateParams {
@@ -85,7 +85,7 @@ impl std::fmt::Debug for StateParams {
 }
 
 impl StateParams {
-    fn map_mut(&mut self, state: StateId) -> &mut HashMap<&'static str, Box<dyn Any>> {
+    fn map_mut(&mut self, state: StateId) -> &mut FxHashMap<&'static str, Box<dyn Any>> {
         self.maps.entry(state).or_default()
     }
 

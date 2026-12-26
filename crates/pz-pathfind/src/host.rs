@@ -127,7 +127,8 @@
 //! }
 //! ```
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
+use rustc_hash::FxHashMap;
 
 use pz_world::GetSquare;
 
@@ -191,8 +192,8 @@ impl Slot {
 
 /// The behaviours by character, and which character each finder is.
 struct Slots {
-    by_id: HashMap<CharacterId, Slot>,
-    finders: HashMap<FinderId, CharacterId>,
+    by_id: FxHashMap<CharacterId, Slot>,
+    finders: FxHashMap<FinderId, CharacterId>,
     next_finder: u64,
 }
 
@@ -245,8 +246,8 @@ impl PathHost {
         PathHost {
             service,
             slots: Slots {
-                by_id: HashMap::new(),
-                finders: HashMap::new(),
+                by_id: FxHashMap::default(),
+                finders: FxHashMap::default(),
                 next_finder: 1,
             },
             collide: CollideWithObstacles::new(),

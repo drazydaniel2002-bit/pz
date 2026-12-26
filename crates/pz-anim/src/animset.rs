@@ -9,6 +9,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1141,13 +1142,13 @@ fn walk_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
 pub struct AnimationSet {
     pub name: String,
     /// Keyed by lower-case state name.
-    pub states: HashMap<String, Rc<AnimState>>,
+    pub states: FxHashMap<String, Rc<AnimState>>,
 }
 
 impl AnimationSet {
     /// `AnimationSet.Load`: one state per sub-directory of `dir`.
     pub fn load(name: &str, dir: &Path) -> AnimationSet {
-        let mut set = AnimationSet { name: name.to_string(), states: HashMap::new() };
+        let mut set = AnimationSet { name: name.to_string(), states: FxHashMap::default() };
         let Ok(rd) = std::fs::read_dir(dir) else { return set };
         let mut dirs: Vec<_> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
         dirs.sort();
@@ -1161,7 +1162,7 @@ impl AnimationSet {
 
     /// Loads only the named state directories (useful for tests).
     pub fn load_states(name: &str, dir: &Path, states: &[&str]) -> AnimationSet {
-        let mut set = AnimationSet { name: name.to_string(), states: HashMap::new() };
+        let mut set = AnimationSet { name: name.to_string(), states: FxHashMap::default() };
         for s in states {
             let st = AnimState::parse_dir(s, &dir.join(s));
             set.states.insert(s.to_lowercase(), Rc::new(st));

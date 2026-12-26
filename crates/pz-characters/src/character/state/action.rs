@@ -191,14 +191,14 @@ impl Condition {
         Condition::Variable { op, lhs, rhs }
     }
 
-    fn resolve(v: &CondValue, owner: &dyn AnimationVariableSource) -> Option<CondValue> {
+    fn resolve<'a>(v: &'a CondValue, owner: &dyn AnimationVariableSource) -> Option<Cow<'a, CondValue>> {
         match v {
             CondValue::Lookup(r) => r.get_variable(owner).map(|s| match s {
                 // What its text reads as.
-                pz_anim::vars::VariableValue::Bool(b) => CondValue::Bool(b),
-                s => parse_value(&s.as_string(), false),
+                pz_anim::vars::VariableValue::Bool(b) => Cow::Owned(CondValue::Bool(b)),
+                s => Cow::Owned(parse_value(&s.as_string(), false)),
             }),
-            other => Some(other.clone()),
+            other => Some(Cow::Borrowed(other)),
         }
     }
 
@@ -226,7 +226,7 @@ impl Condition {
     fn passes_variable(op: Operator, lhs_v: &CondValue, rhs_v: &CondValue, owner: &dyn AnimationVariableSource) -> bool {
         let lhs = Self::resolve(lhs_v, owner);
         let rhs = Self::resolve(rhs_v, owner);
-        if let (None, Some(CondValue::Str(s))) = (&lhs, &rhs) {
+        if let (None, Some(CondValue::Str(s))) = (&lhs, rhs.as_deref()) {
             if s.is_empty() {
                 if op == Operator::Equal {
                     return true;
@@ -238,7 +238,7 @@ impl Condition {
         }
         let (Some(lhs), Some(rhs)) = (lhs, rhs) else { return false };
         let cmp = |o: Ordering| Self::resolve_compare_to(op, o);
-        match (&lhs, &rhs) {
+        match (&*lhs, &*rhs) {
             (CondValue::Str(a), CondValue::Str(b)) => return cmp(java_string_compare(a, b)),
             (CondValue::Int(a), CondValue::Int(b)) => return cmp(a.cmp(b)),
             (CondValue::Float(a), CondValue::Float(b)) => return cmp(java_float_compare(*a, *b)),

@@ -83,8 +83,8 @@ cientos por las calles:
 
 | Zombis reales alrededor | Media | Peor fotograma |
 | --- | --- | --- |
-| 1.208 | 4,6 ms | 6 ms |
-| 3.020 | 9,2 ms | 12 ms |
+| 1.208 | 4,0 ms | 6 ms |
+| 3.020 | 7,7 ms | 11 ms |
 
 (Estos van sin ropa: la ciudad de prueba no tiene.) Conduciendo por ella con 8 zombis por trozo de mapa: 6,0 ms de media y
 13 el peor; antes de los dos últimos puntos de abajo, 7,8 y 21.
@@ -105,6 +105,10 @@ cientos por las calles:
   En su hilo, la pasada del disparo cuesta un tercio que antes. Con hilo o sin él, cada zombi acaba en el mismo sitio.
 - **Los zombis de una calle que entra en el mapa se crean a ratos**, 1 ms por fotograma, y no todos en el mismo. Y cada uno
   cuesta una quinta parte: casi todo era montarle los iconos de estado del jugador, que ahora se copian ya hechos.
+- **Un zombi que anda ya no copia la ficha entera de cada objeto de su casilla**, dos veces por paso, para ver si pisa un
+  arbusto: la lee donde está. Cuantas más cosas haya en el suelo, más ahorra.
+- La horda ya no se repasa ocho veces por fotograma buscando quién está cerrando una ventana (solo pueden los
+  jugadores), y la pared entre dos casillas pegadas se pregunta una vez.
 - La lista de zombis que se le pasa a la población cada 5 segundos ya no se hace en cada fotograma.
 - Se dibujan juntos en pocas órdenes si la tarjeta lo permite (casi cualquiera con Vulkan o DirectX 12). Si no, uno a uno.
 - Los huesos de los que se van a ver se colocan entre todos los núcleos.

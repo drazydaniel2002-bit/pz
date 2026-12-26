@@ -1716,7 +1716,7 @@ fn state_fence_floor_and_bush_reads_follow_actual_sprite_mutation_and_retire_rep
     }
     {
         let adapter = w.adapter();
-        assert_eq!(adapter.rustle_targets((10, 10, 0)), vec![(r, false, false)]);
+        assert_eq!(adapter.rustle_targets((10, 10, 0)), Some(vec![(r, false, false)]));
         assert_eq!(
             adapter.floor_sprite_name_at((10, 10, 0)).as_deref(),
             Some("actual_floor")
@@ -1733,7 +1733,7 @@ fn state_fence_floor_and_bush_reads_follow_actual_sprite_mutation_and_retire_rep
     }
     {
         let adapter = w.adapter();
-        assert!(adapter.rustle_targets((10, 10, 0)).is_empty());
+        assert_eq!(adapter.rustle_targets((10, 10, 0)), None);
         assert_eq!(adapter.floor_sprite_name_at((10, 10, 0)), None);
         let sq = adapter.cell.get_grid_square(10, 10, 0).unwrap();
         assert!(!adapter.has_non_hoppable_wall(&sq.borrow(), true));

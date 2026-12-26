@@ -216,7 +216,9 @@ type City = (Vec<(std::time::Duration, std::time::Duration)>, usize, u64);
 /// The zombies of a big city nobody sees yet, on their way somewhere: a
 /// noise in the middle, and a player who arrives where some of them are.
 fn city(count: u32, thread: bool, creation_time: Option<std::time::Duration>) -> City {
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("popman_city_{count}_{thread}_{}", creation_time.is_some()));
+    // Its own folder: the tests run at the same time.
+    static CITIES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("popman_city_{}", CITIES.fetch_add(1, Relaxed)));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("w/zpop")).unwrap();
     std::fs::create_dir_all(dir.join("w/chunkdata")).unwrap();

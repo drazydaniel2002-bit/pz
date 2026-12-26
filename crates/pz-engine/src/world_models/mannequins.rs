@@ -527,7 +527,7 @@ mod tests {
     fn validate_pose_matches_state_node_or_falls_back_to_first() {
         let mut set = AnimationSet {
             name: "mannequin".into(),
-            states: HashMap::new(),
+            states: Default::default(),
         };
         let mut state = AnimState::new("female");
         let empty = pz_anim::xml::parse("<animNode/>").unwrap();

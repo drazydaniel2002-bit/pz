@@ -1505,25 +1505,11 @@ impl<I: 'static> StateWorld<I> for StatesWorldAdapter<'_> {
         sq: (i32, i32, i32),
         ctx: &dyn pz_characters::character::SimContext,
     ) {
-        let targets = self.rustle_targets(sq);
-        let has_tree_or_bush = !targets.is_empty() || {
-            // A tree or bush that is the square's first object still makes
-            // the noise.
-            let env = self.env();
-            env.at(sq).is_some_and(|s| {
-                let s = s.borrow();
-                s.has_type(self.sprites.tables.ty.tree)
-                    || s.objects.iter().any(|o| {
-                        env.metadata(&o.borrow()).is_some_and(|spr| {
-                            spr.tileset_name.as_deref() == Some("f_bushes_1")
-                                || spr.properties.get(&self.sprites.alias, "Bush").is_some()
-                        })
-                    })
-            })
-        };
-        if !has_tree_or_bush {
+        // A tree or bush that is the square's first object is no target, but
+        // still makes the noise.
+        let Some(targets) = self.rustle_targets(sq) else {
             return;
-        }
+        };
         if !self.settings.server {
             self.engine.do_tree_noises(chr, sq);
         }

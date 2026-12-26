@@ -4,7 +4,7 @@
 //! The original keeps the alias map as a global singleton; here it is passed
 //! to the `PropertyContainer` methods that need it.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 use super::types::{IsoFlagType, SpriteTables};
 use crate::java::hashmap_order;
@@ -15,7 +15,7 @@ use crate::java::hashmap_order;
 #[derive(Clone, Debug, Default)]
 pub struct PropertyValueMap {
     keys: Vec<String>,
-    map: HashMap<String, Vec<String>>,
+    map: FxHashMap<String, Vec<String>>,
 }
 
 impl PropertyValueMap {
@@ -72,13 +72,13 @@ pub struct TileProperty {
     pub property_name: String,
     pub possible_values: Vec<String>,
     /// Value to index; a repeated value maps to its last index.
-    pub id_map: HashMap<String, i32>,
+    pub id_map: FxHashMap<String, i32>,
 }
 
 /// `TilePropertyAliasMap`: property names and values interned to ids.
 #[derive(Clone, Debug, Default)]
 pub struct TilePropertyAliasMap {
-    pub property_to_id: HashMap<String, i32>,
+    pub property_to_id: FxHashMap<String, i32>,
     pub properties: Vec<TileProperty>,
 }
 
@@ -111,7 +111,7 @@ impl TilePropertyAliasMap {
         let mut p = TileProperty {
             property_name: property,
             possible_values: values.to_vec(),
-            id_map: HashMap::new(),
+            id_map: FxHashMap::default(),
         };
         for (i, v) in values.iter().enumerate() {
             p.id_map.insert(v.clone(), i as i32);

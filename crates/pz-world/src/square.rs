@@ -1139,10 +1139,12 @@ impl IsoGridSquare {
             return false;
         }
         let e = |s: &IsoGridSquare, edge| s.is_edge_element(edge, g, test);
-        self.x > o.x && (e(self, West) || e(o, East))
-            || self.x < o.x && (e(o, West) || e(self, East))
-            || self.y > o.y && (e(self, North) || e(o, South))
-            || self.y < o.y && (e(o, North) || e(self, South))
+        // Side by side, the one's east edge is the other's west edge.
+        let beside = self.z == o.z && (self.x - o.x).abs() + (self.y - o.y).abs() == 1;
+        self.x > o.x && (e(self, West) || !beside && e(o, East))
+            || self.x < o.x && (e(o, West) || !beside && e(self, East))
+            || self.y > o.y && (e(self, North) || !beside && e(o, South))
+            || self.y < o.y && (e(o, North) || !beside && e(self, South))
     }
 
     /// `getEdgeElementTo(next, edgeGetter, getSquare)`.

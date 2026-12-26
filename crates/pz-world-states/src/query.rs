@@ -11,6 +11,7 @@
 use pz_entity::runtime_load::HostResult;
 use pz_world::java::{fastfloor, parse_int};
 use pz_world::objects::{IsoObject, IsoThumpable, ObjectId};
+use pz_world::sprite::runtime::SpriteRead;
 use pz_world::sprite::IsoFlagType;
 use pz_world::square::CollideEnv;
 use pz_world::square::GetSquare;
@@ -70,9 +71,15 @@ impl<'a> Env<'a> {
     }
 
     /// Legacy synchronous state queries require unborrowed sprite bodies and
-    /// resolved metadata. They have no host-error return carrier.
-    pub fn metadata(&self, obj: &IsoObject) -> Option<pz_world::sprite::IsoSprite> {
-        self.try_metadata(obj)
+    /// resolved metadata. They have no host-error return carrier. Read in
+    /// place: a walking zombie looks at every object of its square, and
+    /// copying each one's properties was most of what a step cost.
+    pub fn metadata<'o>(&self, obj: &'o IsoObject) -> Option<SpriteRead<'o>>
+    where
+        'a: 'o,
+    {
+        obj.sprite
+            .try_read(self.sprites)
             .expect("state query requires unborrowed, resolved sprite metadata")
     }
 
@@ -95,8 +102,8 @@ impl<'a> Env<'a> {
     }
 
     pub fn try_obj_has_flag(&self, obj: &IsoObject, name: &str) -> HostResult<bool> {
-        Ok(match (self.try_props(obj)?, self.flag(name)) {
-            (Some(p), Some(f)) => p.has(f),
+        Ok(match (obj.sprite.try_read(self.sprites)?, self.flag(name)) {
+            (Some(s), Some(f)) => s.properties.has(f),
             _ => false,
         })
     }
@@ -108,9 +115,10 @@ impl<'a> Env<'a> {
     }
 
     pub fn try_obj_has_prop(&self, obj: &IsoObject, name: &str) -> HostResult<bool> {
-        Ok(self
-            .try_props(obj)?
-            .is_some_and(|p| p.has_name(&self.sprites.alias, name)))
+        Ok(obj
+            .sprite
+            .try_read(self.sprites)?
+            .is_some_and(|s| s.properties.has_name(&self.sprites.alias, name)))
     }
 
     /// `obj.getProperties().has(<property name>)`.
@@ -120,9 +128,10 @@ impl<'a> Env<'a> {
     }
 
     pub fn try_obj_prop(&self, obj: &IsoObject, name: &str) -> HostResult<Option<String>> {
-        Ok(self
-            .try_props(obj)?
-            .and_then(|p| p.get(&self.sprites.alias, name).map(str::to_owned)))
+        Ok(obj
+            .sprite
+            .try_read(self.sprites)?
+            .and_then(|s| s.properties.get(&self.sprites.alias, name).map(str::to_owned)))
     }
 
     /// `obj.getProperties().get(<property name>)` as an owned phase value.

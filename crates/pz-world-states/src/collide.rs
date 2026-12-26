@@ -269,11 +269,9 @@ impl StatesWorldAdapter<'_> {
 
     /// The trees and bushes past the first object of a square with a tree
     /// or a bush (`getGlobalMovementMod`'s rustle targets), with
-    /// `isBig` for trees (`size > 4`); empty when it has neither.
-    pub fn rustle_targets(&self, sq: (i32, i32, i32)) -> Vec<(ObjectRef, bool, bool)> {
-        let Some(s_owner) = self.cell.get_grid_square(sq.0, sq.1, sq.2) else {
-            return Vec::new();
-        };
+    /// `isBig` for trees (`size > 4`); `None` when it has neither.
+    pub fn rustle_targets(&self, sq: (i32, i32, i32)) -> Option<Vec<(ObjectRef, bool, bool)>> {
+        let s_owner = self.cell.get_grid_square(sq.0, sq.1, sq.2)?;
         let s = s_owner.borrow();
         let is_bush = |o: &IsoObject| {
             self.env().metadata(o).is_some_and(|spr| {
@@ -283,9 +281,9 @@ impl StatesWorldAdapter<'_> {
         };
         let tree = self.sprites.tables.ty.tree;
         if !(s.has_type(tree) || s.objects.iter().any(|o| is_bush(&o.borrow()))) {
-            return Vec::new();
+            return None;
         }
-        s.objects
+        let targets = s.objects
             .iter()
             .map(|o| o.borrow())
             .skip(1)
@@ -302,7 +300,8 @@ impl StatesWorldAdapter<'_> {
                     _ => None,
                 }
             })
-            .collect()
+            .collect();
+        Some(targets)
     }
 }
 

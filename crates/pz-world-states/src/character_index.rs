@@ -34,7 +34,9 @@ impl CharacterIndex {
         let mut by_id = FxHashMap::with_capacity_and_hasher(list.len(), Default::default());
         let mut ambiguous = false;
         let mut players = Vec::new();
+        let mut xy = Vec::with_capacity(list.len());
         for (i, c) in list.iter().enumerate() {
+            xy.push((c.vars.x, c.vars.y));
             ambiguous |= by_id.insert(c.id, i).is_some();
             if c.is_player() {
                 players.push(c.id);
@@ -45,7 +47,7 @@ impl CharacterIndex {
             ambiguous,
             players,
             positions: RefCell::new(Positions {
-                xy: list.iter().map(|c| (c.vars.x, c.vars.y)).collect(),
+                xy,
                 stale: Vec::new(),
                 is_stale: vec![false; list.len()],
             }),

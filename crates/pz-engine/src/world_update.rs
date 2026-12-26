@@ -798,13 +798,15 @@ fn with_states_characters_and_path<R>(
         }
     }
     // The players lent to `characters` (their cells hold stand-ins).
+    // They are at its end, and only a player's states have `closewindow`:
+    // the horde before them is not gone through.
     if let Some(list) = characters.as_ref() {
-        for actor in list.iter() {
-            if actor.is_player() {
-                movers.extend(actor.path.current_square);
-                if !player_firearms.iter().any(|s| s.id == actor.id) {
-                    player_firearms.push(PlayerFirearmSnapshot::from_character(actor, input));
-                }
+        let first = list.iter().rposition(|c| !c.is_player()).map_or(0, |i| i + 1);
+        debug_assert!(!list[..first].iter().any(|c| c.is_player()));
+        for actor in &list[first..] {
+            movers.extend(actor.path.current_square);
+            if !player_firearms.iter().any(|s| s.id == actor.id) {
+                player_firearms.push(PlayerFirearmSnapshot::from_character(actor, input));
             }
             if let Some(action) = pz_world_states::ClosingWindow::of(actor) {
                 closing_windows.push(action);

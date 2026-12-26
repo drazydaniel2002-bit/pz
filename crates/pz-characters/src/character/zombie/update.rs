@@ -501,7 +501,8 @@ impl<I: 'static> GameCharacter<I> {
             }
         } else if cur != Some(ids::ATTACK) && (self.vars.next_x != self.vars.x || self.vars.next_y != self.vars.y) {
             if self.zombie.walk_variant_use.is_none() || cur != Some(ids::LUNGE) && cur != Some(ids::LUNGE_NETWORK) {
-                self.zombie.walk_variant_use = Some(self.zombie.walk_variant.clone());
+                let variant = &self.zombie.walk_variant;
+                self.zombie.walk_variant_use.get_or_insert_default().clone_from(variant);
             }
             if self.vars.crawling {
                 self.zombie.walk_variant_use = Some("ZombieCrawl".into());
