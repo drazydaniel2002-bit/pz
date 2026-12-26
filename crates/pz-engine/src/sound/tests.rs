@@ -200,6 +200,7 @@ fn the_scripts_sounds_are_registered_and_heard() {
     let scripts = pz_scripts::ScriptManager::new();
     scripts.parse_script(pz_scripts::ScriptLoadMode::Init,
         "module Base { sound UIActivateButton { category = UI, clip { file = media/sound/click.wav, } } sound Empty { category = UI, } }").unwrap();
+    scripts.get_module("Base").unwrap().bucket(pz_scripts::ScriptType::Sound).load_scripts(&scripts, pz_scripts::ScriptLoadMode::Init);
     pz_lua_api::bind_registry::install_script_manager(Rc::new(scripts));
     let mut fs = pz_fs::GameFs::new(&files.0);
     fs.set_cache_dir(&files.0.join("cache"));

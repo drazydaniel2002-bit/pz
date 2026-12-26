@@ -239,7 +239,7 @@ fn a_trailer_takes_its_animals_along() {
 
 const HUTCH: &str = r#"
     local def = { type = "goat", maxAnimals = 4, maxNestBox = 1, enterSpotX = 0, enterSpotY = 1, extraSprites = {} }
-    hutch = IsoHutch.new(getCell():getGridSquare(X, Y, 0), true, "floor", def, nil)
+    hutch = IsoHutch.new(getCell():getGridSquare(@x, @y, 0), true, "floor", def, nil)
 "#;
 
 #[test]
@@ -259,8 +259,8 @@ fn a_hutch_keeps_animals_and_eggs() {
     h.lua.thread.globals().set_str("goat", character_value(&goat));
     drop(goat);
     let (x, y) = (CENTRE as i32 + 3, CENTRE as i32 + 3);
-    let make = HUTCH.replace('X', &x.to_string()).replace('Y', &y.to_string());
-    run(&mut h, &make.replace(&format!("enterSpot{x}"), "enterSpotX").replace(&format!("enterSpot{y}"), "enterSpotY"));
+    let make = HUTCH.replace("@x", &x.to_string()).replace("@y", &y.to_string());
+    run(&mut h, &make);
     let out = run(
         &mut h,
         r#"
@@ -345,6 +345,12 @@ fn a_player_hunts() {
     let goat = add_goat(&mut h, CENTRE + 0.9, CENTRE);
     let health = goat.borrow().health;
     let player = crate::world_update::local_players()[0].clone().unwrap();
+    {
+        let chars = pz_lua_api::bind_characters::shared_characters();
+        let sm = pz_lua_api::bind_registry::shared_script_manager();
+        let desc = pz_characters::survivor::SurvivorDesc::new_unregistered(&mut chars.borrow_mut(), &sm).unwrap();
+        player.borrow_mut().descriptor = Some(Rc::new(std::cell::RefCell::new(desc)));
+    }
     h.lua.thread.globals().set_str("player", character_value(&player));
     run(&mut h, r#"player:setPrimaryHandItem(player:getInventory():AddItem("Base.Axe"))"#);
     let mut p = Phases::default();
@@ -386,7 +392,10 @@ fn a_player_hunts() {
     }
     let after = goat.borrow().health;
     assert!(after <= 0.0, "{health} -> {after}");
+    // The goats of these tests have no fall: the end of it is what follows.
+    let id = goat.borrow().id;
     drop(goat);
-    frames(&mut h, 300);
+    h.world.animals_become_corpses_for_tests(&mut h.lua, vec![id]);
     assert_eq!(alive(&h), 0);
+    frames(&mut h, 30);
 }

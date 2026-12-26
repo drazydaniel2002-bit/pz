@@ -204,11 +204,17 @@ fn lua_finds_the_car_next_to_the_player() {
     h.lua.thread.globals().set_str("who", pz_lua_api::bind_character_sim::character_value(&player));
     h.lua.thread.globals().set_str("car", pz_vehicles::lua::vehicle_value(&v));
     v.st_mut().target_alpha = [1.0; 4];
+    // The street hands over a car that its piece of the map does not list.
+    pz_lua_api::bind_world::with_world(|w| {
+        pz_vehicles::cell_link::add_to_chunk(w.cell.as_mut().unwrap(), &v, ((CENTRE as i32 - 8) / 8, CENTRE as i32 / 8))
+    });
     let chunk = pz_kahlua::stdlib::load_string(
         "near = who:getNearVehicle(); useable = who:getUseableVehicle(); square = car:getSquare(); same = near == car",
         Some("near"), h.lua.thread.globals().clone()).unwrap();
     let mut found = 0;
-    for (dx, dy, fx, fy) in [(0.0, -2.5, 0.0, 1.0), (0.0, 2.5, 0.0, -1.0), (-4.0, 0.0, 1.0, 0.0), (4.0, 0.0, -1.0, 0.0), (0.0, -2.5, 0.0, -1.0)] {
+    // Never straight along a side of the car: the original finds nothing
+    // on a line parallel to one.
+    for (dx, dy, fx, fy) in [(0.0, -2.5, 0.1, 0.99), (0.0, 2.5, 0.1, -0.99), (-3.5, 0.0, 0.99, 0.1), (3.5, 0.0, -0.99, 0.1), (0.0, -2.5, 0.1, -0.99)] {
         {
             let mut p = player.borrow_mut();
             (p.vars.x, p.vars.y) = (v.x() + dx, v.y() + dy);

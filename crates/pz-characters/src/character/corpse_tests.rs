@@ -71,10 +71,10 @@ fn zombie_corpse_takes_the_inventory_and_worn_items() {
 }
 
 #[test]
-fn animal_corpse_is_unsupported() {
+fn an_animal_without_its_data_leaves_no_corpse() {
     let (sm, _chars) = body_fixture();
     let mut a: GameCharacter<()> = GameCharacter::new(&sm, CharacterKind::Animal);
-    assert!(a.become_dead_body(0.0, |_| true).unwrap_err().to_string().contains("unsupported"));
+    assert!(a.become_dead_body(0.0, |_| true).unwrap_err().to_string().contains("without its data"));
 }
 
 #[test]

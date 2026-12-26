@@ -128,7 +128,7 @@ fn install_registries() {
         .collect();
     t.level_up_levels = vec![10, 20, 40];
     t.cheat_types = ["GOD_MODE", "UNLIMITED_ENDURANCE", "INVISIBLE", "ZOMBIES_DONT_ATTACK"].map(String::from).into();
-    for f in ["None", "Fitness", "Strength", "Sprinting", "Lightfoot", "Nimble", "Sneak", "MAX"] {
+    for f in ["None", "Fitness", "Strength", "Sprinting", "Lightfoot", "Nimble", "Sneak", "Axe", "Maintenance", "MAX"] {
         t.perks.push(PerkDecl { field: f.into(), id: f.into(), parent: None });
         t.perk_ids.push(f.into());
         if f == "None" {

@@ -329,7 +329,8 @@ fn moving_objects_of_a_square() {
     f.square(|sq| sq.moving_objects.push(5));
     f.run("local l = a:getMovingObjects(); assert(l:size() == 1 and l:get(0) == p)");
     f.square(|sq| sq.moving_objects.push(9));
-    f.run("assert(not pcall(function() return a:getMovingObjects() end))");
+    // One the engine cannot hand over now is left out.
+    f.run("assert(a:getMovingObjects():size() == 1)");
     crate::bind_players::set_player(0, None);
 }
 

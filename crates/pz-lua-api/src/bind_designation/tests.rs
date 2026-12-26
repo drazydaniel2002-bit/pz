@@ -299,11 +299,8 @@ fn name_write_precedes_sync_host_failure_and_base_remove_preserves_subclass_memb
             .as_str(),
         Some("After")
     );
-    has_error(
-        call(&mut thread, "DesignationZoneAnimal.removeZone(zone,false)"),
-        "pz.host.Unsupported",
-    );
-    assert_eq!(zones_len(&registry, true), 1);
+    call(&mut thread, "DesignationZoneAnimal.removeZone(zone,false)").unwrap();
+    assert_eq!(zones_len(&registry, true), 0);
     call(
         &mut thread,
         "temporary=DesignationZone.new('Generic','Held',20,20,0,21,21,false)",
@@ -334,16 +331,17 @@ fn native_list_apis_report_missing_typed_backend_without_snapshot_or_fake_empty_
         "Native exposer excludes static methods from instance index"
     );
     for source in [
-        "DesignationZoneAnimal.addNewRoof(1,2,3)",
         "return DesignationZoneAnimal.getAllZones():add(zone)",
-        "return DesignationZoneAnimal.getAllDZones(nil, zone, nil)",
         "return DesignationZone.allZones",
         "return DesignationZoneAnimal.designationAnimalZoneList",
         "return DesignationZone.lastUpdate",
-        "return zone:getFoodOnGround()",
     ] {
         has_error(call(&mut thread, source), "pz.host.Unsupported");
     }
+    call(&mut thread, "DesignationZoneAnimal.addNewRoof(1,2,3)").unwrap();
+    let connected = call(&mut thread, "return DesignationZoneAnimal.getAllDZones(nil, zone, nil)").unwrap();
+    assert!(matches!(&connected[0], Value::Object(o)
+        if o.as_any().downcast_ref::<crate::bind_java_util::JavaList>().is_some_and(|l| l.items.borrow().len() == 1)));
     let color = thread
         .globals()
         .get_str("DesignationZoneAnimal")
