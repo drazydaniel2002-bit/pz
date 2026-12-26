@@ -8,6 +8,9 @@
 // game uploads with `transpose = true`: GLSL element [c][r] is array
 // element r * 4 + c, kept here as row vectors `en[m * 4 + r]`.
 
+// How much sharper a mip level than its size asks for (`state.rs`).
+override MIP_BIAS: f32 = 0.0;
+
 struct Vehicle {
     mvp: mat4x4<f32>,
     transform: mat4x4<f32>,
@@ -239,7 +242,7 @@ fn add_blood(blood: vec4<f32>, colmask: vec4<f32>, intensity: f32, alpha2: f32, 
 @fragment
 fn fs_vehicle(in: VsOut) -> @location(0) vec4<f32> {
     let normal = normalize(in.normal);
-    let tex = textureSample(t_tex0, s_tex0, in.uv);
+    let tex = textureSampleBias(t_tex0, s_tex0, in.uv, MIP_BIAS);
     var col = tex.xyz;
     let light = lighting(normal);
     let tint = desaturate(v.tint.xyz, 0.3);
@@ -251,7 +254,7 @@ fn fs_vehicle(in: VsOut) -> @location(0) vec4<f32> {
         }
         return vec4<f32>(col, v.paint.w);
     }
-    let mask = textureSample(t_mask, s_mask, in.uv);
+    let mask = textureSampleBias(t_mask, s_mask, in.uv, MIP_BIAS);
     let rust = textureSample(t_rust, s_rust, in.uv1);
     let lights = textureSample(t_lights, s_lights, in.uv);
     let d1o = textureSample(t_d1o, s_d1o, in.uv1);

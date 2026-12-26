@@ -83,6 +83,8 @@ pub struct VehicleKey {
     /// `invertX`: back faces culled instead of front faces.
     pub invert_x: bool,
     pub target: TargetKind,
+    /// Marks its pixels ([`state::mark`]).
+    pub mark: bool,
 }
 
 /// Vehicle shader modules, layouts and pipelines.
@@ -171,6 +173,7 @@ impl VehiclePipelines {
         device: &wgpu::Device,
         main_format: wgpu::TextureFormat,
         key: VehicleKey,
+        mip_bias: f32,
     ) {
         if self.pipelines.contains_key(&key) {
             return;
@@ -249,19 +252,17 @@ impl VehiclePipelines {
                 format: depth_format,
                 depth_write_enabled: Some(true),
                 depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: wgpu::StencilState {
-                    front: wgpu::StencilFaceState::IGNORE,
-                    back: wgpu::StencilFaceState::IGNORE,
-                    read_mask: 0,
-                    write_mask: 0,
-                },
+                stencil: state::mark(key.mark),
                 bias: wgpu::DepthBiasState::default(),
             }),
             multisample: wgpu::MultisampleState::default(),
             fragment: Some(wgpu::FragmentState {
                 module,
                 entry_point: Some("fs_vehicle"),
-                compilation_options: Default::default(),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants: &state::mip_bias_constant(key.target, mip_bias),
+                    ..Default::default()
+                },
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
                     blend: Some(blend),

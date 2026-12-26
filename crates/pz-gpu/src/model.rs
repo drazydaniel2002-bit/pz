@@ -115,6 +115,8 @@ pub struct ModelKey {
     pub kind: MeshKind,
     pub pass: ModelPass,
     pub target: TargetKind,
+    /// Marks its pixels ([`state::mark`]).
+    pub mark: bool,
 }
 
 /// An uploaded mesh.
@@ -182,7 +184,7 @@ impl ModelPipelines {
         ModelPipelines { module, uniform_layout, layout, pipelines: Default::default(), meshes: Default::default() }
     }
 
-    pub fn ensure(&mut self, device: &wgpu::Device, main_format: wgpu::TextureFormat, key: ModelKey) {
+    pub fn ensure(&mut self, device: &wgpu::Device, main_format: wgpu::TextureFormat, key: ModelKey, mip_bias: f32) {
         if self.pipelines.contains_key(&key) {
             return;
         }
@@ -193,7 +195,7 @@ impl ModelPipelines {
             MeshKind::StaticUv2 => ("vs_static", &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2], 40),
             MeshKind::SkinnedUv2 => ("vs_skinned", &SKINNED_VERTEX, 72),
         };
-        let p = pipeline(device, main_format, &self.module, &self.layout, vs, attrs, stride, key.pass, key.target);
+        let p = pipeline(device, main_format, &self.module, &self.layout, vs, attrs, stride, (key.pass, key.target, key.mark), mip_bias);
         self.pipelines.insert(key, p);
     }
 }
@@ -201,7 +203,7 @@ impl ModelPipelines {
 /// A [`MeshKind::Skinned`] vertex.
 pub const SKINNED_VERTEX: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Float32x4, 4 => Float32x2];
 
-/// The pipeline of `pass` into `target`.
+/// The pipeline of `pass` into `target`, marking its pixels or not.
 #[allow(clippy::too_many_arguments)]
 pub fn pipeline(
     device: &wgpu::Device,
@@ -211,8 +213,8 @@ pub fn pipeline(
     vs: &str,
     attrs: &[wgpu::VertexAttribute],
     stride: u64,
-    pass: ModelPass,
-    target: TargetKind,
+    (pass, target, mark): (ModelPass, TargetKind, bool),
+    mip_bias: f32,
 ) -> wgpu::RenderPipeline {
     let (blend, depth_compare, cull) = match pass {
         ModelPass::Character { cull } => (
@@ -255,14 +257,14 @@ pub fn pipeline(
             format: depth_format,
             depth_write_enabled: Some(true),
             depth_compare: Some(depth_compare),
-            stencil: wgpu::StencilState { front: wgpu::StencilFaceState::IGNORE, back: wgpu::StencilFaceState::IGNORE, read_mask: 0, write_mask: 0 },
+            stencil: state::mark(mark),
             bias: wgpu::DepthBiasState::default(),
         }),
         multisample: wgpu::MultisampleState::default(),
         fragment: Some(wgpu::FragmentState {
             module,
             entry_point: Some("fs_model"),
-            compilation_options: Default::default(),
+            compilation_options: wgpu::PipelineCompilationOptions { constants: &state::mip_bias_constant(target, mip_bias), ..Default::default() },
             targets: &[Some(wgpu::ColorTargetState { format, blend: Some(blend), write_mask: wgpu::ColorWrites::ALL })],
         }),
         multiview_mask: None,

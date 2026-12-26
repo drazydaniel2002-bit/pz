@@ -235,6 +235,22 @@ impl GlState {
     }
 }
 
+/// The mip level the world shaders add to the one a texture's size on the
+/// screen asks for (`MIP_BIAS`): only for the world itself.
+pub fn mip_bias_constant(target: TargetKind, bias: f32) -> [(&'static str, f64); 1] {
+    [("MIP_BIAS", if target == TargetKind::Offscreen { f64::from(bias) } else { 0.0 })]
+}
+
+/// The stencil state of a draw that marks its pixels
+/// ([`crate::temporal::Mover::mark`]) or leaves them.
+pub fn mark(on: bool) -> wgpu::StencilState {
+    let face = wgpu::StencilFaceState { compare: wgpu::CompareFunction::Always, fail_op: wgpu::StencilOperation::Keep, depth_fail_op: wgpu::StencilOperation::Keep, pass_op: wgpu::StencilOperation::Replace };
+    match on {
+        true => wgpu::StencilState { front: face, back: face, read_mask: 0, write_mask: 0xFF },
+        false => wgpu::StencilState { front: wgpu::StencilFaceState::IGNORE, back: wgpu::StencilFaceState::IGNORE, read_mask: 0, write_mask: 0 },
+    }
+}
+
 /// Shader modules and pipeline layouts the pipelines are built from.
 pub struct Programs {
     pub sprite: wgpu::ShaderModule,
@@ -255,7 +271,7 @@ pub struct Programs {
     pub seam_layout: wgpu::PipelineLayout,
 }
 
-pub fn create_pipeline(device: &wgpu::Device, programs: &Programs, format: wgpu::TextureFormat, key: PipeKey) -> wgpu::RenderPipeline {
+pub fn create_pipeline(device: &wgpu::Device, programs: &Programs, format: wgpu::TextureFormat, key: PipeKey, mip_bias: f32) -> wgpu::RenderPipeline {
     let op = gl::blend_operation(key.equation);
     // Min and max ignore the factors; wgpu wants them One.
     let factor = |f: u32| if matches!(op, wgpu::BlendOperation::Min | wgpu::BlendOperation::Max) { wgpu::BlendFactor::One } else { gl::blend_factor(f) };
@@ -347,6 +363,8 @@ pub fn create_pipeline(device: &wgpu::Device, programs: &Programs, format: wgpu:
     } else {
         &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Unorm8x4]
     };
+    let bias = mip_bias_constant(key.target, mip_bias);
+    let world = std::ptr::eq(module, &programs.world_tile) || std::ptr::eq(module, &programs.world_composite);
     let (format, depth_format) = match key.target {
         TargetKind::Chunk => (CHUNK_COLOR_FORMAT, CHUNK_DEPTH_FORMAT),
         TargetKind::Offscreen => (OFFSCREEN_COLOR_FORMAT, DEPTH_STENCIL_FORMAT),
@@ -377,7 +395,7 @@ pub fn create_pipeline(device: &wgpu::Device, programs: &Programs, format: wgpu:
         fragment: Some(wgpu::FragmentState {
             module,
             entry_point: Some(fs),
-            compilation_options: Default::default(),
+            compilation_options: wgpu::PipelineCompilationOptions { constants: if world { &bias } else { &[] }, ..Default::default() },
             targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask })],
         }),
         multiview_mask: None,

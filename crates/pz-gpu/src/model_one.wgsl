@@ -4,7 +4,7 @@
 @group(1) @binding(1) var tex_sampler: sampler;
 
 fn texel(draw: u32, uv: vec2<f32>) -> vec4<f32> {
-    return textureSample(tex, tex_sampler, uv);
+    return textureSampleBias(tex, tex_sampler, uv, MIP_BIAS);
 }
 
 @vertex

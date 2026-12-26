@@ -1,5 +1,7 @@
 [workspace]
 members = ["crates/*"]
+# Built only by the `dlss` feature, which needs NVIDIA's SDK.
+exclude = ["third_party"]
 resolver = "2"
 
 [workspace.package]

@@ -25,11 +25,13 @@
 mod atlas;
 mod combiner;
 mod crowd;
+mod dlss;
 mod frame_gen;
 mod gl;
 mod model;
 mod outline;
 mod presenter;
+mod temporal;
 mod vehicle;
 mod vispoly;
 mod world3d;
@@ -43,6 +45,7 @@ use bytemuck::{Pod, Zeroable};
 use pz_render::{DrawCmd, DrawList, TextureManager, WorldShader};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
+pub use temporal::UpscaleQuality;
 pub use frame_gen::{WorldView, MAX_MULTIPLIER};
 pub use state::GlState;
 pub use thumbnail::THUMBNAIL_SIZE;
@@ -210,6 +213,8 @@ enum Tex2 {
     Chunk(u64, bool),
     /// The offscreen buffer's colour, in group 1.
     Offscreen,
+    /// The same brought to the screen's size ([`temporal`]).
+    Upscaled,
     /// The batch texture sampled GL_NEAREST.
     Nearest,
     /// Captured run overrides, distinct from the projected-quad sampler.
@@ -238,6 +243,9 @@ enum PassTarget {
     /// `VisibilityPolygon2`'s blur target (`visBlur` + `visBlurDepth`);
     /// only vision draws go there.
     VisBlur,
+    /// No draws: the offscreen world is brought to the screen's size
+    /// ([`temporal`]).
+    Upscale,
 }
 
 impl PassTarget {
@@ -245,7 +253,7 @@ impl PassTarget {
         match self {
             PassTarget::Main => TargetKind::Main,
             PassTarget::Chunk(_) | PassTarget::Atlas(_) => TargetKind::Chunk,
-            PassTarget::Offscreen | PassTarget::Outline(_) | PassTarget::Sky(..) | PassTarget::WeatherFx(_) | PassTarget::VisBlur => TargetKind::Offscreen,
+            PassTarget::Offscreen | PassTarget::Outline(_) | PassTarget::Sky(..) | PassTarget::WeatherFx(_) | PassTarget::VisBlur | PassTarget::Upscale => TargetKind::Offscreen,
         }
     }
 }
@@ -257,6 +265,8 @@ struct OffscreenTarget {
     height: u32,
     /// Its texture's size: smaller for the world with [`Gpu::set_world_scale`].
     pixels: (u32, u32),
+    /// Pixels of the texture for each one the frame counts.
+    scale: [f32; 2],
     color: wgpu::TextureView,
     depth_stencil: wgpu::TextureView,
     /// Sampled with `Core.screenFilter` (GL_NEAREST).
@@ -302,6 +312,8 @@ struct Batch {
     vision: Option<vispoly::Op>,
     /// A 3D scene draw: view-projection uniform and target kind; `indices` are vertices of the scene vertex list.
     world3d: Option<(u32, TargetKind, bool)>,
+    /// What this draw marks its pixels with ([`temporal::Mover::mark`]).
+    mark: Option<u32>,
     stencil_ref: u32,
     scissor: Option<[u32; 4]>,
     globals: u32,
@@ -394,6 +406,14 @@ pub struct Gpu {
     white: Option<wgpu::BindGroup>,
     /// The fast way to draw models, on cards that can.
     crowd: Option<crowd::Crowd>,
+    /// Draws the world small and enlarges it with the images before.
+    temporal: Option<temporal::Temporal>,
+    /// Whether the last world was, and how much sharper than it asks for
+    /// the mip levels are for it.
+    upscaled: bool,
+    mip_bias: f32,
+    /// Why there is no DLSS, if it was asked for.
+    no_dlss: Option<String>,
     /// GL state carried across frames, like `GLState`.
     pub state: GlState,
     /// `glPushAttrib`'s saved states.
@@ -457,6 +477,38 @@ impl Gpu {
         W: HasWindowHandle + HasDisplayHandle + std::fmt::Debug + Send + Sync + 'static,
     {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window.clone())));
+        let (gpu, _) = Self::on_window(&instance, window, width, height, request_device)?;
+        Ok(gpu)
+    }
+
+    /// [`Gpu::new`] with the world enlarged by DLSS. Where that is not
+    /// possible it is as [`Gpu::new`]'s, and [`Gpu::dlss`] says why.
+    pub fn with_dlss<W>(window: Arc<W>, width: u32, height: u32, quality: UpscaleQuality) -> Result<Self, GpuError>
+    where
+        W: HasWindowHandle + HasDisplayHandle + std::fmt::Debug + Send + Sync + 'static,
+    {
+        let start = || -> Result<Self, String> {
+            let instance = dlss::instance()?;
+            let device = |adapter: &wgpu::Adapter| dlss::device(adapter, &device_descriptor(adapter)).map_err(GpuError::Device);
+            let (mut gpu, adapter) = Self::on_window(&instance, window.clone(), width, height, device).map_err(|e| match e {
+                GpuError::Device(why) => why,
+                e => e.to_string(),
+            })?;
+            let dlss = dlss::Dlss::new(&adapter, &gpu.device, quality)?;
+            gpu.temporal = Some(temporal::Temporal::new(&gpu.device, Box::new(dlss)));
+            Ok(gpu)
+        };
+        start().or_else(|why| {
+            let mut gpu = Self::new(window.clone(), width, height)?;
+            gpu.no_dlss = Some(why);
+            Ok(gpu)
+        })
+    }
+
+    fn on_window<W>(instance: &wgpu::Instance, window: Arc<W>, width: u32, height: u32, device: impl FnOnce(&wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), GpuError>) -> Result<(Self, wgpu::Adapter), GpuError>
+    where
+        W: HasWindowHandle + HasDisplayHandle + std::fmt::Debug + Send + Sync + 'static,
+    {
         let surface = instance.create_surface(window).map_err(|e| GpuError::Surface(e.to_string()))?;
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             compatible_surface: Some(&surface),
@@ -492,10 +544,10 @@ impl Gpu {
             view_formats: vec![],
             color_space: wgpu::SurfaceColorSpace::Auto,
         };
-        let (device, queue) = request_device(&adapter)?;
+        let (device, queue) = device(&adapter)?;
         surface.configure(&device, &config);
         let window = presenter::WindowSurface { surface: Arc::new(surface), config: Arc::new(Mutex::new(config)) };
-        Ok(Self::build(device, queue, Target::Surface(window), format, width.max(1), height.max(1)))
+        Ok((Self::build(device, queue, Target::Surface(window), format, width.max(1), height.max(1)), adapter))
     }
 
     /// Renders into an offscreen RGBA8 texture, read with
@@ -687,6 +739,10 @@ impl Gpu {
             samplers: Default::default(),
             white: None,
             crowd: None,
+            temporal: None,
+            upscaled: false,
+            mip_bias: 0.0,
+            no_dlss: None,
             state: GlState::default(),
             state_stack: Vec::new(),
             combiner,
@@ -706,7 +762,7 @@ impl Gpu {
             let device = gpu.device.clone();
             let scopes = [wgpu::ErrorFilter::Validation, wgpu::ErrorFilter::Internal, wgpu::ErrorFilter::OutOfMemory].map(|f| device.push_error_scope(f));
             let mut crowd = crowd::Crowd::new(&device, textures, &mut |filter| gpu.sampler(filter), view);
-            crowd.ensure(&device, format, pz_render::model::ModelPass::Character { cull: false }, TargetKind::Offscreen);
+            crowd.ensure(&device, format, (pz_render::model::ModelPass::Character { cull: false }, TargetKind::Offscreen, false), 0.0);
             crowd.bind_textures(&device);
             let error = scopes.into_iter().rev().fold(None, |e, scope| pollster::block_on(scope.pop()).or(e));
             match error {
@@ -785,6 +841,81 @@ impl Gpu {
         if scale != self.world_scale {
             self.world_scale = scale;
             self.offscreen = None;
+        }
+    }
+
+    /// How this frame's world is drawn for [`temporal`]: `None` without it,
+    /// or if it is not one world over the whole screen.
+    fn plan_world(&mut self, segments: &[(FrameParams, &DrawList)]) -> Option<temporal::Plan> {
+        self.temporal.as_ref()?;
+        let size = [self.width, self.height];
+        let mut worlds = segments.iter().flat_map(|(_, list)| &list.cmds).filter_map(|c| match c {
+            DrawCmd::ScreenPass { x, y, w, h, .. } => Some([*x, *y, *w, *h]),
+            _ => None,
+        });
+        let first = worlds.next();
+        let whole = first == Some([0.0, 0.0, size[0] as f32, size[1] as f32]) && worlds.next().is_none();
+        let mut t = self.temporal.take()?;
+        self.upscaled = false;
+        if !whole {
+            t.forget();
+            if first.is_some() {
+                self.sharpen(0.0);
+            }
+            self.temporal = Some(t);
+            return None;
+        }
+        let sampler = self.sampler((true, true, false, true));
+        let (device, queue) = (self.device.clone(), self.queue.clone());
+        let bind = |view: &wgpu::TextureView| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("upscaled"),
+                layout: &self.texture_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) },
+                ],
+            })
+        };
+        match t.begin(&device, &queue, size, bind) {
+            Ok(plan) => {
+                // As NVIDIA asks: the detail of the enlarged image, and one
+                // level more for what the images before add.
+                self.sharpen(plan.scale()[0].log2() - 1.0);
+                self.temporal = Some(t);
+                self.upscaled = true;
+                Some(plan)
+            }
+            Err(e) => {
+                eprintln!("DLSS stopped: {e}");
+                self.no_dlss = Some(e);
+                self.sharpen(0.0);
+                None
+            }
+        }
+    }
+
+    /// Makes the world's textures `bias` mip levels less sharp than their
+    /// size on the screen asks for.
+    fn sharpen(&mut self, bias: f32) {
+        if bias != self.mip_bias {
+            self.mip_bias = bias;
+            self.pipelines.clear();
+            self.models.pipelines.clear();
+            self.vehicles.pipelines.clear();
+            if let Some(c) = &mut self.crowd {
+                c.pipelines.clear();
+            }
+        }
+    }
+
+    /// Whether the world is drawn small and enlarged by DLSS, or why not
+    /// (`None`: it was not asked for).
+    pub fn dlss(&self) -> Option<Result<(), &str>> {
+        match (&self.temporal, &self.no_dlss) {
+            (_, Some(why)) => Some(Err(why)),
+            (Some(_), None) => Some(Ok(())),
+            (None, None) => None,
         }
     }
 
@@ -1016,7 +1147,9 @@ impl Gpu {
     /// it into `between`. Returns whether it filled `between`.
     fn draw(&mut self, segments: &[(FrameParams, &DrawList)], textures: &mut TextureManager, view: &wgpu::TextureView, between: &[wgpu::TextureView]) -> bool {
         let Scratch { vertices, indices, batches, model_blocks } = std::mem::take(&mut self.scratch);
-        let mut f = FrameBuilder { viewport: (self.width, self.height), world_scale: self.world_scale, vertices, indices, batches, model_blocks, ..Default::default() };
+        let plan = self.plan_world(segments);
+        let world_scale = plan.map_or(self.world_scale, |p| p.scale()[0]);
+        let mut f = FrameBuilder { viewport: (self.width, self.height), world_scale, plan, vertices, indices, batches, model_blocks, ..Default::default() };
         let mut clear_first: Option<[f64; 4]> = None;
         for (i, (params, list)) in segments.iter().enumerate() {
             f.viewport = (params.width.min(self.width), params.height.min(self.height));
@@ -1079,7 +1212,7 @@ impl Gpu {
                 for id in ids.into_iter().filter(|&id| id != NO_TEXTURE) {
                     self.ensure_texture(id, textures);
                 }
-                self.vehicles.ensure(&self.device, self.format, key);
+                self.vehicles.ensure(&self.device, self.format, key, self.mip_bias);
                 self.ensure_vehicle_textures(ids);
                 continue;
             }
@@ -1096,19 +1229,20 @@ impl Gpu {
                             None => Some(0),
                         };
                         if let Some(slot) = slot {
-                            c.ensure(&self.device, self.format, key.pass, key.target);
+                            c.ensure(&self.device, self.format, (key.pass, key.target, key.mark), self.mip_bias);
                             f.model_blocks.uniforms[block.uniform as usize].ids = [slot, shown.map_or(0, |(.., filter)| crowd::sampler_number(filter)), block.palette, 0];
                             continue;
                         }
                         f.batches[i].crowd = None;
                     }
-                    self.models.ensure(&self.device, self.format, key);
+                    self.models.ensure(&self.device, self.format, key, self.mip_bias);
                 }
                 None => self.ensure_pipeline(f.batches[i].key),
             }
         }
         let world = f.world_end.zip(f.world_view);
-        let FrameBuilder { mut vertices, mut indices, mut globals, mut batches, passes, freed, mut model_blocks, vehicle_uniforms, outline_uniforms, sky, mut vis_vertices, vis_uniforms, mut w3d_vertices, w3d_uniforms, .. } = f;
+        let world_view = f.world_view;
+        let FrameBuilder { mut vertices, mut indices, mut globals, mut batches, passes, freed, mut model_blocks, vehicle_uniforms, outline_uniforms, sky, mut vis_vertices, vis_uniforms, mut w3d_vertices, w3d_uniforms, movers, .. } = f;
         let mut visbytes = vec![0u8; vis_uniforms.len().max(1) * vispoly::STRIDE as usize];
         for (i, u) in vis_uniforms.iter().enumerate() {
             let at = i * vispoly::STRIDE as usize;
@@ -1230,6 +1364,10 @@ impl Gpu {
             passes.push(PassDesc { target: PassTarget::Main, clear: false, mipmaps: false, scene: None, batches: 0..0 });
         }
         let mut frame_gen = self.frame_gen.take();
+        let temporal = std::cell::RefCell::new(self.temporal.take());
+        let upscaled = plan.and(temporal.borrow().as_ref().and_then(|t| t.output().cloned()));
+        // What was recorded before `enc`, in order.
+        let recorded = std::cell::RefCell::new(Vec::new());
         // Encodes `passes`, the main target being `view`; without `all`
         // only the draws into the main target.
         let encode = |enc: &mut wgpu::CommandEncoder, passes: &[PassDesc], view: &wgpu::TextureView, clear_first: Option<[f64; 4]>, all: bool| {
@@ -1240,6 +1378,27 @@ impl Gpu {
             }
             if let PassTarget::Sky(id, u) = pass_desc.target {
                 self.sky_pass(enc, id, &sky[u]);
+                continue;
+            }
+            if pass_desc.target == PassTarget::Upscale {
+                let mut slot = temporal.borrow_mut();
+                let (Some(t), Some(plan), Some(o)) = (slot.as_mut(), plan, self.offscreen.as_ref()) else { continue };
+                // The camera told with the frame; without one nothing can
+                // be followed.
+                let view = world_view.unwrap_or(WorldView { offset: [0.0; 2], zoom: 1.0 });
+                match t.finish(&self.device, &self.queue, enc, plan, view, &movers, &o.color, o.depth_stencil.texture()) {
+                    Ok(None) => {}
+                    // Its commands go between those before and those after.
+                    Ok(Some(commands)) => {
+                        let next = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
+                        let before = std::mem::replace(enc, next);
+                        recorded.borrow_mut().extend([before.finish(), commands]);
+                    }
+                    Err(e) => {
+                        eprintln!("DLSS stopped: {e}");
+                        *slot = None;
+                    }
+                }
                 continue;
             }
             if let PassTarget::Outline(i) = pass_desc.target {
@@ -1256,7 +1415,7 @@ impl Gpu {
                 let white = self.white.as_ref().expect("white texture");
                 for b in &batches[pass_desc.batches.clone()] {
                     let Some(op) = b.outline else { continue };
-                    set_viewport(&mut pass, b, t.width, t.height, [1.0; 2], true);
+                    set_viewport(&mut pass, b, t.width, t.height, Pixels::default(), true);
                     match op {
                         outline::Op::Solid { kind, cull, mesh, uniform, texture } => {
                             let (Some(p), Some(m)) = (self.outlines.solid.get(&(kind, cull)), self.models.meshes.get(&mesh)) else { continue };
@@ -1320,7 +1479,7 @@ impl Gpu {
                 continue;
             }
             // The texture's pixels for each one of `tw` and `th`.
-            let mut scale = [1.0f32; 2];
+            let mut px = Pixels::default();
             let (color_view, depth_view, load, depth_ops, stencil_ops, tw, th) = match pass_desc.target {
                 PassTarget::Main => {
                     let load = match clear_first.filter(|_| !main_cleared) {
@@ -1341,7 +1500,7 @@ impl Gpu {
                     (&c.color, &c.depth, load, Some(wgpu::Operations { load: dload, store: wgpu::StoreOp::Store }), None, c.width, c.height)
                 }
                 PassTarget::Sky(..) => continue,
-                PassTarget::VisBlur => continue,
+                PassTarget::VisBlur | PassTarget::Upscale => continue,
                 PassTarget::WeatherFx(i) => {
                     let Some(o) = self.weather[i].as_ref() else { continue };
                     let (load, dload) = if pass_desc.clear {
@@ -1355,7 +1514,7 @@ impl Gpu {
                 PassTarget::Outline(_) => continue,
                 PassTarget::Offscreen => {
                     let Some(o) = self.offscreen.as_ref() else { continue };
-                    scale = [o.pixels.0 as f32 / o.width as f32, o.pixels.1 as f32 / o.height as f32];
+                    px = Pixels { scale: o.scale, shift: plan.map_or([0.0; 2], |p| p.jitter), size: o.pixels };
                     let keep = wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store };
                     let keep_s = wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store };
                     (&o.color, &o.depth_stencil, wgpu::LoadOp::Load, Some(keep), Some(keep_s), o.width, o.height)
@@ -1408,16 +1567,19 @@ impl Gpu {
                 let same_viewport = prev.is_some_and(|(p, _, _)| (p.viewport, p.origin) == (b.viewport, b.origin));
                 let same_scissor = prev.is_some_and(|(_, _, s)| s == scissor);
                 if let (Some((key, _, u)), Some(span), Some(c), Some(blocks)) = (b.model, b.crowd, &self.crowd, &crowd_blocks) {
-                    let Some(p) = c.pipelines.get(&(key.pass, key.target)) else { continue };
+                    let Some(p) = c.pipelines.get(&(key.pass, key.target, key.mark)) else { continue };
                     if !same_viewport {
-                        set_viewport(&mut pass, b, tw, th, scale, pass_desc.target != PassTarget::Main);
+                        set_viewport(&mut pass, b, tw, th, px, pass_desc.target != PassTarget::Main);
                     }
                     if !same_scissor {
-                        set_scissor(&mut pass, scissor, scale);
+                        set_scissor(&mut pass, scissor, px);
                     }
                     let before = prev.and_then(|(p, ..)| p.crowd.and(p.model));
-                    if !before.is_some_and(|(k, ..)| (k.pass, k.target) == (key.pass, key.target)) {
+                    if !before.is_some_and(|(k, ..)| (k.pass, k.target, k.mark) == (key.pass, key.target, key.mark)) {
                         pass.set_pipeline(p);
+                    }
+                    if let Some(mark) = b.mark.filter(|_| prev.and_then(|(p, ..)| p.mark) != b.mark) {
+                        pass.set_stencil_reference(mark);
                     }
                     if !crowded {
                         c.bind(&mut pass, blocks);
@@ -1434,14 +1596,17 @@ impl Gpu {
                     let (Some(p), Some(m)) = (self.models.pipelines.get(&key), self.models.meshes.get(&mesh)) else { continue };
                     let tex = b.texture.and_then(|id| self.textures.get(&id)).unwrap_or(white);
                     if !same_viewport {
-                        set_viewport(&mut pass, b, tw, th, scale, pass_desc.target != PassTarget::Main);
+                        set_viewport(&mut pass, b, tw, th, px, pass_desc.target != PassTarget::Main);
                     }
                     if !same_scissor {
-                        set_scissor(&mut pass, scissor, scale);
+                        set_scissor(&mut pass, scissor, px);
                     }
                     let model = prev.and_then(|(p, t, _)| Some((p.model?.0, t)));
                     if model.is_none_or(|(k, _)| k != key) {
                         pass.set_pipeline(p);
+                    }
+                    if let Some(mark) = b.mark {
+                        pass.set_stencil_reference(mark);
                     }
                     pass.set_bind_group(0, &mbind, &u.offsets());
                     if !model.is_some_and(|(_, t)| std::ptr::eq(t, tex)) {
@@ -1477,8 +1642,8 @@ impl Gpu {
                     if x1 <= x0 || y1 <= y0 {
                         continue;
                     }
-                    pass.set_viewport(vx * scale[0], vy * scale[1], vw * scale[0], vh * scale[1], 0.0, 1.0);
-                    set_scissor(&mut pass, [x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32], scale);
+                    px.set_viewport(&mut pass, vx, vy, vw, vh);
+                    set_scissor(&mut pass, [x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32], px);
                     pass.set_pipeline(p);
                     pass.set_bind_group(0, &visbind, &[uniform * vispoly::STRIDE as u32]);
                     pass.set_bind_group(1, &t.color_bind, &[]);
@@ -1494,8 +1659,8 @@ impl Gpu {
                         TargetKind::Chunk => state::CHUNK_COLOR_FORMAT,
                     };
                     let (Some(p), Some(t)) = (self.outlines.blit.get(&(target, fmt)), self.outlines.targets.as_ref()) else { continue };
-                    set_viewport(&mut pass, b, tw, th, scale, pass_desc.target != PassTarget::Main);
-                    set_scissor(&mut pass, [sx, sy, sw, sh], scale);
+                    set_viewport(&mut pass, b, tw, th, px, pass_desc.target != PassTarget::Main);
+                    set_scissor(&mut pass, [sx, sy, sw, sh], px);
                     pass.set_pipeline(p);
                     pass.set_bind_group(0, &obind, &[uniform * outline::PASS_STRIDE as u32]);
                     pass.set_bind_group(1, &t.binds[outline::THICK_V as usize], &[]);
@@ -1506,8 +1671,8 @@ impl Gpu {
                 if let Some((u, kind, translucent)) = b.world3d {
                     let Some(p) = self.world3d.pipelines.get(&(kind, translucent)) else { continue };
                     let tex = b.texture.and_then(|id| self.textures.get(&id)).unwrap_or(white);
-                    set_viewport(&mut pass, b, tw, th, scale, pass_desc.target != PassTarget::Main);
-                    set_scissor(&mut pass, [sx, sy, sw, sh], scale);
+                    set_viewport(&mut pass, b, tw, th, px, pass_desc.target != PassTarget::Main);
+                    set_scissor(&mut pass, [sx, sy, sw, sh], px);
                     pass.set_pipeline(p);
                     pass.set_bind_group(0, &w3bind, &[u * world3d::STRIDE as u32]);
                     pass.set_bind_group(1, tex, &[]);
@@ -1519,9 +1684,12 @@ impl Gpu {
                 }
                 if let Some((key, mesh, u, ids)) = b.vehicle {
                     let (Some(p), Some(m), Some(tex)) = (self.vehicles.pipelines.get(&key), self.vehicles.meshes.get(&mesh), self.vehicles.bind_groups.get(&ids)) else { continue };
-                    set_viewport(&mut pass, b, tw, th, scale, pass_desc.target != PassTarget::Main);
-                    set_scissor(&mut pass, [sx, sy, sw, sh], scale);
+                    set_viewport(&mut pass, b, tw, th, px, pass_desc.target != PassTarget::Main);
+                    set_scissor(&mut pass, [sx, sy, sw, sh], px);
                     pass.set_pipeline(p);
+                    if let Some(mark) = b.mark {
+                        pass.set_stencil_reference(mark);
+                    }
                     pass.set_bind_group(0, &vehbind, &[u * vehicle::VEHICLE_STRIDE as u32]);
                     pass.set_bind_group(1, tex, &[]);
                     pass.set_vertex_buffer(0, m.vertices.slice(..));
@@ -1555,6 +1723,10 @@ impl Gpu {
                         Some(bg) => bg,
                         None => continue,
                     },
+                    Tex2::Upscaled => match &upscaled {
+                        Some(bind) => bind,
+                        None => continue,
+                    },
                     Tex2::Offscreen => match self.offscreen.as_ref() {
                         Some(o) => &o.bind,
                         None => continue,
@@ -1572,7 +1744,7 @@ impl Gpu {
                 }
                 let same = |f: &dyn Fn(&Batch, &wgpu::BindGroup) -> bool| prev.is_some_and(|(p, t, _)| p.model.is_none() && f(p, t));
                 if !same_viewport {
-                    set_viewport(&mut pass, b, tw, th, scale, pass_desc.target != PassTarget::Main);
+                    set_viewport(&mut pass, b, tw, th, px, pass_desc.target != PassTarget::Main);
                 }
                 if !same(&|p, _| p.key == b.key) {
                     pass.set_pipeline(&self.pipelines[&b.key]);
@@ -1587,7 +1759,7 @@ impl Gpu {
                     pass.set_stencil_reference(b.stencil_ref);
                 }
                 if !same_scissor {
-                    set_scissor(&mut pass, scissor, scale);
+                    set_scissor(&mut pass, scissor, px);
                 }
                 pass.draw_indexed(b.indices.clone(), 0, 0..1);
                 last = Some((b, tex, scissor));
@@ -1626,7 +1798,9 @@ impl Gpu {
             }
         }
         self.frame_gen = frame_gen;
-        self.queue.submit([enc.finish()]);
+        let recorded = recorded.into_inner();
+        self.temporal = temporal.into_inner();
+        self.queue.submit(recorded.into_iter().chain([enc.finish()]));
         for id in freed {
             self.chunks.remove(&id);
         }
@@ -1779,7 +1953,7 @@ impl Gpu {
             DrawCmd::ChunkFree(id) => f.freed.push(*id),
             DrawCmd::AtlasBegin { .. } | DrawCmd::AtlasEnd | DrawCmd::AtlasQuad { .. } => self.record_atlas(f, cmd),
             DrawCmd::OffscreenBegin { width, height } => {
-                self.ensure_offscreen(*width, *height);
+                self.ensure_offscreen(*width, *height, f.plan);
                 f.target = PassTarget::Offscreen;
             }
             DrawCmd::OffscreenEnd => f.target = PassTarget::Main,
@@ -1857,9 +2031,11 @@ impl Gpu {
                 }
                 let flip = f.target != PassTarget::Main;
                 let u = f.model_blocks.push(d, model::ModelUniforms::new(d, flip));
-                let key = model::ModelKey { kind: d.mesh.kind, pass: d.pass, target: f.target.kind() };
+                let mark = f.mark(&d.mvp, None);
+                let key = model::ModelKey { kind: d.mesh.kind, pass: d.pass, target: f.target.kind(), mark: mark.is_some() };
                 f.push_model(key, d.mesh.id, u, d.texture.as_ref().and_then(|t| t.id), &self.state);
-                f.batches.last_mut().expect("batch").crowd = span;
+                let b = f.batches.last_mut().expect("batch");
+                (b.crowd, b.mark) = (span, mark);
             }
             DrawCmd::VisibilityPolygon(d) => {
                 if d.blur_size[0] == 0 || d.blur_size[1] == 0 {
@@ -1985,15 +2161,18 @@ impl Gpu {
                 let flip = f.target != PassTarget::Main;
                 f.vehicle_uniforms.push(vehicle::VehicleUniforms::new(d, flip));
                 let u = (f.vehicle_uniforms.len() - 1) as u32;
+                let mark = f.mark(&d.base.mvp, Some(temporal::VEHICLE));
                 let key = vehicle::VehicleKey {
                     kind: vehicle::layout_kind(d.base.mesh.kind),
                     shader: d.shader,
                     reflect: !d.noreflect,
                     invert_x: d.invert_x,
                     target: f.target.kind(),
+                    mark: mark.is_some(),
                 };
                 let ids = std::array::from_fn(|i| d.textures[i].as_ref().and_then(|t| t.id).unwrap_or(NO_TEXTURE));
                 f.push_vehicle(key, d.base.mesh.id, u, ids, &self.state);
+                f.batches.last_mut().expect("batch").mark = mark;
             }
             DrawCmd::OutlineBegin { width, height, clear } => {
                 let sampler = self.sampler((false, false, false, true));
@@ -2090,6 +2269,12 @@ impl Gpu {
                 let key = self.key(f, Program::ProjectedDepth);
                 f.push(key, Some(id), Tex2::None, &self.state, g, v);
             }
+            DrawCmd::Mover(id) => {
+                f.mover = f.plan.and(*id).map(|id| {
+                    f.movers.push(temporal::Mover::new(id));
+                    f.movers.len() - 1
+                });
+            }
             DrawCmd::WorldCamera { offset, zoom } => {
                 // Two cameras (split screen) have no one motion to follow.
                 let view = WorldView { offset: *offset, zoom: *zoom };
@@ -2097,7 +2282,17 @@ impl Gpu {
             }
             DrawCmd::ScreenPass { x, y, w, h, tex, params } => {
                 let Some(o) = self.offscreen.as_ref() else { return };
-                let (tw, th) = (o.width as f32, o.height as f32);
+                let mut size = (o.width as f32, o.height as f32);
+                let mut sampling = o.sampling();
+                let mut from = Tex2::Offscreen;
+                if let Some(p) = f.plan {
+                    let at = f.batches.len();
+                    f.passes.push(PassDesc { target: PassTarget::Upscale, clear: false, mipmaps: false, scene: None, batches: at..at });
+                    size = (p.screen[0] as f32, p.screen[1] as f32);
+                    sampling = ([size.0, size.1], 0.0);
+                    from = Tex2::Upscaled;
+                }
+                let (tw, th) = size;
                 // Texture.rendershader2: v runs bottom-up in the buffer.
                 let (u0, u1) = (tex[0] / tw, (tex[0] + tex[2]) / tw);
                 let (v_top, v_bottom) = ((tex[1] + tex[3]) / th, tex[1] / th);
@@ -2111,7 +2306,7 @@ impl Gpu {
                 if p.offscreen_width <= 0.0 || p.offscreen_height <= 0.0 {
                     (p.offscreen_width, p.offscreen_height) = (f.viewport.0 as f32, f.viewport.1 as f32);
                 }
-                let (texture_size, enlarged) = o.sampling();
+                let (texture_size, enlarged) = sampling;
                 let u = p.uniforms(texture_size);
                 // gl_FragCoord counts rows up from the bottom of the window;
                 // texture targets are already stored bottom row first.
@@ -2123,7 +2318,7 @@ impl Gpu {
                 let corner = |px: f32, py: f32, u: f32, v: f32| Vertex { pos: [px, py], uv: [u, v], color: 0xFFFF_FFFF, uv1: [0.0; 2], uv2: [0.0; 2], depth: [0.0; 2] };
                 let v = [corner(*x, *y, u0, v_top), corner(x + w, *y, u1, v_top), corner(x + w, y + h, u1, v_bottom), corner(*x, y + h, u0, v_bottom)];
                 let key = PipeKey { blend: None, ..self.key(f, Program::Screen) };
-                f.push(key, None, Tex2::Offscreen, &self.state, gi, v);
+                f.push(key, None, from, &self.state, gi, v);
                 if f.target == PassTarget::Main {
                     f.world_end = Some(f.batches.len());
                 }
@@ -2318,12 +2513,18 @@ impl Gpu {
 
     /// `MultiTextureFBO2.create`: the offscreen buffer, with a
     /// `GL_DEPTH24_STENCIL8` renderbuffer.
-    fn ensure_offscreen(&mut self, width: u32, height: u32) {
-        if self.offscreen.as_ref().is_some_and(|o| o.width == width && o.height == height) {
+    fn ensure_offscreen(&mut self, width: u32, height: u32, plan: Option<temporal::Plan>) {
+        let scaled = |side: u32| ((side as f32 * self.world_scale).round() as u32).max(1);
+        let (pixels, scale) = match plan {
+            Some(p) => ((p.render[0], p.render[1]), p.scale()),
+            None => {
+                let pixels = (scaled(width), scaled(height));
+                (pixels, [pixels.0 as f32 / width as f32, pixels.1 as f32 / height as f32])
+            }
+        };
+        if self.offscreen.as_ref().is_some_and(|o| (o.width, o.height, o.pixels, o.scale) == (width, height, pixels, scale)) {
             return;
         }
-        let scaled = |side: u32| ((side as f32 * self.world_scale).round() as u32).max(1);
-        let pixels = (scaled(width), scaled(height));
         let tex = |device: &wgpu::Device, format, usage, label| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
@@ -2338,7 +2539,7 @@ impl Gpu {
         };
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
         let Some((color, depth_stencil)) = self.allocate(&format!("offscreen buffer {}x{}", pixels.0, pixels.1), |d| {
-            (tex(d, state::OFFSCREEN_COLOR_FORMAT, usage, "offscreen"), tex(d, state::DEPTH_STENCIL_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT, "offscreen depth"))
+            (tex(d, state::OFFSCREEN_COLOR_FORMAT, usage, "offscreen"), tex(d, state::DEPTH_STENCIL_FORMAT, usage, "offscreen depth"))
         }) else {
             self.offscreen = None;
             return;
@@ -2354,7 +2555,7 @@ impl Gpu {
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) },
             ],
         });
-        self.offscreen = Some(OffscreenTarget { width, height, pixels, color, depth_stencil, bind });
+        self.offscreen = Some(OffscreenTarget { width, height, pixels, scale, color, depth_stencil, bind });
     }
 
     /// `WeatherFxMask.checkFbos`: weather texture `i` (`new Texture(w, h,
@@ -2394,7 +2595,7 @@ impl Gpu {
         self.filters.insert(id, (false, false, false, true));
         self.nearest.remove(&id);
         self.sampled.retain(|(texture, _), _| *texture != id);
-        self.weather[i] = Some(OffscreenTarget { width, height, pixels: (width, height), color, depth_stencil, bind });
+        self.weather[i] = Some(OffscreenTarget { width, height, pixels: (width, height), scale: [1.0; 2], color, depth_stencil, bind });
     }
 
     /// `FBORenderChunk.init`: colour and 16-bit depth textures of the
@@ -2482,7 +2683,7 @@ impl Gpu {
 
     fn ensure_pipeline(&mut self, key: PipeKey) {
         if !self.pipelines.contains_key(&key) {
-            let p = state::create_pipeline(&self.device, &self.programs, self.format, key);
+            let p = state::create_pipeline(&self.device, &self.programs, self.format, key, self.mip_bias);
             self.pipelines.insert(key, p);
         }
     }
@@ -2680,24 +2881,46 @@ impl Gpu {
     }
 }
 
+/// How a target's texture holds what is drawn into it.
+#[derive(Clone, Copy)]
+struct Pixels {
+    /// Its pixels for each one the frame counts.
+    scale: [f32; 2],
+    /// How many of them everything is moved by.
+    shift: [f32; 2],
+    size: (u32, u32),
+}
+
+impl Default for Pixels {
+    fn default() -> Self {
+        Pixels { scale: [1.0; 2], shift: [0.0; 2], size: (u32::MAX, u32::MAX) }
+    }
+}
+
+impl Pixels {
+    fn set_viewport(self, pass: &mut wgpu::RenderPass<'_>, x: f32, y: f32, w: f32, h: f32) {
+        let ([sx, sy], [dx, dy]) = (self.scale, self.shift);
+        pass.set_viewport(x * sx + dx, y * sy + dy, w * sx, h * sy, 0.0, 1.0);
+    }
+}
+
 /// `glViewport` for a batch on a `tw` x `th` target. GL counts the origin
 /// from the bottom row; texture targets are drawn with y flipped (their
 /// first row is GL's bottom row), the main target is not.
-fn set_viewport(pass: &mut wgpu::RenderPass<'_>, b: &Batch, tw: u32, th: u32, scale: [f32; 2], texture_target: bool) {
+fn set_viewport(pass: &mut wgpu::RenderPass<'_>, b: &Batch, tw: u32, th: u32, px: Pixels, texture_target: bool) {
     let (x, y) = (b.origin.0.min(tw), b.origin.1.min(th));
     let (w, h) = (b.viewport.0.min(tw - x), b.viewport.1.min(th - y));
     let top = if texture_target { y } else { th - y - h };
-    pass.set_viewport(x as f32 * scale[0], top as f32 * scale[1], w.max(1) as f32 * scale[0], h.max(1) as f32 * scale[1], 0.0, 1.0);
+    px.set_viewport(pass, x as f32, top as f32, w.max(1) as f32, h.max(1) as f32);
 }
 
-/// `glScissor` in a target with `scale` pixels for each one asked: every
-/// pixel the rectangle touches.
-fn set_scissor(pass: &mut wgpu::RenderPass<'_>, [x, y, w, h]: [u32; 4], scale: [f32; 2]) {
-    let span = |at: u32, len: u32, scale: f32| {
-        let start = (at as f32 * scale).floor();
-        (start as u32, (((at + len) as f32 * scale).ceil() - start) as u32)
+/// `glScissor`: every pixel the rectangle touches.
+fn set_scissor(pass: &mut wgpu::RenderPass<'_>, [x, y, w, h]: [u32; 4], px: Pixels) {
+    let span = |at: u32, len: u32, scale: f32, side: u32| {
+        let start = ((at as f32 * scale).floor() as u32).min(side);
+        (start, (((at + len) as f32 * scale).ceil() as u32).min(side) - start)
     };
-    let ((x, w), (y, h)) = (span(x, w, scale[0]), span(y, h, scale[1]));
+    let ((x, w), (y, h)) = (span(x, w, px.scale[0], px.size.0), span(y, h, px.scale[1], px.size.1));
     pass.set_scissor_rect(x, y, w, h);
 }
 
@@ -2726,6 +2949,11 @@ struct FrameBuilder {
     world_view: Option<WorldView>,
     /// [`Gpu::set_world_scale`]'s.
     world_scale: f32,
+    /// How the world is drawn for [`temporal`], if it is.
+    plan: Option<temporal::Plan>,
+    /// What moves by itself in it, and the one being drawn.
+    movers: Vec<temporal::Mover>,
+    mover: Option<usize>,
     /// The seam mask of the quad being pushed.
     tex3: Option<u32>,
     model_blocks: model::ModelBlocks,
@@ -2769,6 +2997,9 @@ impl Default for FrameBuilder {
             fx_return: PassTarget::Main,
             world_end: None,
             world_scale: 1.0,
+            plan: None,
+            movers: Vec::new(),
+            mover: None,
             world_view: None,
             tex3: None,
             model_blocks: Default::default(),
@@ -2797,6 +3028,20 @@ impl FrameBuilder {
     /// reading their own position divide it by.
     fn pixel_scale(&self) -> f32 {
         if self.target == PassTarget::Offscreen { self.world_scale } else { 1.0 }
+    }
+
+    /// The mark for a draw with `mvp` of the mover being drawn, whose place
+    /// is the origin of its first one.
+    fn mark(&mut self, mvp: &[[f32; 4]; 4], reach: Option<[f32; 4]>) -> Option<u32> {
+        let n = self.mover.filter(|_| self.target == PassTarget::Offscreen)?;
+        let [x, y, _, w] = mvp[3];
+        let (width, height) = (self.viewport.0 as f32, self.viewport.1 as f32);
+        let m = &mut self.movers[n];
+        m.at.get_or_insert([(x / w + 1.0) / 2.0 * width, (1.0 - y / w) / 2.0 * height]);
+        if let Some(reach) = reach {
+            m.reach = reach;
+        }
+        Some(temporal::Mover::mark(n))
     }
 
     fn mvp_for_target(&self) -> [[f32; 4]; 4] {
@@ -2848,6 +3093,7 @@ impl FrameBuilder {
             outline: None,
             vision: None,
             world3d: None,
+            mark: None,
             stencil_ref: st.stencil_ref,
             scissor: st.scissor_box(),
             globals: 0,
@@ -2887,6 +3133,7 @@ impl FrameBuilder {
             outline: Some(op),
             vision: None,
             world3d: None,
+            mark: None,
             stencil_ref: st.stencil_ref,
             scissor: st.scissor_box(),
             globals: 0,
@@ -2915,6 +3162,7 @@ impl FrameBuilder {
             outline: None,
             vision: Some(op),
             world3d: None,
+            mark: None,
             stencil_ref: st.stencil_ref,
             scissor: st.scissor_box(),
             globals: 0,
@@ -2951,6 +3199,7 @@ impl FrameBuilder {
                     outline: None,
                     vision: None,
                     world3d: Some((uniform, kind, translucent)),
+                    mark: None,
                     stencil_ref: st.stencil_ref,
                     scissor,
                     globals: 0,
@@ -2981,6 +3230,7 @@ impl FrameBuilder {
             outline: None,
             vision: None,
             world3d: None,
+            mark: None,
             stencil_ref: st.stencil_ref,
             scissor: st.scissor_box(),
             globals: 0,
@@ -3043,7 +3293,7 @@ impl FrameBuilder {
                 b.indices.end = end
             }
             _ => {
-                self.batches.push(Batch { model: None, crowd: None, vehicle: None, outline: None, vision: None, world3d: None, key, texture, tex2, tex3, stencil_ref, scissor, globals, viewport, origin, indices: start..end });
+                self.batches.push(Batch { model: None, crowd: None, vehicle: None, outline: None, vision: None, world3d: None, mark: None, key, texture, tex2, tex3, stencil_ref, scissor, globals, viewport, origin, indices: start..end });
                 pass.batches.end = self.batches.len();
             }
         }
@@ -3078,7 +3328,8 @@ fn split_passes(mut passes: Vec<PassDesc>, at: usize) -> (Vec<PassDesc>, Vec<Pas
     (passes, rest)
 }
 
-fn request_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), GpuError> {
+/// What the renderer asks of a card.
+fn device_descriptor(adapter: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'static> {
     let has = adapter.limits();
     let mut required_features = wgpu::Features::empty();
     let mut required_limits = wgpu::Limits::downlevel_defaults().using_resolution(has.clone());
@@ -3089,13 +3340,11 @@ fn request_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue)
         required_limits.max_storage_buffer_binding_size = has.max_storage_buffer_binding_size;
         required_limits.max_buffer_size = has.max_buffer_size;
     }
-    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        label: Some("pz-gpu"),
-        required_features,
-        required_limits,
-        ..Default::default()
-    }))
-    .map_err(|e| GpuError::Device(e.to_string()))
+    wgpu::DeviceDescriptor { label: Some("pz-gpu"), required_features, required_limits, ..Default::default() }
+}
+
+fn request_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), GpuError> {
+    pollster::block_on(adapter.request_device(&device_descriptor(adapter))).map_err(|e| GpuError::Device(e.to_string()))
 }
 
 fn headless_texture(device: &wgpu::Device, format: wgpu::TextureFormat, width: u32, height: u32) -> wgpu::Texture {
@@ -3175,5 +3424,7 @@ mod world3d_tests;
 
 #[cfg(test)]
 mod frame_gen_tests;
+#[cfg(test)]
+mod temporal_tests;
 #[cfg(test)]
 mod world_scale_tests;

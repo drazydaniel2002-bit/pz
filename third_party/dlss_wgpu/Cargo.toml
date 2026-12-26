@@ -1,0 +1,19 @@
+[package]
+name = "dlss_wgpu"
+version = "6.0.1"
+edition = "2024"
+description = "NVIDIA DLSS Super Resolution for wgpu (a cut-down copy: see README.md)"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/bevyengine/dlss_wgpu"
+publish = false
+
+[dependencies]
+ash = "0.38"
+bitflags = "2"
+thiserror = "2"
+uuid = "1"
+wgpu = { version = "30", default-features = false, features = ["vulkan"] }
+
+[build-dependencies]
+bindgen = "0.73"
+cc = "1"

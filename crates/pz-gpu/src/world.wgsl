@@ -5,6 +5,9 @@
 // `default`, (zDepthBlendZ, zDepthBlendToZ) for the depth-texture shaders,
 // (chunkDepth, unused) for `chunkShader`.
 
+// How much sharper a mip level than its size asks for (`state.rs`).
+override MIP_BIAS: f32 = 0.0;
+
 struct Globals {
     mvp: mat4x4<f32>,
     alpha_func: u32,
@@ -54,7 +57,7 @@ fn alpha_pass(a: f32) -> bool {
 
 @fragment
 fn fs_default(in: VsOut) -> @location(0) vec4<f32> {
-    let c = textureSample(diffuse, diffuse_sampler, in.uv) * in.col;
+    let c = textureSampleBias(diffuse, diffuse_sampler, in.uv, MIP_BIAS) * in.col;
     if (c.a == 0.0 || !alpha_pass(c.a)) {
         discard;
     }
@@ -66,7 +69,7 @@ fn fs_default(in: VsOut) -> @location(0) vec4<f32> {
 // texels discarded, no premultiplication.
 @fragment
 fn fs_projected(in: VsOut) -> @location(0) vec4<f32> {
-    let texel = textureSample(diffuse, diffuse_sampler, in.uv);
+    let texel = textureSampleBias(diffuse, diffuse_sampler, in.uv, MIP_BIAS);
     if (texel.a < 0.01) {
         discard;
     }
@@ -84,5 +87,5 @@ fn fs_vbo(in: VsOut) -> @location(0) vec4<f32> {
 // the per-corner depth arrives as the position's z.
 @fragment
 fn fs_projected_depth(in: VsOut) -> @location(0) vec4<f32> {
-    return in.col * textureSample(diffuse, diffuse_sampler, in.uv);
+    return in.col * textureSampleBias(diffuse, diffuse_sampler, in.uv, MIP_BIAS);
 }

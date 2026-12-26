@@ -89,7 +89,7 @@ pub struct Crowd {
     textures_layout: wgpu::BindGroupLayout,
     layout: wgpu::PipelineLayout,
     module: wgpu::ShaderModule,
-    pub pipelines: FxHashMap<(ModelPass, TargetKind), wgpu::RenderPipeline>,
+    pub pipelines: FxHashMap<(ModelPass, TargetKind, bool), wgpu::RenderPipeline>,
     samplers: Vec<wgpu::Sampler>,
     vertices: Arena,
     indices: Arena,
@@ -232,10 +232,10 @@ impl Crowd {
         }
     }
 
-    pub fn ensure(&mut self, device: &wgpu::Device, main_format: wgpu::TextureFormat, pass: ModelPass, target: TargetKind) {
-        if !self.pipelines.contains_key(&(pass, target)) {
-            let p = model::pipeline(device, main_format, &self.module, &self.layout, "vs_any", &SKINNED_VERTEX, VERTEX as u64 * 4, pass, target);
-            self.pipelines.insert((pass, target), p);
+    pub fn ensure(&mut self, device: &wgpu::Device, main_format: wgpu::TextureFormat, key: (ModelPass, TargetKind, bool), mip_bias: f32) {
+        if !self.pipelines.contains_key(&key) {
+            let p = model::pipeline(device, main_format, &self.module, &self.layout, "vs_any", &SKINNED_VERTEX, VERTEX as u64 * 4, key, mip_bias);
+            self.pipelines.insert(key, p);
         }
     }
 

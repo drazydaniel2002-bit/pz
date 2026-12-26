@@ -5,12 +5,18 @@ license.workspace = true
 version.workspace = true
 publish.workspace = true
 
+[features]
+# NVIDIA DLSS. Building it takes NVIDIA's SDK: `docs/CUARENTENA.md`.
+dlss = ["dep:dlss_wgpu", "dep:uuid"]
+
 [dependencies]
 bytemuck = { version = "1.25.2", features = ["derive"] }
+dlss_wgpu = { path = "../../third_party/dlss_wgpu", optional = true }
 pollster = "1.0.1"
 pz-render = { version = "0.1.0", path = "../pz-render" }
 raw-window-handle = "0.6"
 rustc-hash = "2"
+uuid = { version = "1", optional = true }
 wgpu = "30.0.1"
 
 [dev-dependencies]

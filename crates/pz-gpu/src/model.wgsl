@@ -7,6 +7,9 @@
 // blocks and the texture of one draw are bound) or `model_all.wgsl` (all the
 // frame's are, and a draw says which are its own).
 
+// How much sharper a mip level than its size asks for (`state.rs`).
+override MIP_BIAS: f32 = 0.0;
+
 struct Model {
     mvp: mat4x4<f32>,
     transform: mat4x4<f32>,

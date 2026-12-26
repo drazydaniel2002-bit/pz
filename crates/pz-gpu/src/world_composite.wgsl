@@ -9,7 +9,7 @@ struct DepthOut {
 
 @fragment
 fn fs_composite(in: VsOut) -> DepthOut {
-    let c = textureSample(diffuse, diffuse_sampler, in.uv) * in.col;
+    let c = textureSampleBias(diffuse, diffuse_sampler, in.uv, MIP_BIAS) * in.col;
     // The depth texture is sampled GL_NEAREST.
     let size = vec2<f32>(textureDimensions(chunk_depth));
     let texel = vec2<i32>(clamp(floor(in.uv * size), vec2<f32>(0.0), size - 1.0));

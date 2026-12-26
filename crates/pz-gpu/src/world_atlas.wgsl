@@ -5,7 +5,7 @@
 
 @fragment
 fn fs_atlas(in: VsOut) -> DepthOut {
-    let texel = textureSample(diffuse, diffuse_sampler, in.uv);
+    let texel = textureSampleBias(diffuse, diffuse_sampler, in.uv, MIP_BIAS);
     // The depth texture is sampled GL_NEAREST.
     let size = vec2<f32>(textureDimensions(chunk_depth));
     let uv = fract(in.uv);

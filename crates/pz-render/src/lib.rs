@@ -250,6 +250,10 @@ pub enum DrawCmd {
     /// draws nothing; frame generation follows the ground with it. A world
     /// drawn from another kind of camera leaves it out.
     WorldCamera { offset: [f32; 2], zoom: f32 },
+    /// The models from here to the next one are of something that moves by
+    /// itself, the same in every frame with this number (`None`: of nothing
+    /// that does). It draws nothing; DLSS follows it with this.
+    Mover(Option<u64>),
     /// `MultiTextureFBO2.render`: the offscreen buffer drawn to the screen
     /// quad `x, y, w, h` from its texel rectangle `tex` (x, y, w, h) with
     /// the `screen` shader.

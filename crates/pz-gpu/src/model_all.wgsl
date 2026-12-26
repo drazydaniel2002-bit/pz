@@ -7,7 +7,7 @@ enable wgpu_binding_array;
 
 fn texel(draw: u32, uv: vec2<f32>) -> vec4<f32> {
     let ids = model_blocks[draw].ids;
-    return textureSample(textures[ids.x], samplers[ids.y], uv);
+    return textureSampleBias(textures[ids.x], samplers[ids.y], uv, MIP_BIAS);
 }
 
 // Both kinds of mesh have the vertices of a skinned one; the first bone of a

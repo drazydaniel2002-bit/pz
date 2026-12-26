@@ -44,13 +44,13 @@ struct Params {
 /// The camera's motion between two views: `cur = scale * prev + shift` in
 /// screen pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct CameraMotion {
+pub struct CameraMotion {
     scale: f32,
     shift: [f32; 2],
 }
 
 impl CameraMotion {
-    fn between(prev: WorldView, cur: WorldView) -> Self {
+    pub fn between(prev: WorldView, cur: WorldView) -> Self {
         let shift = std::array::from_fn(|i| (prev.offset[i] - cur.offset[i]) / cur.zoom);
         CameraMotion { scale: prev.zoom / cur.zoom, shift }
     }
@@ -63,7 +63,7 @@ impl CameraMotion {
     /// Whether the two images still show the same place: the view moved
     /// less than a quarter of the screen and zoomed by less than a fifth.
     /// Otherwise (a teleport, a new game) nothing in between exists.
-    fn continuous(self, width: u32, height: u32) -> bool {
+    pub fn continuous(self, width: u32, height: u32) -> bool {
         // The middle of the screen, so a zoom about it counts as no motion.
         let mid = [width as f32 / 2.0, height as f32 / 2.0];
         let moved: [f32; 2] = std::array::from_fn(|i| (self.scale * mid[i] + self.shift[i] - mid[i]).abs());

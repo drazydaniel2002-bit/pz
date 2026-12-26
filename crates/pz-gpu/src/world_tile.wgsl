@@ -10,7 +10,7 @@ struct DepthOut {
 
 @fragment
 fn fs_tile(in: VsOut) -> DepthOut {
-    var c = textureSample(diffuse, diffuse_sampler, in.uv);
+    var c = textureSampleBias(diffuse, diffuse_sampler, in.uv, MIP_BIAS);
     let d = textureSample(depth_map, depth_sampler, in.uv1).r;
     c = c * in.col;
     c = vec4<f32>(c.rgb * in.col.a, c.a);
@@ -25,7 +25,7 @@ fn fs_tile(in: VsOut) -> DepthOut {
 
 @fragment
 fn fs_opaque(in: VsOut) -> DepthOut {
-    let c0 = textureSample(diffuse, diffuse_sampler, in.uv);
+    let c0 = textureSampleBias(diffuse, diffuse_sampler, in.uv, MIP_BIAS);
     let d = textureSample(depth_map, depth_sampler, in.uv1).r;
     var c = c0 * in.col;
     c = vec4<f32>(c.rgb * in.col.a, c.a);
@@ -45,7 +45,7 @@ fn fs_opaque(in: VsOut) -> DepthOut {
 
 @fragment
 fn fs_seam(in: VsOut) -> DepthOut {
-    var c = textureSample(diffuse, diffuse_sampler, in.uv);
+    var c = textureSampleBias(diffuse, diffuse_sampler, in.uv, MIP_BIAS);
     let d = textureSample(depth_map, depth_sampler, in.uv1).r;
     let m = textureSample(seam_mask, seam_sampler, in.uv2);
     c = c * in.col;
@@ -63,7 +63,7 @@ fn fs_seam(in: VsOut) -> DepthOut {
 // cutaway stencil; `g.extra` is `discardValue`.
 @fragment
 fn fs_cutaway(in: VsOut) -> DepthOut {
-    var c = textureSample(diffuse, diffuse_sampler, in.uv);
+    var c = textureSampleBias(diffuse, diffuse_sampler, in.uv, MIP_BIAS);
     let st = textureSample(seam_mask, seam_sampler, in.uv2);
     if ((st.r > 0.0) != (g.extra > 0.0)) {
         discard;
@@ -89,7 +89,7 @@ fn fs_cutaway(in: VsOut) -> DepthOut {
 // depth texture and no depth output.
 @fragment
 fn fs_cutaway_nodepth(in: VsOut) -> @location(0) vec4<f32> {
-    var c = textureSample(diffuse, diffuse_sampler, in.uv);
+    var c = textureSampleBias(diffuse, diffuse_sampler, in.uv, MIP_BIAS);
     let st = textureSample(seam_mask, seam_sampler, in.uv2);
     if (st.g + st.b > 0.0) {
         discard;
