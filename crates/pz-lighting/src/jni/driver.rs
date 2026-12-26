@@ -114,8 +114,8 @@ pub fn update_player(
                 let mut sent = Vec::new();
                 update_chunk(n, world, f.index, c, params.sky_light_level, |z| {
                     let i = (z - c.min_level) as usize;
-                    let check = c.level_light_check.get(i).copied().unwrap_or(false);
-                    if check {
+                    let check = c.level_light_check.get(i).copied().unwrap_or(0);
+                    if check != 0 {
                         sent.push((c.wx, c.wy, z));
                     }
                     check

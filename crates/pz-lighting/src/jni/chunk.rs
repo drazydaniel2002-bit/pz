@@ -207,7 +207,9 @@ fn send_square(n: &mut impl LightingNatives, x: i32, y: i32, z: i32, a: &SquareA
 /// `LightingJNI.updateChunk(playerIndex, chunk)`. `level_light_check` is
 /// `getLevelData(z).lightCheck[playerIndex]`: called once per level from
 /// `chunk.min_level` up, it returns the flag and clears it (Java clears it
-/// before sending the level). `sky_light_level` is
+/// before sending the level). Here it says which squares (bits `x + y * 8`)
+/// are to be sent: all of them, as the game does, or those that a chunk
+/// that came next to this one may have changed. `sky_light_level` is
 /// `GameTime.getSkyLightLevel()`.
 pub fn update_chunk(
     n: &mut impl LightingNatives,
@@ -215,29 +217,27 @@ pub fn update_chunk(
     player: i32,
     chunk: &ChunkInfo,
     sky_light_level: i32,
-    mut level_light_check: impl FnMut(i32) -> bool,
+    mut level_light_check: impl FnMut(i32) -> u64,
 ) -> Result<(), LightingError> {
     n.chunk_begin_update(chunk.wx, chunk.wy, chunk.min_level + 32, chunk.max_level + 32)?;
     let body = (|| {
         for z in chunk.min_level..=chunk.max_level {
-            if !level_light_check(z) {
-                continue;
+            let squares = level_light_check(z);
+            match squares {
+                0 => continue,
+                u64::MAX => n.chunk_level_begin_update(z + 32)?,
+                _ => n.chunk_level_begin_part(z + 32, squares)?,
             }
-            n.chunk_level_begin_update(z + 32)?;
-            let level = (|| {
-                for y in 0..8 {
-                    for x in 0..8 {
-                        match world.square(chunk.wx * 8 + x, chunk.wy * 8 + y, z) {
-                            Some(sq) => {
-                                let a = square_args(world, sq, player, sky_light_level);
-                                send_square(n, x, y, z + 32, &a)?;
-                            }
-                            None => n.square_set_null(x, y, z + 32)?,
-                        }
+            let level = (0..64).filter(|i| squares >> i & 1 != 0).try_for_each(|i| {
+                let (x, y) = (i % 8, i / 8);
+                match world.square(chunk.wx * 8 + x, chunk.wy * 8 + y, z) {
+                    Some(sq) => {
+                        let a = square_args(world, sq, player, sky_light_level);
+                        send_square(n, x, y, z + 32, &a)
                     }
+                    None => n.square_set_null(x, y, z + 32),
                 }
-                Ok(())
-            })();
+            });
             let end = n.chunk_level_end_update();
             level.and(end)?;
         }

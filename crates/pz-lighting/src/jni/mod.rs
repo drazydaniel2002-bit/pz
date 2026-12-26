@@ -53,7 +53,7 @@ pub use decode::{
 };
 pub use driver::{player_character, update_player, visible_room_ids, FrameParams, PlayerFrame, PlayerFrameResult};
 pub use input::{
-    Barricade, ChunkInfo, Curtain, CurtainType, Door, GridSquare, IsoDirection, LightSource, LightingWorld,
+    seam, Barricade, ChunkInfo, Curtain, CurtainType, Door, GridSquare, IsoDirection, LightSource, LightingWorld,
     PlayerInput, PlayerRenderSettings, RoomLightSource, SpecialObject, Thumpable, TorchInfo, Window,
 };
 pub use lights::{player_torch_id, vehicle_torch_id, CheckLightsResult, LightSync};

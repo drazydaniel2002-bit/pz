@@ -222,8 +222,27 @@ pub struct ChunkInfo {
     /// `IsoChunk.lightCheck[playerIndex]`: the chunk has changed.
     pub light_check: bool,
     /// `getLevelData(z).lightCheck[playerIndex]` for `z` in
-    /// `min_level..=max_level`.
-    pub level_light_check: Vec<bool>,
+    /// `min_level..=max_level`: the squares to be sent (bits `x + y * 8`),
+    /// all of them when the level itself changed.
+    pub level_light_check: Vec<u64>,
+}
+
+/// The squares of a chunk (bits `x + y * 8`) that touch the one it is at
+/// `(dx, dy)` chunks from: what is sent of them depends on that one too.
+pub fn seam(dx: i32, dy: i32) -> u64 {
+    let column = match dx {
+        -1 => 0x80,
+        0 => 0xff,
+        1 => 0x01,
+        _ => 0,
+    };
+    let rows = match dy {
+        -1 => 0xff00_0000_0000_0000,
+        0 => u64::MAX,
+        1 => 0xff,
+        _ => 0,
+    };
+    column * 0x0101_0101_0101_0101 & rows
 }
 
 /// `IsoLightSource` as `checkLights` sees it.

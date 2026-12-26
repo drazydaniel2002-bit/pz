@@ -512,6 +512,18 @@ impl City {
         })
     }
 
+    /// The light has every square as it is now, though of the chunks around
+    /// one that comes only the edges are looked at again.
+    fn assert_light_squares(&self) {
+        let sprites = self.horde.world.sprites.as_ref().unwrap().borrow();
+        let render = self.horde.world.render.borrow();
+        with_world(|w| {
+            let view = WorldView { cell: w.cell.as_ref().unwrap(), meta: w.meta_grid.as_ref().unwrap(), sprites: &sprites };
+            let stale = render.as_ref().unwrap().lighting.stale_square(&view, &NoWorldHooks).unwrap();
+            assert!(stale.is_none(), "{stale:?}");
+        })
+    }
+
     /// Everything the frame drew, and the light it was drawn with. The
     /// textures it frees come in no particular order.
     fn fingerprint(&self) -> u64 {
@@ -629,4 +641,5 @@ fn city_fingerprint() {
         }
     }
     println!("huella {prints:016x?}");
+    city.assert_light_squares();
 }

@@ -30,6 +30,9 @@ pub trait LightingNatives {
     fn chunk_begin_update(&mut self, wx: i32, wy: i32, min: i32, max: i32) -> R;
     fn chunk_end_update(&mut self) -> R;
     fn chunk_level_begin_update(&mut self, z: i32) -> R;
+    /// Not of the game's library: see
+    /// [`LightingSession::chunk_level_begin_part`].
+    fn chunk_level_begin_part(&mut self, z: i32, mask: u64) -> R;
     fn chunk_level_end_update(&mut self) -> R;
     fn square_set_null(&mut self, x: i32, y: i32, z: i32) -> R;
     fn square_begin_update(&mut self, x: i32, y: i32, z: i32) -> R;
@@ -100,6 +103,10 @@ impl LightingNatives for LightingSession {
     }
     fn chunk_level_begin_update(&mut self, z: i32) -> R {
         LightingSession::chunk_level_begin_update(self, z)
+    }
+
+    fn chunk_level_begin_part(&mut self, z: i32, mask: u64) -> R {
+        LightingSession::chunk_level_begin_part(self, z, mask)
     }
     fn chunk_level_end_update(&mut self) -> R {
         LightingSession::chunk_level_end_update(self)

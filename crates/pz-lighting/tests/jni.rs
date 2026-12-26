@@ -182,7 +182,7 @@ fn frame_for(chunks: &[ChunkInfo], player: PlayerInput) -> PlayerFrame<'_> {
 fn a_frame_drives_the_library_and_the_decoder_flags_the_level() {
     let w = world();
     let mut s = LightingSession::new();
-    let mut chunk = ChunkInfo { wx: 10, wy: 10, min_level: 0, max_level: 0, loaded: true, light_check: true, level_light_check: vec![true] };
+    let mut chunk = ChunkInfo { wx: 10, wy: 10, min_level: 0, max_level: 0, loaded: true, light_check: true, level_light_check: vec![u64::MAX] };
     let player = PlayerInput { x: 80.5, y: 80.5, z: 0.0, look_x: 1.0, detection_range: 100.0, forward: Some(IsoDirection::E), ..Default::default() };
     let render = frame_for(&[], player).render;
     let params = FrameParams { view_dist_max: 40.0, light_source_update: 100.0, sky_light_level: render.sky_light_level() };
@@ -221,7 +221,7 @@ fn a_frame_drives_the_library_and_the_decoder_flags_the_level() {
 fn legacy_decode_dims_levels_below_the_player() {
     let w = world();
     let mut s = LightingSession::new();
-    let chunk = ChunkInfo { wx: 10, wy: 10, min_level: 0, max_level: 0, loaded: true, light_check: true, level_light_check: vec![true] };
+    let chunk = ChunkInfo { wx: 10, wy: 10, min_level: 0, max_level: 0, loaded: true, light_check: true, level_light_check: vec![u64::MAX] };
     let player = PlayerInput { x: 80.5, y: 80.5, z: 0.0, detection_range: 100.0, ..Default::default() };
     let params = FrameParams { view_dist_max: 40.0, light_source_update: 100.0, sky_light_level: 0x00c8c8c8 };
     update_player(&mut s, &w, &frame_for(std::slice::from_ref(&chunk), player), &params).unwrap();
@@ -276,6 +276,9 @@ impl LightingNatives for Fixed {
         Ok(())
     }
     fn chunk_level_begin_update(&mut self, z: i32) -> Result<(), LightingError> {
+        Ok(())
+    }
+    fn chunk_level_begin_part(&mut self, z: i32, mask: u64) -> Result<(), LightingError> {
         Ok(())
     }
     fn chunk_level_end_update(&mut self) -> Result<(), LightingError> {

@@ -247,12 +247,15 @@ impl Game {
                 let top = self.town.arrive(wx, wy);
                 self.chunks.insert(
                     (wx, wy),
-                    ChunkInfo { wx, wy, min_level: 0, max_level: top, loaded: true, light_check: true, level_light_check: vec![true; top as usize + 1] },
+                    ChunkInfo { wx, wy, min_level: 0, max_level: top, loaded: true, light_check: true, level_light_check: vec![u64::MAX; top as usize + 1] },
                 );
                 // The matrices of the neighbours' edges are checked again.
                 for dy in -1..=1 {
                     for dx in -1..=1 {
-                        self.mark(wx + dx, wy + dy);
+                        if let Some(c) = self.chunks.get_mut(&(wx + dx, wy + dy)) {
+                            c.light_check = true;
+                            c.level_light_check.iter_mut().for_each(|l| *l |= seam(dx, dy));
+                        }
                     }
                 }
                 let h = hash(wx, wy, self.town.seed);
@@ -280,7 +283,7 @@ impl Game {
     fn mark(&mut self, wx: i32, wy: i32) {
         if let Some(c) = self.chunks.get_mut(&(wx, wy)) {
             c.light_check = true;
-            c.level_light_check.fill(true);
+            c.level_light_check.fill(u64::MAX);
         }
     }
 
@@ -290,7 +293,7 @@ impl Game {
             if let Some(c) = self.chunks.get_mut(&(wx + i % 3 - 1, wy + i / 3 % 3 - 1)) {
                 if let Some(l) = c.level_light_check.get_mut((z + i / 9 - 1) as usize) {
                     c.light_check = true;
-                    *l = true;
+                    *l = u64::MAX;
                 }
             }
         }
@@ -409,7 +412,7 @@ impl Game {
         for c in &res.chunks_sent {
             let c = self.chunks.get_mut(c).unwrap();
             c.light_check = false;
-            c.level_light_check.fill(false);
+            c.level_light_check.fill(0);
         }
         self.done = res.lighting_never_done.iter().filter(|c| !c.1).map(|c| c.0).collect();
         let dp = DecodePlayer { x: now.x, y: now.y, z: now.z, forward: f.player.unwrap().forward };
@@ -481,7 +484,7 @@ fn again(g: &Game, seed: i32) -> Game {
     h.chunks.clone_from(&g.chunks);
     for c in h.chunks.values_mut() {
         c.light_check = true;
-        c.level_light_check.fill(true);
+        c.level_light_check.fill(u64::MAX);
     }
     (h.lamps, h.rooms) = (g.lamps.clone(), g.rooms.clone());
     h

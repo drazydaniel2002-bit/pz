@@ -11,7 +11,7 @@ use rustc_hash::FxHashMap;
 use pz_iso_render::color::ColorInfo as RenderColor;
 use pz_iso_render::grid::SquareGrid;
 use pz_lighting::jni::{
-    detection_range, effective_fatigue, luma_inverted, update_player, ChunkInfo, ChunkLevelLight,
+    detection_range, effective_fatigue, luma_inverted, seam, update_player, ChunkInfo, ChunkLevelLight,
     Curtain, CurtainType, DecodePlayer, Door, FrameParams, GridSquare, IsoDirection, LightSource,
     LightSync, LightingWorld, PlayerFrame, PlayerInput, ResultLightInfo, RoomLightSource,
     SpecialObject, SquareLight, Thumpable, VisionCone, VisionConeInput, Window,
@@ -206,9 +206,10 @@ struct ChunkLights {
 struct ChunkState {
     min_level: i32,
     max_level: i32,
-    /// `IsoChunk.lightCheck[player]` and the levels' `lightCheck[player]`.
+    /// `IsoChunk.lightCheck[player]` and the levels' `lightCheck[player]`:
+    /// the squares to be sent (bits `x + y * 8`).
     light_check: [bool; 4],
-    level_light_check: Vec<[bool; 4]>,
+    level_light_check: Vec<[u64; 4]>,
 }
 
 /// One player's frame inputs.
@@ -549,13 +550,86 @@ impl WorldLighting {
         st.min_level = ch.min_level;
         st.max_level = ch.max_level;
         st.light_check = [true; 4];
-        st.level_light_check = vec![[true; 4]; (ch.max_level - ch.min_level + 1) as usize];
+        st.level_light_check = vec![[u64::MAX; 4]; (ch.max_level - ch.min_level + 1) as usize];
+        Ok(())
+    }
+
+    /// A chunk came at `(dx, dy)` from chunk `(wx, wy)`: rebuilds the
+    /// squares of this one that touch it and flags them. The others have
+    /// nothing of it.
+    fn rebuild_seam(
+        &mut self,
+        w: &WorldView<'_>,
+        (wx, wy): (i32, i32),
+        (dx, dy): (i32, i32),
+        hooks: &dyn WorldHooks,
+    ) -> HostResult<()> {
+        let Some(ch) = w.cell.chunks.get(&(wx, wy)) else {
+            return Ok(());
+        };
+        let levels = (ch.min_level, ch.max_level);
+        if self.chunks.get(&(wx, wy)).is_none_or(|st| (st.min_level, st.max_level) != levels) {
+            return self.rebuild_squares(w, wx, wy, hooks);
+        }
+        let touching = seam(-dx, -dy);
+        for z in ch.min_level..=ch.max_level {
+            for i in (0..64).filter(|i| touching >> i & 1 != 0) {
+                self.rebuild_square(w, (wx * 8 + i % 8, wy * 8 + i / 8, z), hooks)?;
+            }
+        }
+        if let Some(st) = self.chunks.get_mut(&(wx, wy)) {
+            st.light_check = [true; 4];
+            for l in st.level_light_check.iter_mut().flatten() {
+                *l |= touching;
+            }
+        }
+        Ok(())
+    }
+
+    /// A lighting square that is not what the world has there now: for
+    /// tests, there must be none.
+    #[doc(hidden)]
+    pub fn stale_square(&self, w: &WorldView<'_>, hooks: &dyn WorldHooks) -> HostResult<Option<GridSquare>> {
+        for (&(wx, wy), ch) in &w.cell.chunks {
+            if !self.chunks.contains_key(&(wx, wy)) {
+                continue;
+            }
+            for owner in ch.squares() {
+                let sq = owner.try_borrow().map_err(|_| RuntimeHostError::Borrowed("lighting square"))?;
+                let have = self.squares.0.get(&(sq.x, sq.y, sq.z));
+                let now = grid_square(w, &sq, hooks, have.map_or(0, |g| g.light_level), have.map_or(0, |g| g.seen_by))?;
+                if have != Some(&now) {
+                    return Ok(Some(now));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Rebuilds the lighting square at `p` from the world, keeping its
+    /// light level and `seen` flags. One that is gone leaves.
+    fn rebuild_square(&mut self, w: &WorldView<'_>, p: (i32, i32, i32), hooks: &dyn WorldHooks) -> HostResult<()> {
+        let Some(sq) = w.cell.get_grid_square(p.0, p.1, p.2) else {
+            self.squares.0.remove(&p);
+            return Ok(());
+        };
+        let sq = sq
+            .try_borrow()
+            .map_err(|_| RuntimeHostError::Borrowed("lighting square"))?;
+        let (ll, seen) = self
+            .squares
+            .0
+            .get(&p)
+            .map_or((0, loaded_seen_by(&sq)), |g| (g.light_level, g.seen_by));
+        self.squares
+            .0
+            .insert(p, grid_square(w, &sq, hooks, ll, seen)?);
         Ok(())
     }
 
     /// A chunk was loaded or its squares changed (after
     /// `IsoCell::recalc_chunk_squares`): rebuilds its lighting squares, its
-    /// lamps and room lights, refreshes the neighbouring chunks (their edge
+    /// lamps and room lights, refreshes the neighbouring chunks' edges (their
     /// matrices changed) and flags them all for a lighting update.
     pub fn sync_chunk(
         &mut self,
@@ -575,19 +649,16 @@ impl WorldLighting {
         loaded: &[(i32, i32)],
         hooks: &dyn WorldHooks,
     ) -> HostResult<()> {
-        let mut around = BTreeSet::new();
         for &(wx, wy) in loaded {
-            for dy in -1..=1 {
-                for dx in -1..=1 {
-                    let c = (wx + dx, wy + dy);
-                    if loaded.contains(&c) || self.chunks.contains_key(&c) {
-                        around.insert(c);
-                    }
+            self.rebuild_squares(w, wx, wy, hooks)?;
+        }
+        for &(wx, wy) in loaded {
+            for (dx, dy) in (0..9).map(|i| (i % 3 - 1, i / 3 - 1)) {
+                let c = (wx + dx, wy + dy);
+                if !loaded.contains(&c) && self.chunks.contains_key(&c) {
+                    self.rebuild_seam(w, c, (-dx, -dy), hooks)?;
                 }
             }
-        }
-        for (wx, wy) in around {
-            self.rebuild_squares(w, wx, wy, hooks)?;
         }
         for &(wx, wy) in loaded {
             self.sync_chunk_lights(w, wx, wy)?;
@@ -631,25 +702,7 @@ impl WorldLighting {
             self.rebuild_squares(w, wx, wy, hooks)?;
             return Ok(());
         }
-        let p = (x, y, z);
-        match w.cell.get_grid_square(x, y, z) {
-            Some(sq) => {
-                let sq = sq
-                    .try_borrow()
-                    .map_err(|_| RuntimeHostError::Borrowed("lighting square"))?;
-                let (ll, seen) = self
-                    .squares
-                    .0
-                    .get(&p)
-                    .map_or((0, loaded_seen_by(&sq)), |g| (g.light_level, g.seen_by));
-                self.squares
-                    .0
-                    .insert(p, grid_square(w, &sq, hooks, ll, seen)?);
-            }
-            None => {
-                self.squares.0.remove(&p);
-            }
-        }
+        self.rebuild_square(w, (x, y, z), hooks)?;
         self.mark_level(wx, wy, z);
         Ok(())
     }
@@ -755,7 +808,7 @@ impl WorldLighting {
     pub fn mark_chunk(&mut self, wx: i32, wy: i32) {
         if let Some(st) = self.chunks.get_mut(&(wx, wy)) {
             st.light_check = [true; 4];
-            st.level_light_check.fill([true; 4]);
+            st.level_light_check.fill([u64::MAX; 4]);
         }
     }
 
@@ -765,7 +818,7 @@ impl WorldLighting {
         if let Some(st) = self.chunks.get_mut(&(wx, wy)) {
             st.light_check[pi] = true;
             for l in &mut st.level_light_check {
-                l[pi] = true;
+                l[pi] = u64::MAX;
             }
         }
     }
@@ -780,7 +833,7 @@ impl WorldLighting {
         let l = st
             .level_light_check
             .get(usize::try_from(z - st.min_level).ok()?)?;
-        Some((st.light_check[pi], l[pi]))
+        Some((st.light_check[pi], l[pi] != 0))
     }
 
     /// `LosUtil.cachecleared[player]`.
@@ -854,7 +907,7 @@ impl WorldLighting {
         if let Some(st) = self.chunks.get_mut(&(wx, wy)) {
             st.light_check = [true; 4];
             if let Some(l) = st.level_light_check.get_mut((z - st.min_level) as usize) {
-                *l = [true; 4];
+                *l = [u64::MAX; 4];
             }
         }
     }
@@ -1231,7 +1284,7 @@ impl WorldLighting {
         for &(cx, cy, z) in &res.levels_sent {
             if let Some(st) = self.chunks.get_mut(&(cx, cy)) {
                 if let Some(l) = st.level_light_check.get_mut((z - st.min_level) as usize) {
-                    l[pi as usize & 3] = false;
+                    l[pi as usize & 3] = 0;
                 }
             }
         }

@@ -456,6 +456,22 @@ impl LightingSession {
         Ok(())
     }
 
+    /// [`Self::chunk_level_begin_update`] for the squares in `mask` alone
+    /// (bits `x + y * 8`), which must all follow: the rest of the level
+    /// stays as the library has it. (Not of the game's library.)
+    pub fn chunk_level_begin_part(&mut self, z: i32, mask: u64) -> Result<(), LightingError> {
+        let (st, pos) = self.cur_chunk()?;
+        let MapChange::Chunk { chunk, updated } = &st.queue[pos] else { return Err(NO_CHUNK) };
+        // One that waits to be taken over whole stays whole.
+        let whole = updated.get(z as usize).copied().unwrap_or(true) || !chunk.has(z);
+        let shape = (!whole).then(|| st.new_shape());
+        if let (Some(mut shape), MapChange::Chunk { chunk, .. }) = (shape, &mut st.queue[pos]) {
+            shape.keep = !mask;
+            *chunk.slot(z) = Some(shape);
+        }
+        self.chunk_level_begin_update(z)
+    }
+
     /// `chunkLevelEndUpdate()`.
     pub fn chunk_level_end_update(&mut self) -> Result<(), LightingError> {
         if self.cur_level.take().is_none() {
@@ -473,10 +489,8 @@ impl LightingSession {
         }
         if let Some(shape) = chunk.slot(z) {
             let i = (x + y * 8) as usize;
-            shape.flags[i] = 0;
-            shape.set_room(i, -1);
-            shape.set_trans(i, [Transmission::NONE; 4]);
-            shape.objects.retain(|o| usize::from(o.at) != i);
+            shape.remove(i);
+            shape.keep &= !(1 << i);
         }
         Ok(())
     }
@@ -505,6 +519,7 @@ impl LightingSession {
         let MapChange::Chunk { chunk, .. } = &mut queue[pos] else { return Err(NO_CHUNK) };
         let shape = chunk.slot(z).get_or_insert_with(|| spare_shapes.pop().unwrap_or_else(|| Box::new(Shape::new())));
         shape.flags[i] |= THERE;
+        shape.keep &= !(1 << i);
         Ok((shape, i, player))
     }
 

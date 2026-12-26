@@ -332,10 +332,14 @@ impl LightingState {
                 sent.into_iter().for_each(|s| self.drop_shape(s));
                 continue;
             }
-            let shape = sent.unwrap_or_else(|| self.new_shape());
+            let mut shape = sent.unwrap_or_else(|| self.new_shape());
             let back = self.back;
             let l = &mut self.levels[before as usize];
-            let shape = std::mem::replace(&mut l.shape, shape);
+            if shape.keep == 0 {
+                std::mem::swap(&mut l.shape, &mut shape);
+            } else {
+                l.shape.take_over(&shape);
+            }
             l.reshaped();
             let there = l.there;
             let lit = &mut l.lit[back];

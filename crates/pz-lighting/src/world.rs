@@ -101,6 +101,9 @@ pub(crate) struct Object {
 /// What the main thread told about the squares of a level.
 #[derive(Clone, Debug)]
 pub(crate) struct Shape {
+    /// Of one on its way from the main thread: the squares it says nothing
+    /// about, which stay as they are.
+    pub keep: u64,
     /// The packed flags of each square, with [`THERE`].
     pub flags: [u16; 64],
     pub vision: [u32; 64],
@@ -116,10 +119,11 @@ pub(crate) struct Shape {
 
 impl Shape {
     pub fn new() -> Shape {
-        Shape { flags: [0; 64], vision: [0; 64], rooms: None, trans: None, objects: Vec::new() }
+        Shape { keep: 0, flags: [0; 64], vision: [0; 64], rooms: None, trans: None, objects: Vec::new() }
     }
 
     pub fn clear(&mut self) {
+        self.keep = 0;
         self.flags = [0; 64];
         self.vision = [0; 64];
         self.rooms = None;
@@ -131,6 +135,27 @@ impl Shape {
     pub fn with(&self, flag: u16) -> u64 {
         let bit = flag.trailing_zeros();
         self.flags.iter().enumerate().fold(0, |m, (i, f)| m | u64::from(f >> bit & 1) << i)
+    }
+
+    /// Leaves a square as if there was none.
+    pub fn remove(&mut self, i: usize) {
+        self.flags[i] = 0;
+        self.vision[i] = 0;
+        self.set_room(i, -1);
+        self.set_trans(i, [Transmission::NONE; 4]);
+        self.objects.retain(|o| usize::from(o.at) != i);
+    }
+
+    /// Takes the squares of another that it does not leave as they were.
+    pub fn take_over(&mut self, new: &Shape) {
+        for i in bits(!new.keep) {
+            self.flags[i] = new.flags[i];
+            self.vision[i] = new.vision[i];
+            self.set_room(i, new.room(i));
+            self.set_trans(i, new.trans.as_ref().map_or([Transmission::NONE; 4], |t| t[i]));
+        }
+        self.objects.retain(|o| new.keep >> o.at & 1 != 0);
+        self.objects.extend(new.objects.iter().copied());
     }
 
     pub fn room(&self, i: usize) -> i64 {
