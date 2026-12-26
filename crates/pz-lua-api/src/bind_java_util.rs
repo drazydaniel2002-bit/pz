@@ -584,6 +584,10 @@ fn iterator_value(items: Vec<Value>) -> Value {
     }))
 }
 
+fn entry_value(key: Value, value: Value) -> Value {
+    Value::Object(Rc::new(JavaEntry { key, value: RefCell::new(value) }))
+}
+
 // ---- bindings -------------------------------------------------------------------
 
 fn list<R>(c: &NativeCall<'_>, f: impl FnOnce(&JavaList) -> R) -> LuaResult<R> {
@@ -660,6 +664,7 @@ pub fn register(thread: &mut Thread) {
     register_maps(thread);
     register_set(thread);
     register_views(thread);
+    walk::register(thread);
     // `LuaManager.GlobalObject.transformIntoKahluaTable(HashMap)`: the
     // entries in iteration order, values raw (boxed Integers stay boxed).
     crate::expose::global(thread, "transformIntoKahluaTable", |c| {
@@ -797,6 +802,58 @@ fn register_list(thread: &mut Thread) {
         let v = list(c, |l| l.items.borrow().last().cloned())?.ok_or_else(no_such_element)?;
         Ok(c.push(to_lua_number(v)))
     });
+    b.method("addFirst", |c| {
+        let v = c.arg(1);
+        list_mut(c, |l| l.items.borrow_mut().insert(0, v))?;
+        Ok(0)
+    });
+    b.method("addLast", |c| {
+        let v = c.arg(1);
+        list_mut(c, |l| l.items.borrow_mut().push(v))?;
+        Ok(0)
+    });
+    b.method("clone", |c| {
+        let items = list(c, |l| l.items.borrow().clone())?;
+        Ok(c.push(list_value(items)))
+    });
+    b.method("reversed", |c| {
+        let items = list(c, |l| l.items.borrow().iter().rev().cloned().collect())?;
+        Ok(c.push(list_value(items)))
+    });
+    b.method("subList", |c| {
+        let (from, to) = (int_arg(c, 1), int_arg(c, 2));
+        let len = list(c, |l| l.items.borrow().len())?;
+        if from < 0 || to as usize > len || from > to {
+            return Err(index_error(if from < 0 || from > to { from } else { to }, len));
+        }
+        let items = list(c, |l| l.items.borrow()[from as usize..to as usize].to_vec())?;
+        Ok(c.push(list_value(items)))
+    });
+    b.method("toArray", |c| {
+        let items = list(c, |l| l.items.borrow().clone())?;
+        let t = pz_kahlua::TableRef::new();
+        for (i, v) in items.into_iter().enumerate() {
+            t.set_int(i as i64 + 1, to_lua_number(v));
+        }
+        Ok(c.push(t))
+    });
+    b.method("containsAll", |c| {
+        let of = collection_items(&c.arg(1)).ok_or_else(|| LuaError::runtime("containsAll expects a collection"))?;
+        let r = list(c, |l| of.iter().all(|t| l.items.borrow().iter().any(|x| java_equals(x, t))))?;
+        Ok(c.push(r))
+    });
+    for (name, keep) in [("removeAll", false), ("retainAll", true)] {
+        b.method(name, move |c| {
+            let of = collection_items(&c.arg(1)).ok_or_else(|| LuaError::runtime(format!("{name} expects a collection")))?;
+            let changed = list_mut(c, |l| {
+                let mut items = l.items.borrow_mut();
+                let before = items.len();
+                items.retain(|x| of.iter().any(|t| java_equals(x, t)) == keep);
+                items.len() != before
+            })?;
+            Ok(c.push(changed))
+        });
+    }
     b.method("removeFirst", |c| {
         let v = list_mut(c, |l| {
             let mut v = l.items.borrow_mut();
@@ -846,6 +903,19 @@ fn register_map_methods(b: &crate::expose::ClassBuilder) {
         })?;
         Ok(c.push(to_lua_number(old)))
     });
+    b.method("putAll", |c| {
+        let Value::Object(from) = c.arg(1) else { return Err(LuaError::runtime("putAll expects a map")) };
+        let from = from.as_any().downcast_ref::<JavaMap>().ok_or_else(|| LuaError::runtime("putAll expects a map"))?.ordered();
+        map_mut(c, |m| from.into_iter().for_each(|(k, v)| {
+            m.put(k, v);
+        }))?;
+        Ok(0)
+    });
+    b.method("replace", |c| {
+        let (k, v) = (c.arg(1), c.arg(2));
+        let old = map_mut(c, |m| if m.contains_key(&k) { m.put(k, v) } else { Value::Nil })?;
+        Ok(c.push(to_lua_number(old)))
+    });
     b.method("remove", |c| {
         let k = c.arg(1);
         let v = map_mut(c, |m| m.remove(&k).unwrap_or_default())?;
@@ -886,12 +956,7 @@ fn register_map_methods(b: &crate::expose::ClassBuilder) {
         let entries: Vec<Value> = map(c, |m| {
             m.ordered()
                 .into_iter()
-                .map(|(k, v)| {
-                    Value::Object(Rc::new(JavaEntry {
-                        key: k,
-                        value: RefCell::new(v),
-                    }))
-                })
+                .map(|(k, v)| entry_value(k, v))
                 .collect()
         })?;
         Ok(c.push(list_value(entries)))
@@ -1090,6 +1155,8 @@ fn register_views(thread: &mut Thread) {
         Ok(c.push(to_lua_number(v)))
     });
 }
+
+mod walk;
 
 #[cfg(test)]
 mod tests {

@@ -118,6 +118,17 @@ fn enter_menu(lua: &mut LuaManager) -> Vec<String> {
     if said.fatal { std::mem::take(&mut said.first) } else { Vec::new() }
 }
 
+/// Names once, in the log, what the installed game's Lua uses and is not
+/// here yet.
+fn report_missing(lua: &mut LuaManager) {
+    thread_local!(static DONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+    if !lua.thread.forgive.name_missing || DONE.replace(true) {
+        return;
+    }
+    let jar = pz_classfile::Jar::open(lua.fs.borrow().base.join("projectzomboid.jar")).ok();
+    pz_lua_api::lua_census::report(&mut lua.thread, jar.as_ref());
+}
+
 impl MainScreenState {
     /// `enter()`.
     pub fn enter(&mut self, lua: &mut LuaManager, screen_w: i32, screen_h: i32) {
@@ -135,6 +146,7 @@ impl MainScreenState {
             alpha_step: 0.2 * 0.9,
         });
         self.menu_failure = enter_menu(lua);
+        report_missing(lua);
         if !self.menu_failure.is_empty() {
             println!("menu: {}", self.menu_failure.join(" "));
         }
@@ -350,6 +362,64 @@ mod tests {
         assert!(before > 0, "the log still hears it");
         (lua.thread.log)("after");
         assert_eq!(*heard.borrow(), before + 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The keys as build 42.23 reads them, and an options panel that calls
+    /// things that are not there: the menu is made all the same, with the
+    /// rest of the panel, and the log names what is missing.
+    #[test]
+    fn the_menu_is_made_without_what_is_missing() {
+        let dir = std::env::temp_dir().join(format!("pz-menu-missing-{}", std::process::id()));
+        let client = dir.join("game/media/lua/client");
+        std::fs::create_dir_all(&client).unwrap();
+        std::fs::create_dir_all(dir.join("user/Lua")).unwrap();
+        std::fs::write(dir.join("user/Lua/keys.ini"), "VERSION=2\nForward=17\nLeft=30\n").unwrap();
+        let jar = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/juego-falso/falso.zip");
+        std::fs::copy(jar, dir.join("game/projectzomboid.jar")).unwrap();
+        std::fs::write(
+            client.join("MainScreen.lua"),
+            "Options = { keys = {}, made = \"\" }\n\
+             function Options.loadKeys()\n\
+               for _, line in iter(GameFile.KEYS:lines()) do\n\
+                 local parts = string.split(line, \"=\")\n\
+                 Options.keys[parts[1]] = tonumber(parts[2])\n\
+               end\n\
+             end\n\
+             function Options:addPanel() local style = nil; self.width = style.width end\n\
+             function Options:create()\n\
+               self.loadKeys()\n\
+               self:addPanel()\n\
+               for _, v in walkTogether(self.keys) do self.made = self.made .. v end\n\
+               self:paintAll(newBuildOnly(3))\n\
+               self.made = self.made .. \"end\"\n\
+             end\n\
+             function LoadMainScreenPanel() Options:create(); made = true end\n\
+             Events.OnMainMenuEnter.Add(LoadMainScreenPanel)\n",
+        )
+        .unwrap();
+        let mut fs = pz_fs::GameFs::new(dir.join("game"));
+        fs.set_cache_dir(dir.join("user"));
+        let mut lua = LuaManager::init(Rc::new(RefCell::new(fs))).unwrap();
+        lua.load_all_client();
+        let log: Rc<RefCell<Vec<String>>> = Rc::default();
+        let heard = log.clone();
+        lua.thread.log = Box::new(move |s| heard.borrow_mut().push(s.to_string()));
+        assert!(enter_menu(&mut lua).is_empty(), "{:?}", log.borrow());
+        report_missing(&mut lua);
+        let globals = lua.thread.globals();
+        assert!(matches!(globals.get_str("made"), pz_kahlua::Value::Bool(true)));
+        let options = globals.get_str("Options").as_table().unwrap().clone();
+        assert_eq!(options.get_str("made").as_str(), Some("end"));
+        let keys = options.get_str("keys").as_table().unwrap().clone();
+        assert_eq!(keys.get_str("Forward").as_num(), Some(17.0));
+        assert_eq!(keys.get_str("Left").as_num(), Some(30.0));
+        let log = log.borrow();
+        for what in ["walkTogether, que no existe (MainScreen.lua:12)", "newBuildOnly, que no existe", "(?):paintAll, que no existe"] {
+            assert!(log.iter().any(|l| l.contains(what)), "{what}: {log:?}");
+        }
+        assert!(log.iter().any(|l| l.contains("falta (funciones):") && l.contains("newBuildOnly") && l.contains("walkTogether")), "{log:?}");
+        assert!(log.iter().any(|l| l.contains("falta (metodos):") && l.contains("paintAll")), "{log:?}");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

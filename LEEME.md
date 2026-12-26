@@ -33,8 +33,8 @@ El motor todavía no es el juego completo. Lo que se sabe de cada parte está en
 | Dibujar el mundo más pequeño y ampliarlo | Hecho, para cualquier tarjeta gráfica; los menús no pierden nitidez. Por defecto se ajusta solo |
 | Gráficas integradas y antiguas | Vulkan, DirectX 12 u OpenGL. Medido con gráficos por software; **falta jugarlo en una** |
 | Ciudades grandes y hordas | Medidas con una ciudad y hordas de prueba: ver «Rendimiento» en [docs/CUARENTENA.md](docs/CUARENTENA.md) |
-| DLSS (superresolución), para NVIDIA RTX | Hecho; **falta probarlo en una RTX**. Apagado por defecto |
-| Project Zomboid 42.23 (la última) | Adaptado a partir del registro de un jugador; **falta confirmar que entra al menú** |
+| DLSS (superresolución), para NVIDIA RTX | Hecho; se enciende en una RTX 4070, **falta verlo en partida**. Apagado por defecto |
+| Project Zomboid 42.23 (la última) | Se adapta con los registros de un jugador; **falta confirmar que entra al menú** |
 | Vídeos del menú, conducir y el resto de los menús | Hechos con pruebas propias; **falta jugarlos con el juego instalado** |
 | Animales vivos | A medias |
 | Multijugador | Falta |

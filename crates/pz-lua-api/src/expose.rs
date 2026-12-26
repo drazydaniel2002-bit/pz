@@ -49,6 +49,11 @@ pub(crate) fn exposed_classes() -> Vec<String> {
     EXPOSED.with(|r| r.borrow().classes.keys().cloned().collect())
 }
 
+/// The names of all the methods exposed so far, of any class.
+pub(crate) fn exposed_method_names() -> std::collections::BTreeSet<String> {
+    EXPOSED.with(|r| r.borrow().classes.values().flat_map(|c| c.methods.iter().cloned()).collect())
+}
+
 /// Public methods exposed on `class_name` and each of its superclasses,
 /// class first, deduplicated while preserving order. Accepts either a bare
 /// Java FQN (`zombie.characters.IsoPlayer`) or `Class.toString()` form

@@ -189,6 +189,7 @@ impl Thread {
             exec_level: 0,
             on_missing_global: None,
             on_missing_member: None,
+            forgive: Default::default(),
         }
     }
 
@@ -736,7 +737,7 @@ impl Thread {
 
     // ---- interpreter loop ----
 
-    fn frame(&self) -> &CallFrame {
+    pub(crate) fn frame(&self) -> &CallFrame {
         self.frames.last().unwrap()
     }
 
@@ -768,12 +769,20 @@ impl Thread {
     /// (`luaMainloop`).
     pub(crate) fn execute(&mut self) -> LuaResult<()> {
         self.exec_level += 1;
+        if self.exec_level == 1 {
+            self.forgive.used = 0;
+        }
         let r = loop {
             match self.run_frame() {
                 Ok(Flow::Next | Flow::Continue) => {}
                 Ok(Flow::Return) => break Ok(()),
                 Err(e) => {
-                    self.log_mainloop_error(&e);
+                    if self.first_time_here(&e) {
+                        self.log_mainloop_error(&e);
+                    }
+                    if self.forgive_error(&e) {
+                        continue;
+                    }
                     self.unwind_on_error();
                     break Err(e);
                 }
@@ -1088,6 +1097,11 @@ impl Thread {
                 OP_TFORLOOP => {
                     let a = a8(op);
                     let c = c9(op);
+                    if self.forgive.on && self.stack[base + a].is_nil() {
+                        // The iterator of a function that is not there.
+                        self.frames.last_mut().unwrap().pc += 1;
+                        continue;
+                    }
                     self.set_top(base + a + 6)?;
                     for i in 0..3 {
                         self.stack[base + a + 3 + i] = self.stack[base + a + i].clone();
@@ -1211,6 +1225,13 @@ impl Thread {
         let mut local_base = base + a + 1;
         let return_base = base + a;
         let mut fun = self.stack[base + a].clone();
+        if fun.is_nil() && self.forgive_missing(&closure.prototype) {
+            self.set_top(return_base)?;
+            if c != 0 {
+                self.set_top(base + closure.prototype.max_stack_size as usize)?;
+            }
+            return Ok(Flow::Next);
+        }
         if fun.is_nil() {
             let name = closure
                 .debug_name
@@ -1271,10 +1292,15 @@ impl Thread {
         let mut nargs = nargs as usize;
         self.frames.last_mut().unwrap().restore_top = false;
         let fun_obj = self.stack[base + a].clone();
-        if fun_obj.is_nil() {
-            return Err(LuaError::runtime(""));
-        }
         let return_base = self.frame().return_base;
+        if fun_obj.is_nil() {
+            let proto = self.frame().closure.as_ref().unwrap().prototype.clone();
+            if !self.forgive_missing(&proto) {
+                return Err(LuaError::runtime(""));
+            }
+            self.set_top(return_base)?;
+            return self.leave_frame();
+        }
         let mut local_base = return_base + 1;
         let fun = if fun_obj.is_function() {
             fun_obj.clone()
@@ -1345,6 +1371,11 @@ impl Thread {
             self.stack[return_base + i] = self.stack[base + a + i].clone();
         }
         self.set_top(return_base + b)?;
+        self.leave_frame()
+    }
+
+    /// Back to the caller of the frame on top, whose results are in place.
+    fn leave_frame(&mut self) -> LuaResult<Flow> {
         let fr = self.frames.pop().unwrap();
         if !fr.from_lua {
             return Ok(Flow::Return);
