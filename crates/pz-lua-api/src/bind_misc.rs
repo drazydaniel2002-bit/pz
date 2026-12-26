@@ -90,6 +90,11 @@ thread_local! {
     static RAND: LuaRand = LuaRand::new();
 }
 
+/// A whole number in `[0, max)` from the same generator `ZombRand` uses.
+pub(crate) fn random_below(max: i32) -> i32 {
+    zomb_rand(f64::from(max)) as i32
+}
+
 /// `ZombRand(max)`: `[0, max)` (or `(max, 0]` for negative max), with
 /// `max` truncated to a `long` and then to an `int`.
 pub fn zomb_rand(max: f64) -> f64 {

@@ -74,6 +74,7 @@ pub mod ids {
     pub const THUMP: StateId = StateId("zombie.ai.states.ThumpState");
     pub const VEHICLE_COLLISION_MINOR_STAGGER: StateId = StateId("zombie.ai.states.VehicleCollisionMinorStaggerState");
     pub const VEHICLE_COLLISION_ON_GROUND: StateId = StateId("zombie.ai.states.VehicleCollisionOnGroundState");
+    pub const ATTACK_VEHICLE: StateId = StateId("zombie.vehicles.AttackVehicleState");
     pub const VEHICLE_COLLISION: StateId = StateId("zombie.ai.states.VehicleCollisionState");
     pub const WALK_TOWARD_NETWORK: StateId = StateId("zombie.ai.states.WalkTowardNetworkState");
     pub const WALK_TOWARD: StateId = StateId("zombie.ai.states.WalkTowardState");
@@ -142,5 +143,6 @@ pub fn all<I: 'static>() -> Vec<StateRef<I>> {
     .into_iter()
     .chain(zombie::all())
     .chain(animal::all())
+    .chain(super::vehicles::all())
     .collect()
 }

@@ -58,7 +58,7 @@ Selected comparisons and runtime checks follow.
 | Engine integration | 85 of 216 items in the integration checklist done | A checked item means the connection exists, not that runtime parity is verified ([ENGINE-WIRING.md](docs/ENGINE-WIRING.md)) |
 | Item creation | All 58 Build 42.21 callback names are registered. The tested scarecrow and skeleton callbacks produce loadable moveable payloads | Installed stock scripts and a dressed scarecrow script override |
 | Installed Steam session | Created a world, moved, performed a timed action, saved and reloaded, and rewrote 169 resident chunks on return to menu | Apple Silicon, Build 42.22 assets, Rust save version 249 |
-| Menu and guide video | Not played yet: `pz-video` reads the Bink container and frame index, but this branch has no Bink video decoder, so the menu shows its still background | Bink 1 and Bink 2 decoding are both open |
+| Menu and guide video | Bink 1 decoded in Rust by `pz-video` | 1,197 frames of public samples match ffmpeg value for value; not checked with the installed files. Video sound and Bink 2 are open |
 
 [docs/STATUS.md](docs/STATUS.md) has the per-workstream status and the full
 checklist of what remains.

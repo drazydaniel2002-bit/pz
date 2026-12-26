@@ -309,6 +309,20 @@ pub enum SimEvent {
     ContainerUpdate,
     RoomAlarm(i64),
     WindowToggled { actor: i32, window: pz_world::IsoObjectRef },
+    /// `chr.getEmitter().playSound(name)` of a character by id.
+    CharacterSound { chr: i32, name: String },
+    /// A thing left its square: `OnTileRemoved`, and
+    /// `OnDestroyIsoThumpable` for a built one that was destroyed.
+    ObjectRemoved { square: (i32, i32, i32), object: pz_world::IsoObjectRef, destroyed: bool },
+    /// `building.forceAwake()`: who sleeps in it wakes up.
+    ForceAwake(pz_world::BuildingIdx),
+    /// `LuaEventManager.triggerEvent("OnWeaponHitThumpable", chr, null, obj)`.
+    WeaponHitThumpable { chr: i32, square: (i32, i32, i32), object: u32 },
+    /// A bent fence came down over the characters on its squares.
+    FenceCollapsed { fence: (i32, i32, i32), trip: Vec<i32>, crush: Vec<i32> },
+    /// A method of the Lua side of a global object (`SFarmingSystem`,
+    /// `SCampfireSystem`) on a square.
+    GlobalObjectCall { system: &'static str, method: &'static str, square: (i32, i32, i32) },
     /// `LuaEventManager.triggerEvent("onItemFall", item)`.
     ItemFall(pz_inventory::shared::ItemRef),
     /// `IsoPlayer.triggerMusicIntensityEvent(name)` (a local player).

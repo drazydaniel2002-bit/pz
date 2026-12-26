@@ -383,6 +383,24 @@ impl<I: 'static> GameCharacter<I> {
         strength_mod(self.perk(chars, "Strength"))
     }
 
+    /// `getBarricadeStrengthMod()` with `Woodwork`, and
+    /// `getMetalBarricadeStrengthMod()` with `MetalWelding`: how much
+    /// stronger than a plain one a trained character's barricade is.
+    pub fn barricade_strength_mod(&self, chars: &Characters, perk: &str) -> f32 {
+        match self.perk(chars, perk) {
+            2 => 1.1,
+            3 => 1.14,
+            4 => 1.18,
+            5 => 1.22,
+            6 => 1.26,
+            7 => 1.3,
+            8 => 1.34,
+            9 => 1.4,
+            level if level >= 10 => 1.5,
+            _ => 1.0,
+        }
+    }
+
     /// `getFatigueMod()`.
     pub fn fatigue_mod(&self, chars: &Characters) -> f32 {
         match self.perk(chars, "Fitness") {

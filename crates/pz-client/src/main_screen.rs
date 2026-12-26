@@ -42,7 +42,10 @@ pub fn run_headless(game_dir: &Path, cache_dir: &Path, frames: u32) -> Result<()
     let load_failures = mgr.loader.borrow().errors.len();
     mgr.thread.log = Box::new(|s| eprintln!("LUAERR: {s}"));
     mgr.thread.on_missing_global = Some(Box::new(|n| eprintln!("MISSING-GLOBAL: {n}")));
-    mgr.thread.on_missing_member = Some(Box::new(|c, k| eprintln!("MISSING-MEMBER: {c}.{k}")));
+    mgr.thread.on_missing_member = Some(Box::new(|c, k| {
+        eprintln!("MISSING-MEMBER: {c}.{k}");
+        None
+    }));
     if std::env::var_os("PZ_AUTOSTUB").is_some() {
         // Discovery aid: unknown globals resolve to a chainable stub.
         let src = r#"

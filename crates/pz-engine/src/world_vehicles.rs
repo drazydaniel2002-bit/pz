@@ -23,6 +23,8 @@ use pz_inventory::InventoryItem;
 use pz_iso_render::models::{interpolate_light, ModelCamera};
 use pz_iso_render::objects::FrameObjects;
 use pz_kahlua::Value;
+use pz_lua_api::bind_characters::LuaItem;
+use pz_lua_api::bind_vehicles::seats::SeatedCharacter;
 use pz_lua_api::bind_world::with_world;
 use pz_lua_api::LuaManager;
 use pz_model::assets::MediaIndex;
@@ -44,6 +46,7 @@ use pz_vehicles::env::{
 use pz_vehicles::physics::{Bullet, JavaCallbacks, NoPhysics, PhysicsResult, VehiclePhysics};
 use pz_vehicles::save::from_save;
 use pz_vehicles::spawn::{CellSpawnWorld, ChunkSpawner, SpawnOptions};
+use pz_vehicles::surround::{SurroundTarget, SurroundZombie};
 use pz_vehicles::vehicles_db::RuntimeVehicleSaver;
 use pz_vehicles::virtual_vehicle::{self, VirtualVehicleMeta};
 use pz_vehicles::{manager, vehicle_type, world_sim, BaseVehicle, PartRef, VehicleRef};
@@ -55,6 +58,7 @@ use pz_world_render::{WorldLighting, WorldView};
 
 use crate::iso_world::{opt_bool, opt_f64, opt_int, IsoWorld};
 use crate::sim::FrameSim;
+use crate::world_update::local_players;
 use crate::world_render::WorldRender;
 
 pz_vehicles::pathfind_adapter!(pz_pathfind);
@@ -422,10 +426,29 @@ impl pz_characters::character::firearm::PhysicsWorld for SharedBullet {
     }
 }
 
+/// Something a vehicle did that the world answers to once the vehicles
+/// have moved.
+pub(crate) enum VehicleNews {
+    /// A noise for the zombies.
+    Noise { vehicle: i16, radius: i32 },
+    /// `damageObjects(damage)`.
+    DamageObjects { vehicle: i16, damage: f32 },
+    /// Who sits there is hurt in a crash.
+    Injury { vehicle: i16, seat: i32, damage: f32 },
+    /// `playPartAnim(part, animId)`.
+    PartAnim { vehicle: i16, part: String, anim: String },
+    /// `UIManager.getSpeedControls().SetCurrentGameSpeed(1)`.
+    NormalSpeed,
+    /// `OnContainerUpdate`: the containers of the vehicles in reach are
+    /// others.
+    ContainersChanged,
+}
+
 /// Shared mutable state accessed by [`EngineVehicleEvents`] and drained on the
 /// main loop outside vehicle borrows.
 struct VehicleEventsState {
     pending_db_removes: Vec<i32>,
+    news: Vec<VehicleNews>,
     lightbars: HashMap<usize, (Weak<BaseVehicle>, LightbarWorldLights)>,
     render: Rc<RefCell<Option<WorldRender>>>,
 }
@@ -434,6 +457,7 @@ impl VehicleEventsState {
     fn new(render: Rc<RefCell<Option<WorldRender>>>) -> Self {
         Self {
             pending_db_removes: Vec::new(),
+            news: Vec::new(),
             lightbars: HashMap::new(),
             render,
         }
@@ -483,6 +507,7 @@ struct EngineVehicleWorld {
     sprites: Option<Rc<RefCell<IsoSpriteManager>>>,
     chunk_physics: Rc<RefCell<ChunkPhysics>>,
     chunk_grid_width: i32,
+    around: Rc<RefCell<HashMap<u64, SurroundZombie>>>,
 }
 
 impl VehicleWorld for EngineVehicleWorld {
@@ -556,6 +581,10 @@ impl VehicleWorld for EngineVehicleWorld {
         })
     }
 
+    fn surround_zombie(&self, key: u64) -> Option<SurroundZombie> {
+        self.around.borrow().get(&key).cloned()
+    }
+
     fn is_raining(&self) -> bool {
         let gt = pz_lua_api::bind_climate::shared_game_time();
         let r = gt.try_borrow().is_ok_and(|g| g.climate.is_raining());
@@ -594,6 +623,54 @@ impl VehicleWorld for EngineVehicleWorld {
         })
     }
 
+    fn line_clear_collide(&self, x1: f32, y1: f32, x2: f32, y2: f32, z: i32, vehicle: &BaseVehicle) -> bool {
+        self.line_clear_collide_with(x1, y1, x2, y2, z, vehicle, false, false).unwrap_or(false)
+    }
+
+    fn line_clear_collide_with(
+        &self,
+        x1: f32,
+        y1: f32,
+        x2: f32,
+        y2: f32,
+        z: i32,
+        vehicle: &BaseVehicle,
+        ignore_doors: bool,
+        close_to_walls: bool,
+    ) -> Option<bool> {
+        let sprites = self.sprites.as_ref()?.try_borrow().ok()?;
+        pz_lua_api::bind_world::read_world(|w| {
+            pz_world_states::vehicle_line_blocked(
+                w.cell.as_ref()?,
+                &sprites,
+                w.meta_grid.as_ref()?,
+                (x1, y1),
+                (x2, y2),
+                z,
+                vehicle.id(),
+                ignore_doors,
+                close_to_walls,
+            )
+        })
+        .flatten()
+    }
+
+    fn can_stand_at(&self, x: f32, y: f32, z: i32, vehicle: &BaseVehicle) -> bool {
+        let Some(sprites) = self.sprites.as_ref().and_then(|s| s.try_borrow().ok()) else { return true };
+        pz_lua_api::bind_world::read_world(|w| {
+            pz_world_states::vehicle_can_stand_at(
+                w.cell.as_ref()?,
+                &sprites,
+                w.meta_grid.as_ref()?,
+                (x, y),
+                z,
+                vehicle.id(),
+            )
+        })
+        .flatten()
+        .unwrap_or(true)
+    }
+
     fn add_vehicle_to_chunk(&self, v: &VehicleRef, chunk: (i32, i32)) {
         with_world(|w| {
             if let Some(cell) = w.cell.as_mut() {
@@ -624,7 +701,59 @@ struct EngineVehicleEvents {
     state: Rc<RefCell<VehicleEventsState>>,
 }
 
+impl EngineVehicleEvents {
+    fn tell(&self, news: VehicleNews) {
+        if let Ok(mut st) = self.state.try_borrow_mut() {
+            st.news.push(news);
+        }
+    }
+
+    fn sound_at(&self, v: &BaseVehicle, name: &str) {
+        let sound = pz_lua_api::bind_audio::sound_system();
+        if let Ok(mut s) = sound.try_borrow_mut() {
+            s.play_world_clip(name, [v.x(), v.y(), v.z()], true);
+        };
+    }
+}
+
 impl VehicleEvents for EngineVehicleEvents {
+    fn vehicle_event(&self, v: &BaseVehicle, what: &str) {
+        let vehicle = v.id();
+        if let Some(name) = sounds::once(v, what) {
+            self.sound_at(v, &name);
+            return;
+        }
+        let (kind, value) = what.split_once(' ').unwrap_or((what, ""));
+        let number = || u32::from_str_radix(value, 16).map_or(0.0, f32::from_bits);
+        match kind {
+            "worldSound" => {
+                if let Ok(radius) = value.parse() {
+                    self.tell(VehicleNews::Noise { vehicle, radius });
+                }
+            }
+            "alarmWorldSound" => self.tell(VehicleNews::Noise { vehicle, radius: 150 }),
+            "thumpWorldSound" => self.tell(VehicleNews::Noise { vehicle, radius: 20 }),
+            "damageObjects" => self.tell(VehicleNews::DamageObjects { vehicle, damage: number() }),
+            "crashSound" => {
+                // The heavier the crash, the farther it is heard.
+                let radius = (number().abs() as i32).clamp(20, 60);
+                self.sound_at(v, if radius > 40 { "VehicleCrash2" } else { "VehicleCrash1" });
+                self.tell(VehicleNews::Noise { vehicle, radius });
+            }
+            "partAnim" => {
+                if let Some((part, anim)) = value.split_once(' ') {
+                    self.tell(VehicleNews::PartAnim { vehicle, part: part.into(), anim: anim.into() });
+                }
+            }
+            "SetCurrentGameSpeed" => self.tell(VehicleNews::NormalSpeed),
+            _ => {}
+        }
+    }
+
+    fn crash_injury(&self, v: &BaseVehicle, seat: i32, damage: f32) {
+        self.tell(VehicleNews::Injury { vehicle: v.id(), seat, damage });
+    }
+
     fn vehicle_removed_from_database(&self, vehicle: &BaseVehicle) {
         let sql_id = vehicle.st().sql_id;
         if sql_id > 0 {
@@ -828,10 +957,15 @@ pub struct WorldVehicles {
     /// Active Bullet chunk maps `(wx_min, wy_min, width)` per player slot, kept
     /// synchronized with `ChunkStreamer`'s scrolling/teleporting chunk maps.
     bullet_chunk_maps: [Option<(i32, i32, i32)>; 4],
-    /// Live `(vehicle, seat)` for each local player seated in a runtime vehicle.
-    seated_players: [Option<(VehicleRef, i32)>; 4],
     /// Remaining seconds until next meta world-sound repeat per virtual vehicle `sql_id`.
     meta_sound_cooldowns: HashMap<i32, f32>,
+    sounds: sounds::VehicleSounds,
+    /// The containers of vehicles each local player reaches, by vehicle and
+    /// part, and the seconds to the next look (`checkVehicleContainers`).
+    reached: [Vec<(i16, i32)>; 4],
+    reach_check: f32,
+    /// The zombies next to the occupied vehicles ([`EngineVehicleWorld`]).
+    around: Rc<RefCell<HashMap<u64, SurroundZombie>>>,
 }
 
 /// Live vehicle environment snapshot for a seated player (`CharacterEnvironment`).
@@ -843,39 +977,13 @@ pub struct SeatedVehicleEnv {
     pub inside_temperature: f32,
 }
 
-/// `VehicleCharacter` adapter backed by a local `LuaGameCharacterRef`.
-struct EnginePlayerPassenger {
-    character: pz_lua_api::bind_character_sim::LuaGameCharacterRef,
-}
-
-impl pz_vehicles::vehicle::VehicleCharacter for EnginePlayerPassenger {
-    fn is_god_mod(&self) -> bool {
-        self.character.try_borrow().is_ok_and(|c| {
-            c.cheats
-                .names()
-                .iter()
-                .any(|n| n.eq_ignore_ascii_case("GOD_MODE"))
-        })
-    }
-
-    fn set_position(&self, x: f32, y: f32, z: f32) {
-        if let Ok(mut c) = self.character.try_borrow_mut() {
-            c.vars.x = x;
-            c.vars.y = y;
-            c.vars.z = z;
-        }
-    }
-
-    fn is_player(&self) -> bool {
-        true
-    }
-
-    fn exited_vehicle(&self) {
-        if let Ok(mut c) = self.character.try_borrow_mut() {
-            c.saved_vehicle = None;
-            c.environment.in_vehicle = false;
-        }
-    }
+/// The vehicle and the seat of local player `idx`.
+pub fn local_player_seat(idx: usize) -> Option<(VehicleRef, i32)> {
+    let player = pz_lua_api::bind_players::player(idx)?;
+    let id = player.try_borrow().ok()?.path.vehicle?;
+    let v = manager::vehicle_by_id(id)?;
+    let seat = v.seat_of(&SeatedCharacter::handle(&player));
+    (seat >= 0).then_some((v, seat))
 }
 
 impl WorldVehicles {
@@ -938,12 +1046,14 @@ impl WorldVehicles {
         let chunk_physics = Rc::new(RefCell::new(ChunkPhysics::default()));
         let events_state = Rc::new(RefCell::new(VehicleEventsState::new(render)));
 
+        let around: Rc<RefCell<HashMap<u64, SurroundZombie>>> = Default::default();
         env::set_sandbox(sandbox_cfg.clone());
         env::set_vehicle_ids(Some(ids.clone()));
         env::set_world(Rc::new(EngineVehicleWorld {
             sprites,
             chunk_physics: chunk_physics.clone(),
             chunk_grid_width: chunk_map.2,
+            around: around.clone(),
         }));
         env::set_events(Rc::new(EngineVehicleEvents {
             state: events_state.clone(),
@@ -966,8 +1076,11 @@ impl WorldVehicles {
             sandbox_cfg,
             chunk_grid_width: chunk_map.2,
             bullet_chunk_maps: [Some(chunk_map), None, None, None],
-            seated_players: [const { None }; 4],
             meta_sound_cooldowns: HashMap::new(),
+            sounds: Default::default(),
+            reached: Default::default(),
+            reach_check: 0.0,
+            around,
         }
     }
 
@@ -1141,6 +1254,7 @@ impl WorldVehicles {
             manager::process_add_vehicles();
             self.seat_saved_players();
             manager::update_frame();
+            self.check_containers_in_reach(sim.realworld_seconds);
         });
 
         self.render_store
@@ -1429,12 +1543,12 @@ impl WorldVehicles {
     /// `WorldSimulation.destroy()`, `VehicleIDMap.Reset()`, `VirtualVehicleManager.Reset()`,
     /// `VehicleType.Reset()`, and Bullet/render teardown on `IngameState.exit`.
     pub fn reset(&mut self) {
+        self.sounds.stop();
         self.events_state.borrow_mut().clear_all_lights();
         self.render_store.borrow_mut().clear();
         self.brand_new_chunks.clear();
         self.pending_chunks.clear();
         self.bullet_chunk_maps = [None; 4];
-        self.seated_players = [const { None }; 4];
         self.meta_sound_cooldowns.clear();
         world_sim::destroy();
         world_sim::reset();
@@ -1445,6 +1559,103 @@ impl WorldVehicles {
         env::set_vehicle_ids(None);
         SHARED_BULLET.with(|b| *b.borrow_mut() = None);
         let _ = Bullet::install(Box::new(NoPhysics));
+    }
+
+    /// What the vehicles did since the last call.
+    pub(crate) fn take_news(&self) -> Vec<VehicleNews> {
+        std::mem::take(&mut self.events_state.borrow_mut().news)
+    }
+
+    /// Notes where the zombies that may stand around an occupied vehicle
+    /// are, for `SurroundVehicle`.
+    pub(crate) fn note_zombies_around(&self, zombies: &pz_characters::CharacterList<LuaItem>) {
+        let mut around = self.around.borrow_mut();
+        around.clear();
+        let occupied: Vec<VehicleRef> = manager::with_cell_vehicles(|all| {
+            all.iter().filter(|v| v.st().passengers.iter().any(|p| p.character.is_some())).cloned().collect()
+        });
+        if occupied.is_empty() {
+            return;
+        }
+        for z in zombies.iter() {
+            let c = &z.vars;
+            let Some(_) = occupied.iter().find(|v| (v.x() - c.x).abs() < 12.0 && (v.y() - c.y).abs() < 12.0) else {
+                continue;
+            };
+            let target = z.vars.target.and_then(|id| {
+                let p = local_players().into_iter().flatten().find(|p| p.try_borrow().is_ok_and(|p| p.id == id))?;
+                let p = p.try_borrow().ok()?;
+                Some(SurroundTarget { x: p.vars.x, y: p.vars.y, seat: p.path.vehicle.map_or(-1, |_| p.path.vehicle_seat) })
+            });
+            let key = z.mover_id_of().0;
+            around.insert(key, SurroundZombie {
+                key,
+                x: c.x,
+                y: c.y,
+                z: c.z,
+                on_floor: c.on_floor,
+                can_walk: z.zombie.can_walk,
+                dead: z.is_dead(),
+                reused: false,
+                target,
+            });
+        }
+    }
+
+    /// `IsoPlayer.checkVehicleContainers()`, four times a second: the loot
+    /// window is told when the containers of the vehicles next to a player
+    /// are others.
+    fn check_containers_in_reach(&mut self, seconds: f32) {
+        self.reach_check -= seconds;
+        if self.reach_check > 0.0 {
+            return;
+        }
+        self.reach_check = 0.25;
+        for (i, player) in local_players().into_iter().enumerate() {
+            let mut now = Vec::new();
+            if let Some(player) = player {
+                let Some((x, y, z)) = player.try_borrow().ok().map(|p| (p.vars.x, p.vars.y, p.vars.z)) else { continue };
+                let near: Vec<VehicleRef> = manager::with_cell_vehicles(|all| {
+                    all.iter()
+                        .filter(|v| (v.x() - x).abs() < 6.0 && (v.y() - y).abs() < 6.0 && (v.z() - z).abs() < 1.0)
+                        .cloned()
+                        .collect()
+                });
+                let chr = pz_lua_api::bind_character_sim::character_value(&player);
+                for v in near {
+                    for (n, p) in v.parts().iter().enumerate() {
+                        if pz_lua_api::bind_vehicles::seats::can_access_container(&v, p, &chr) {
+                            now.push((v.id(), n as i32));
+                        }
+                    }
+                }
+            }
+            if self.reached[i] != now {
+                self.reached[i] = now;
+                self.events_state.borrow_mut().news.push(VehicleNews::ContainersChanged);
+            }
+        }
+    }
+
+    /// `playPartAnim(part, animId)`.
+    pub(crate) fn play_part_anim(&self, v: &VehicleRef, part: &str, anim: &str) {
+        let key = Rc::as_ptr(v) as usize;
+        if let (Some(entry), Some(part)) = (self.render_store.borrow_mut().models.get_mut(&key), v.part_by_id(part)) {
+            entry.set.play_part_anim(&part, anim);
+        }
+    }
+
+    /// Plays what the vehicles near the players sound like now.
+    pub(crate) fn update_sounds(&mut self, seconds: f32) {
+        let ears: Vec<(f32, f32)> = local_players()
+            .into_iter()
+            .flatten()
+            .filter_map(|p| p.try_borrow().ok().map(|p| (p.vars.x, p.vars.y)))
+            .collect();
+        pz_lua_api::bind_vehicles::workshop::tick_emitters();
+        for v in self.sounds.update(&manager::cell_vehicles(), &ears, seconds) {
+            pz_lua_api::bind_vehicles::seats::horn_noise(&v);
+        }
     }
 
     /// Seats any loaded local player that still has a pending `saved_vehicle`
@@ -1486,17 +1697,9 @@ impl WorldVehicles {
                 .min_by(|(a, _), (b, _)| a.total_cmp(b))
                 .map(|(_, v)| v.clone());
             let Some(v) = best else { continue };
-            let passenger = Rc::new(EnginePlayerPassenger {
-                character: player.clone(),
-            });
-            if v.set_passenger(seat, Some(passenger), pz_vehicles::jmath::Vector3f::default()) {
+            if pz_lua_api::bind_vehicles::seats::enter(&v, seat, &player) {
                 if sv.running && !v.is_engine_running() {
                     v.engine_do_running();
-                }
-                self.seated_players[idx] = Some((v.clone(), seat));
-                if let Ok(mut c) = player.try_borrow_mut() {
-                    c.saved_vehicle = None;
-                    c.environment.in_vehicle = true;
                 }
                 seated += 1;
             }
@@ -1505,13 +1708,9 @@ impl WorldVehicles {
     }
 
     /// Reads the live [`SeatedVehicleEnv`] for local player `player_idx` if
-    /// seated in a live runtime vehicle; clears stale seat tracking otherwise.
-    pub fn seated_vehicle_env(&mut self, player_idx: usize) -> Option<SeatedVehicleEnv> {
-        let (v, seat) = self.seated_players.get(player_idx)?.as_ref()?.clone();
-        if !manager::cell_contains(&v) || v.character(seat).is_none() {
-            self.seated_players[player_idx] = None;
-            return None;
-        }
+    /// seated in a live runtime vehicle.
+    pub fn seated_vehicle_env(&self, player_idx: usize) -> Option<SeatedVehicleEnv> {
+        let (v, seat) = local_player_seat(player_idx)?;
         let has_roof = v.script_passenger(seat, |p| p.has_roof).unwrap_or(true);
         let windshield_destroyed = v.part_by_id("Windshield").is_some_and(|w| {
             let st = w.st();
@@ -1538,12 +1737,8 @@ impl WorldVehicles {
     /// Writes `saved_vehicle` back onto any currently seated local player so
     /// `PlayerDB` persists their seat, vehicle coordinates, and engine state.
     pub fn sync_saved_vehicles_for_save(&self) {
-        for (idx, slot) in self.seated_players.iter().enumerate() {
-            let Some((v, seat)) = slot.as_ref() else { continue };
-            let seat = *seat;
-            if !manager::cell_contains(v) || v.character(seat).is_none() {
-                continue;
-            }
+        for idx in 0..4 {
+            let Some((v, seat)) = local_player_seat(idx) else { continue };
             let Some(player) = pz_lua_api::bind_players::player(idx) else {
                 continue;
             };
@@ -1725,10 +1920,15 @@ impl IsoWorld {
 
     /// Per-frame vehicle physics, vehicle/driver updates, animations and
     /// `VirtualVehicleManager` tick.
-    pub fn update_vehicles(&mut self, lua: &mut LuaManager, sim: &FrameSim) {
+    pub fn update_vehicles(
+        &mut self,
+        lua: &mut LuaManager,
+        sim: &FrameSim,
+    ) -> pz_characters::character::state::StateResult<()> {
         let Some(mut wv) = self.vehicles_runtime.take() else {
-            return;
+            return Ok(());
         };
+        wv.note_zombies_around(&self.zombies);
         let sp_rc = self.sprites.clone();
         wv.process_pending_chunks(lua, sp_rc.as_ref());
         let save_tables = self.save_tables.clone();
@@ -1766,7 +1966,9 @@ impl IsoWorld {
                 None,
             );
         }
+        wv.update_sounds(sim.realworld_seconds);
         self.vehicles_runtime = Some(wv);
+        self.vehicle_contacts(lua, sim)
     }
 
     /// Queues all active `VirtualVehicleManager` rows onto the streamer during
@@ -1813,5 +2015,11 @@ impl IsoWorld {
     }
 }
 
+mod contact;
+mod sounds;
+mod thump;
+pub(crate) use thump::{aim_of, thump, thump_info};
+#[cfg(test)]
+mod contact_tests;
 #[cfg(test)]
 mod tests;

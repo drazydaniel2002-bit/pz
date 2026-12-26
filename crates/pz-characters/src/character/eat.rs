@@ -75,4 +75,58 @@ impl<I: 'static> GameCharacter<I> {
         self.just_ate_food(sm, chars, ctx, food, pct, use_utensil)?;
         Ok(Some(pct))
     }
+
+    /// `DrinkFluid(container, percentage)`: what the litres drunk do to the
+    /// character. The caller has taken them out of the container.
+    ///
+    /// The stats, the nutrition and the alcohol follow the food rules above;
+    /// the poison is the fluid's own `poison` property times what was drunk.
+    pub fn drink_fluid(
+        &mut self,
+        sm: &ScriptManager,
+        chars: &Characters,
+        ctx: &dyn SimContext,
+        drunk: &pz_entity::fluids::FluidConsume,
+    ) -> ScriptResult {
+        let p = &drunk.properties;
+        let stat = |name: &str| Self::stat_ref_pub(chars, name);
+        for (name, change) in [
+            ("THIRST", p.thirst_change),
+            ("HUNGER", p.hunger_change),
+            ("ENDURANCE", p.endurance_change),
+            ("STRESS", p.stress_change),
+            ("FATIGUE", p.fatigue_change),
+            ("UNHAPPINESS", p.unhappy_change),
+        ] {
+            self.stats.add(&stat(name)?, change);
+        }
+        if let Some(n) = self.nutrition.as_mut() {
+            n.set_calories(n.calories() + p.calories);
+            n.set_carbohydrates(n.carbohydrates() + p.carbohydrates);
+            n.set_proteins(n.proteins() + p.proteins);
+            n.set_lipids(n.lipids() + p.lipids);
+        }
+        self.body_damage.pain_reduction += p.pain_reduction;
+        self.body_damage.cold_reduction += p.flu_reduction;
+        let sickness = stat("FOOD_SICKNESS")?;
+        if p.food_sickness_change > 0 {
+            self.stats.add(&sickness, p.food_sickness_change as f32);
+        } else if p.food_sickness_change < 0
+            && self.stats.is_above_minimum(&sickness)
+            && self.effective_edible_buff_timer <= 0.0
+        {
+            let cure = p.food_sickness_change.abs() as f32;
+            self.stats.remove(&sickness, cure);
+            self.stats.remove(&stat("POISON")?, cure);
+            self.effective_edible_buff_timer = ctx.rand_next_float(120.0, 230.0);
+        }
+        if p.poison > 0.0 {
+            let part = if self.has_trait(sm, "IRON_GUT")? { 0.5 } else { 1.0 };
+            self.stats.add(&stat("POISON")?, p.poison * part);
+        }
+        if p.alcohol > 0.0 {
+            self.just_drank_booze_fluid(chars, p.alcohol)?;
+        }
+        Ok(())
+    }
 }

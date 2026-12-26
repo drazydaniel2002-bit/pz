@@ -289,7 +289,7 @@ impl BaseVehicle {
             ControlState::NoControl
         };
         if state != ControlState::NoControl {
-            env::events().event("SetCurrentGameSpeed 1");
+            env::events().vehicle_event(self, "SetCurrentGameSpeed 1");
         }
         match state {
             ControlState::NoControl => self.control_no_control(),
@@ -391,7 +391,7 @@ impl BaseVehicle {
         });
         self.st_mut().throttle = 0.0;
         if by.driver().is_none() && self.driver().is_some() {
-            env::events().event("addPointConstraint");
+            env::events().vehicle_event(self, "addPointConstraint");
             return;
         }
         self.controller_check_should_be_active();

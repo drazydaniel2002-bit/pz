@@ -63,7 +63,7 @@ impl pz_world_states::StatesEngine for QueryEngine {
 
 /// Read-only character-state queries against the current world, including
 /// the sprite properties and barricades on either side of a window.
-fn with_query_world<T>(f: impl FnOnce(&pz_world_states::StatesWorldAdapter<'_>) -> LuaResult<T>) -> LuaResult<T> {
+pub(crate) fn with_query_world<T>(f: impl FnOnce(&pz_world_states::StatesWorldAdapter<'_>) -> LuaResult<T>) -> LuaResult<T> {
     let sprites = crate::bind_sprites::manager()?;
     let mut sprites = sprites.try_borrow_mut().map_err(|_| borrowed("IsoSpriteManager"))?;
     crate::bind_world::with_world_state_cell(|w| {

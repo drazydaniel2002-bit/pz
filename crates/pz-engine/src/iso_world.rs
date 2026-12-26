@@ -287,6 +287,10 @@ pub struct IsoWorld {
     pub models: Option<crate::world_models::WorldModels>,
     /// Bullet physics, runtime vehicles and vehicle rendering state.
     pub vehicles_runtime: Option<crate::world_vehicles::WorldVehicles>,
+    /// A body was hit by a vehicle a moment ago.
+    pub(crate) vehicle_hits_pending: bool,
+    /// A siren drew zombies on the last tick.
+    pub(crate) siren_heard: bool,
     /// Bullet ragdoll scripts, builder and active simulation tracking.
     pub ragdolls: Option<crate::world_ragdolls::WorldRagdolls>,
     /// Errors of steps that failed without stopping the load (the
@@ -434,6 +438,8 @@ impl IsoWorld {
             floor_session: None,
             models: None,
             vehicles_runtime: None,
+            vehicle_hits_pending: false,
+            siren_heard: false,
             ragdolls: None,
             errors: Vec::new(),
         }

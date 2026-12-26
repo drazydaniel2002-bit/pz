@@ -24,8 +24,14 @@ fn fresh_lua(game_dir: &Path, cache_dir: &Path) -> LuaManager {
     lua
 }
 
-fn minimal_vehicle_script_manager() -> Rc<ScriptManager> {
+pub(super) fn minimal_vehicle_script_manager() -> Rc<ScriptManager> {
     let sm = ScriptManager::new();
+    add_test_sedan(&sm);
+    Rc::new(sm)
+}
+
+/// `Base.TestSedan`.
+pub(super) fn add_test_sedan(sm: &ScriptManager) {
     sm.parse_script(
         pz_scripts::script_type::ScriptLoadMode::Init,
         r#"
@@ -63,6 +69,7 @@ fn minimal_vehicle_script_manager() -> Rc<ScriptManager> {
                 frontEndHealth = 150,
                 rearEndHealth = 150,
                 seats = 4,
+                sound { horn = VehicleHornTest, }
                 wheel FrontLeft {
                     front = true,
                     offset = 0.3600 -0.2600 0.6800,
@@ -87,6 +94,21 @@ fn minimal_vehicle_script_manager() -> Rc<ScriptManager> {
                     radius = 0.15f,
                     width = 0.2f,
                 }
+                passenger FrontLeft {
+                    hasRoof = true,
+                    position inside {
+                        offset = 0.2000 0.1000 0.1000,
+                        rotate = 0.0000 0.0000 0.0000,
+                    }
+                    position outside {
+                        offset = 0.8000 -0.2600 0.1000,
+                        rotate = 0.0000 -90.0000 0.0000,
+                        area = SeatFrontLeft,
+                    }
+                }
+                part Engine {
+                    area = Engine,
+                }
                 part HeadlightLeft {
                     area = Engine,
                     lua {
@@ -101,8 +123,7 @@ fn minimal_vehicle_script_manager() -> Rc<ScriptManager> {
     sm.get_module("Base")
         .unwrap()
         .bucket(ScriptType::Vehicle)
-        .load_scripts(&sm, pz_scripts::script_type::ScriptLoadMode::Init);
-    Rc::new(sm)
+        .load_scripts(sm, pz_scripts::script_type::ScriptLoadMode::Init);
 }
 
 #[test]
@@ -541,6 +562,7 @@ fn saved_vehicle_seating_populates_env_and_round_trips_for_save() {
         (0, 0, 13),
     );
     // Re-add vehicle after init's reset.
+    manager::id_map_put(12, &v);
     manager::cell_add(&v);
     manager::process_add_vehicles();
 

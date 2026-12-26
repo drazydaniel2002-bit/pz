@@ -126,6 +126,11 @@ pub fn render_square(
         ro.id = o.id;
         ro.render_y_offset = o.render_y_offset;
         ro.tint = [o.tint_r, o.tint_g, o.tint_b];
+        if let Some(custom) = o.custom_color {
+            for (t, c) in ro.tint.iter_mut().zip(custom) {
+                *t *= c;
+            }
+        }
         ro.container_count = o.container_count() as u32;
         if !world_item {
             for attached in o.attached_anim_sprite.iter().flatten() {

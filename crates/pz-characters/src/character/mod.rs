@@ -72,6 +72,7 @@ pub mod timed_action;
 pub mod grapple;
 pub mod outline;
 pub mod update;
+pub mod vehicles;
 pub mod xp;
 pub mod zombie;
 

@@ -24,6 +24,7 @@ pub fn reset_session_bindings() {
     crate::bind_tutorial_manager::reset_session_handles();
     crate::bind_line_drawer::reset_session_handles();
     crate::bind_global_extra::reset_session_handles();
+    crate::bind_everyday_globals::reset_session_handles();
     crate::bind_global_gameplay::reset_session_handles();
     crate::bind_spawn_debugger::reset_session_handles();
     crate::bind_ambient_audio::reset_session_handles();

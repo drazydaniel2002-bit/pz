@@ -77,7 +77,7 @@ mod direction_tests;
 #[cfg(test)]
 mod grapple_tests;
 mod climb;
-mod control;
+pub(crate) mod control;
 mod crafting_surface;
 pub(crate) mod everyday;
 mod sleeping;

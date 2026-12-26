@@ -79,6 +79,9 @@ pub struct IsoGridSquare {
     pub moving_objects: Vec<i32>,
     /// `table` (square mod data).
     pub mod_data: Option<LuaTable>,
+    /// Once Lua has asked for it, this is the only state and `mod_data` is
+    /// empty (see [`crate::object_mod_data`]).
+    pub runtime_mod_data: Option<crate::object_mod_data::LiveModData>,
     pub overlay_done: bool,
     pub have_sheet_rope: bool,
     /// `isSeen(playerIndex)` for the four local players.
@@ -161,7 +164,13 @@ impl IsoGridSquare {
                 (self.x, self.y),
             ),
             moving_objects: Vec::new(),
-            mod_data: self.mod_data.clone(),
+            mod_data: match &self.runtime_mod_data {
+                Some(crate::object_mod_data::LiveModData(live)) => {
+                    pz_inventory::moddata::live_to_archive(live).ok().filter(|t| !t.is_empty())
+                }
+                None => self.mod_data.clone(),
+            },
+            runtime_mod_data: None,
             overlay_done: self.overlay_done,
             have_sheet_rope: self.have_sheet_rope,
             seen: self.seen,
@@ -207,6 +216,7 @@ impl IsoGridSquare {
             static_moving: Default::default(),
             moving_objects: Vec::new(),
             mod_data: None,
+            runtime_mod_data: None,
             overlay_done: false,
             have_sheet_rope: false,
             seen: [false; 4],

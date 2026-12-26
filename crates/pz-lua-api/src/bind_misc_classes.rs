@@ -1144,6 +1144,20 @@ impl LuaObject for Vector2 {
     }
 }
 
+impl Vector2 {
+    /// Writes into the vector the call was given, or makes one.
+    pub(crate) fn out(into: &Value, x: f32, y: f32) -> Value {
+        if let Value::Object(o) = into {
+            if let Some(v) = o.as_any().downcast_ref::<Vector2>() {
+                v.x.set(x);
+                v.y.set(y);
+                return into.clone();
+            }
+        }
+        Value::Object(Rc::new(Vector2::new(x, y)))
+    }
+}
+
 /// `PZMath.wrap(val, range)`.
 fn wrap_range(val: f32, range: f32) -> f32 {
     if range <= 0.0 {

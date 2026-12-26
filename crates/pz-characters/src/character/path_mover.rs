@@ -53,6 +53,8 @@ pub struct PathMoverState {
     pub moving_square: Option<(i32, i32, i32)>,
     /// `getVehicle()` by id.
     pub vehicle: Option<i16>,
+    /// The seat in it.
+    pub vehicle_seat: i32,
     /// `getSitOnFurnitureDirection()`.
     pub sit_on_furniture_direction: Option<IsoDirections>,
     /// `IsoPlayer.timeSinceCloseDoor`.

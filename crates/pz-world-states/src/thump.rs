@@ -58,7 +58,7 @@ impl StatesWorldAdapter<'_> {
     }
 
     /// Pin the actual object allocation independently of its square's guard.
-    pub(crate) fn object_ref(&self, r: ObjectRef) -> Option<IsoObjectRef> {
+    pub fn object_ref(&self, r: ObjectRef) -> Option<IsoObjectRef> {
         self.find(r).map(|(_, object)| object)
     }
 
@@ -106,7 +106,7 @@ impl StatesWorldAdapter<'_> {
     // ---- barricades ----
 
     /// `IsoBarricade.GetBarricadeOnSquare(square, dir)`.
-    fn barricade_on(&self, sq: Option<&IsoGridSquare>, dir: IsoDirections) -> Option<ObjectRef> {
+    pub(crate) fn barricade_on(&self, sq: Option<&IsoGridSquare>, dir: IsoDirections) -> Option<ObjectRef> {
         let sq = sq?;
         sq.special_objects.iter().find_map(|&id| {
             let o = sq.objects[sq.object_index(id)?].borrow();
@@ -163,7 +163,7 @@ impl StatesWorldAdapter<'_> {
     }
 
     /// `IsoBarricade.GetBarricadeForCharacter(obj, chr)`.
-    pub(crate) fn barricade_for_character(
+    pub fn barricade_for_character(
         &self,
         sq: &IsoGridSquare,
         north: bool,
@@ -177,7 +177,7 @@ impl StatesWorldAdapter<'_> {
     }
 
     /// `IsoBarricade.GetBarricadeOppositeCharacter(obj, chr)`.
-    fn barricade_opposite_character(
+    pub fn barricade_opposite_character(
         &self,
         sq: &IsoGridSquare,
         north: bool,
@@ -193,7 +193,7 @@ impl StatesWorldAdapter<'_> {
     // ---- window and frame queries ----
 
     /// `IsoWindow.isInvincible()`.
-    pub(crate) fn window_invincible(&self, sq: &IsoGridSquare, o: &IsoObject, north: bool) -> bool {
+    pub fn window_invincible(&self, sq: &IsoGridSquare, o: &IsoObject, north: bool) -> bool {
         let env = self.env();
         if !env.sq_has(sq, "makeWindowInvincible") {
             return false;
@@ -361,7 +361,7 @@ impl StatesWorldAdapter<'_> {
         })
     }
 
-    fn breakable(&self, o: &IsoObject) -> bool {
+    pub(crate) fn breakable(&self, o: &IsoObject) -> bool {
         self.env()
             .sprite_name(&o)
             .is_some_and(|n| self.engine.is_breakable_fence(&n))
@@ -538,7 +538,7 @@ impl StatesWorldAdapter<'_> {
 
     /// `getSoundPrefix()` of a door or thumpable: the closed sprite's
     /// `DoorSound`, else `WoodDoor`.
-    pub(crate) fn sound_prefix(&self, o: &IsoObject) -> String {
+    pub fn sound_prefix(&self, o: &IsoObject) -> String {
         let closed = match &o.kind {
             ObjectKind::Door(d) => d.closed_sprite,
             ObjectKind::Thumpable(t) => t.closed_sprite,
@@ -927,7 +927,7 @@ impl StatesWorldAdapter<'_> {
         };
         if t.zombie {
             if t.cognition == 1 && !open && !self.locked_out(t, locked) {
-                self.engine.toggle_door(self.cell, r, t.id);
+                self.zombie_opens_door(r, t);
                 match door(self) {
                     Some((true, _, _)) | None => return,
                     _ => {}
@@ -937,7 +937,7 @@ impl StatesWorldAdapter<'_> {
                 self.engine.client_thump_hit(t.id, ThumpTarget::Object(r));
                 return;
             }
-            let tot = self.engine.surrounding_thumpers(t);
+            let tot = self.surrounding_thumpers(t);
             if tot >= 2 {
                 self.door_damage(r, t.strength);
                 if self.settings.lore_strength == 1 {
@@ -983,7 +983,7 @@ impl StatesWorldAdapter<'_> {
         drop(o);
         if t.zombie {
             if t.cognition == 1 && is_door && !open && !locked {
-                self.engine.toggle_door(self.cell, r, t.id);
+                self.zombie_opens_door(r, t);
                 return;
             }
             if self.settings.client {
@@ -991,7 +991,7 @@ impl StatesWorldAdapter<'_> {
                 self.sound(Some(t.id), r, 20, 20, 15.0);
                 return;
             }
-            let total = self.engine.surrounding_thumpers(t);
+            let total = self.surrounding_thumpers(t);
             let amount = if total >= thump_dmg {
                 1
             } else {
@@ -1037,7 +1037,7 @@ impl StatesWorldAdapter<'_> {
                 return;
             }
             if breakable {
-                let dir = self.break_dir(r, t);
+                let dir = self.break_dir(r, (t.x, t.y));
                 self.destroy_fence(r, dir);
                 return;
             }
@@ -1066,21 +1066,22 @@ impl StatesWorldAdapter<'_> {
     }
 
     /// The `dirBreak` of a broken fence.
-    fn break_dir(&self, r: ObjectRef, t: &Thumper) -> IsoDirections {
+    /// The way a fence falls when hit from `(x, y)`.
+    pub(crate) fn break_dir(&self, r: ObjectRef, (x, y): (f32, f32)) -> IsoDirections {
         let env = self.env();
         let f = &self.sprites.tables.flag;
         let (n, w) = self.find(r).map_or((false, false), |(_, o)| {
             env.props(&o.borrow())
                 .map_or((false, false), |p| (p.has(f.collideN), p.has(f.collideW)))
         });
-        let ns = if t.y >= r.y as f32 {
+        let ns = if y >= r.y as f32 {
             IsoDirections::N
         } else {
             IsoDirections::S
         };
         if n && w || n {
             ns
-        } else if t.x >= r.x as f32 {
+        } else if x >= r.x as f32 {
             IsoDirections::W
         } else {
             IsoDirections::E
@@ -1190,7 +1191,7 @@ impl StatesWorldAdapter<'_> {
     }
 
     /// `IsoWindow.smashWindow(false, doAlarm)`.
-    pub(crate) fn smash_window(&mut self, r: ObjectRef, do_alarm: bool) {
+    pub fn smash_window(&mut self, r: ObjectRef, do_alarm: bool) {
         let Some((sq_owner, o_owner)) = self.find(r) else {
             return;
         };
@@ -1402,7 +1403,7 @@ impl StatesWorldAdapter<'_> {
     }
 
     /// `IsoBarricade.chooseSprite()`.
-    fn barricade_choose_sprite(&mut self, r: ObjectRef) {
+    pub(crate) fn barricade_choose_sprite(&mut self, r: ObjectRef) {
         let Some(b_owner) = self.object_ref(r) else {
             return;
         };
@@ -1431,7 +1432,7 @@ impl StatesWorldAdapter<'_> {
         let breakable = self.breakable(&o);
         drop(o);
         if t.zombie {
-            let total = self.engine.surrounding_thumpers(t);
+            let total = self.surrounding_thumpers(t);
             let amount = if total >= 8 {
                 1
             } else {
@@ -1452,13 +1453,13 @@ impl StatesWorldAdapter<'_> {
             self.sound(None, r, 10, 20, 15.0);
             *out = Some(None);
             if breakable {
-                let dir = self.break_dir(r, t);
+                let dir = self.break_dir(r, (t.x, t.y));
                 self.destroy_fence(r, dir);
                 return;
             }
             self.engine.play_sound(t.id, "BreakObject", Some(r));
             if let Some(o) = self.object_ref(r) {
-                self.engine.dump_contents((r.x, r.y, r.z), &o);
+                self.dump_contents((r.x, r.y, r.z), &o);
             }
             self.remove_object(r, false);
         }
@@ -1519,17 +1520,16 @@ impl StatesWorldAdapter<'_> {
         } else {
             let n = self.engine.rand().next(2) + 1;
             for _ in 0..n {
-                self.engine.add_world_item(p, "Base.Plank", 0.0, 0.0, None);
+                self.drop_new_item(p, "Base.Plank", 0.0, 0.0, None);
             }
         }
-        self.engine
-            .add_world_item(p, "Base.Doorknob", 0.0, 0.0, Some(key));
+        self.drop_new_item(p, "Base.Doorknob", 0.0, 0.0, Some(key));
         let hinges = self.engine.rand().next(3);
         for _ in 0..hinges {
-            self.engine.add_world_item(p, "Base.Hinge", 0.0, 0.0, None);
+            self.drop_new_item(p, "Base.Hinge", 0.0, 0.0, None);
         }
         if has_curtain {
-            self.engine.add_world_item(p, "Base.Sheet", 0.0, 0.0, None);
+            self.drop_new_item(p, "Base.Sheet", 0.0, 0.0, None);
         }
         self.remove_object(r, true);
     }
@@ -1562,7 +1562,7 @@ impl StatesWorldAdapter<'_> {
         let item = |s: &mut Self, name: &str| {
             let x = s.engine.rand().next_float_range(0.0, 0.5);
             let y = s.engine.rand().next_float_range(0.0, 0.5);
-            s.engine.add_world_item(p, name, x, y, None);
+            s.drop_new_item(p, name, x, y, None);
         };
         if has("Wood") {
             item(self, "Base.UnusableWood");
@@ -1592,13 +1592,22 @@ impl StatesWorldAdapter<'_> {
         let o = o_owner.borrow();
         drop(o);
         let o = self.object_ref(r).expect("located object");
-        self.engine.dump_contents((r.x, r.y, r.z), &o);
+        self.dump_contents((r.x, r.y, r.z), &o);
         self.with_object_mut(r, |o| {
             if let ObjectKind::Thumpable(t) = &mut o.kind {
                 t.health = 0;
             }
         });
         self.remove_object(r, true);
+    }
+
+    /// A door or a built thing gives way, its other halves with it.
+    pub fn destroy_from_outside(&mut self, r: ObjectRef) {
+        self.force_awake_at(r);
+        if self.destroy_double_door(r) || self.destroy_garage_door(r) {
+            return;
+        }
+        self.destroy_any(r);
     }
 
     fn destroy_any(&mut self, r: ObjectRef) {
@@ -1636,11 +1645,11 @@ impl StatesWorldAdapter<'_> {
         }
     }
 
-    fn double_door_index(&self, r: ObjectRef) -> i32 {
+    pub fn double_door_index(&self, r: ObjectRef) -> i32 {
         self.multi_door_index(r, "DoubleDoor", 8, 4)
     }
 
-    fn garage_door_index(&self, r: ObjectRef) -> i32 {
+    pub fn garage_door_index(&self, r: ObjectRef) -> i32 {
         self.multi_door_index(r, "GarageDoor", 6, 3)
     }
 
@@ -1672,7 +1681,7 @@ impl StatesWorldAdapter<'_> {
     }
 
     /// `IsoDoor.getDoubleDoorObject(obj, index)`.
-    fn double_door_object(&self, r: ObjectRef, index: i32) -> Option<ObjectRef> {
+    pub fn double_door_object(&self, r: ObjectRef, index: i32) -> Option<ObjectRef> {
         let me = self.double_door_index(r);
         if me == -1 || index <= 0 {
             return None;
@@ -1693,6 +1702,25 @@ impl StatesWorldAdapter<'_> {
         self.same_class_at(r, p, north, &|s, c| s.double_door_index(c) == index)
     }
 
+    /// The squares of a double door's four parts, closed and open, in the
+    /// order of the parts. `None` for any other object.
+    pub(crate) fn double_door_squares(&self, r: ObjectRef) -> Option<([(i32, i32, i32); 4], [(i32, i32, i32); 4])> {
+        let me = self.double_door_index(r);
+        if me == -1 {
+            return None;
+        }
+        let (north, open) = door_like(&self.find(r)?.1.borrow())?;
+        let (closed, opened) = if north {
+            ((DD_NORTH_CLOSED_X, DD_NORTH_CLOSED_Y), (DD_NORTH_OPEN_X, DD_NORTH_OPEN_Y))
+        } else {
+            ((DD_WEST_CLOSED_X, DD_WEST_CLOSED_Y), (DD_WEST_OPEN_X, DD_WEST_OPEN_Y))
+        };
+        let now = if open { opened } else { closed };
+        let (fx, fy) = (r.x - now.0[me as usize - 1], r.y - now.1[me as usize - 1]);
+        let squares = |(x, y): ([i32; 4], [i32; 4])| std::array::from_fn(|i| (fx + x[i], fy + y[i], r.z));
+        Some((squares(closed), squares(opened)))
+    }
+
     /// `IsoDoor.destroyDoubleDoor(obj)`.
     fn destroy_double_door(&mut self, r: ObjectRef) -> bool {
         let i = self.double_door_index(r);
@@ -1710,7 +1738,7 @@ impl StatesWorldAdapter<'_> {
     }
 
     /// `IsoDoor.getGarageDoorPrev(obj)` / `getGarageDoorNext(obj)`.
-    fn garage_neighbour(&self, r: ObjectRef, next: bool) -> Option<ObjectRef> {
+    pub fn garage_neighbour(&self, r: ObjectRef, next: bool) -> Option<ObjectRef> {
         let me = self.garage_door_index(r);
         if me == -1 || (!next && me == 1) || (next && me == 3) {
             return None;

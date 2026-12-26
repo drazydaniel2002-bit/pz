@@ -308,6 +308,7 @@ impl<I: 'static> GameCharacter<I> {
                 t.z = o.vars.z;
                 t.on_floor = o.vars.on_floor;
                 t.in_vehicle = o.path.vehicle.is_some();
+                let seat = o.path.vehicle.map(|v| (v, o.path.vehicle_seat));
                 t.reanimated_corpse = o.seen.reanimated_corpse.is_some();
                 t.ghost = o.is_player() && o.is_ghost_mode(cx.ctx);
                 t.zombies_dont_attack = o.cheats.is_set(cx.ctx, "ZOMBIES_DONT_ATTACK");
@@ -323,6 +324,13 @@ impl<I: 'static> GameCharacter<I> {
                     t.side_of_staircase = ((a.0 == b.0 - 1 || a.0 == b.0 + 1) && (stairs_n(a) || stairs_n(b)))
                         || ((a.1 == b.1 - 1 || a.1 == b.1 + 1) && (stairs_w(a) || stairs_w(b)));
                 }
+                if let Some((vehicle, seat)) = seat {
+                    let at = (self.vars.x, self.vars.y, self.vars.z);
+                    let v = cx.world.vehicle_attack_view(vehicle, seat, at);
+                    t.vehicle_adjacent = v.adjacent;
+                    t.small_vehicle = v.small;
+                    t.passenger_exposed = v.exposed;
+                }
                 t.lunge_blocked =
                     cx.world.line_clear_collide(self.vars.x, self.vars.y, t.x, t.y, fastfloor(self.vars.z), Some(id), LCC_CLOSE_TO_WALLS);
             }
@@ -334,6 +342,8 @@ impl<I: 'static> GameCharacter<I> {
                 Some(sq) => self.dist_to_squared_xy(sq.0 as f32 + 0.5, sq.1 as f32 + 0.5) > 9.0,
             };
         }
+        t.under_vehicle =
+            self.vars.crawling && cx.world.under_vehicle((self.vars.x, self.vars.y, self.vars.z));
         t.get_up_from_crawl = self.should_get_up_from_crawl(cx);
         t.turn_direction = self.turn_direction(&t, cx);
         self.zombie.target_view = t;

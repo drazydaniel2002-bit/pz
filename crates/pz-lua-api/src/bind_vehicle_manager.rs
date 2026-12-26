@@ -189,6 +189,12 @@ fn vehicle_id_of(c: &mut pz_kahlua::NativeCall<'_>, v: &Value) -> Option<i16> {
     pz_kahlua::exec::raw_tonumber(&res).map(|n| n as i16)
 }
 
+/// Every vehicle of the loaded map.
+pub(crate) fn vehicle_list() -> Value {
+    let items: Vec<Value> = ID_MAP.with(|m| m.borrow().by_id.values().cloned().collect());
+    Value::Object(Rc::new(JavaList::new(items)))
+}
+
 pub fn register(thread: &mut Thread) {
     register_vehicle_id_map(thread);
     register_vehicle_manager(thread);
@@ -284,8 +290,7 @@ fn register_vehicle_manager(thread: &mut Thread) {
         Ok(c.push(val))
     });
     cls.method("getVehicles", |c| {
-        let items: Vec<Value> = ID_MAP.with(|m| m.borrow().by_id.values().cloned().collect());
-        Ok(c.push(Value::Object(Rc::new(JavaList::new(items)))))
+        Ok(c.push(vehicle_list()))
     });
     cls.method("removeFromWorld", |c| {
         let veh = c.arg(1);

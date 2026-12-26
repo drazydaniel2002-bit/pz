@@ -188,7 +188,7 @@ fn start_fire_on_square(
     Ok(Some(handle))
 }
 
-fn remove_all_fires_on(x: i32, y: i32, z: i32) {
+pub(crate) fn remove_all_fires_on(x: i32, y: i32, z: i32) {
     let removed_ids: Vec<u32> = with_world(|w| {
         let Some(cell) = w.cell.as_mut() else {
             return Vec::new();

@@ -303,6 +303,11 @@ pub fn mouse_is_button_down_ui_check(n: i32) -> bool {
     }
 }
 
+/// `GameKeyboard.doLuaKeyPressed`: whether key presses reach Lua.
+pub(crate) fn set_do_lua_key_pressed(on: bool) {
+    GK.with(|g| g.borrow_mut().do_lua_key_pressed = on);
+}
+
 /// `GameKeyboard.down` (`None` before the first update), `lastDown` and
 /// `doLuaKeyPressed`, for readers outside Lua (`pz-player-input`).
 pub fn game_keyboard_state() -> (Option<Vec<bool>>, Vec<bool>, bool) {

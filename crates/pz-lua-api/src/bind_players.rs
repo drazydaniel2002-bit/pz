@@ -187,7 +187,7 @@ pub fn reset() {
     set_num_players(1);
 }
 
-fn player_value(p: Option<LuaGameCharacterRef>) -> Value {
+pub(crate) fn player_value(p: Option<LuaGameCharacterRef>) -> Value {
     p.map(|p| character_value(&p)).unwrap_or_default()
 }
 

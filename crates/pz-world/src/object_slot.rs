@@ -67,7 +67,7 @@ thread_local! {
 /// object bound to its allocation says so: [`outlined_squares`] looks at
 /// those objects only.
 pub fn outline_changed(object: &IsoObjectRef) {
-    if object.try_borrow().is_ok_and(|o| !o.outline.is_any()) {
+    if object.try_borrow().is_ok_and(|o| !o.outline.is_shown_any()) {
         return;
     }
     OUTLINED.with_borrow_mut(|list| {
@@ -89,7 +89,7 @@ pub fn outlined_squares(player: usize) -> Option<rustc_hash::FxHashSet<(i32, i32
                 known = false;
                 return true;
             };
-            if o.outline.is_on(player, true) {
+            if o.outline.shown(player, true).is_some() {
                 match o.square_slot().and_then(|sq| sq.try_borrow().ok()) {
                     Some(sq) => {
                         squares.insert((sq.x, sq.y, sq.z));
@@ -97,7 +97,7 @@ pub fn outlined_squares(player: usize) -> Option<rustc_hash::FxHashSet<(i32, i32
                     None => known = false,
                 }
             }
-            o.outline.is_any()
+            o.outline.is_shown_any()
         });
         known.then_some(squares)
     })
@@ -117,7 +117,7 @@ impl ObjectSlot {
     /// require the guard-free host coordinator at their real call sites.
     pub fn try_new(mut object: IsoObject) -> Result<Self, ObjectBindingFailure> {
         let native_class = object.kind.native_class_name();
-        let (stands_alone, outlined) = (stands_alone(&object), object.outline.is_any());
+        let (stands_alone, outlined) = (stands_alone(&object), object.outline.is_shown_any());
         if object.components.is_bound() {
             let object = Rc::new(RefCell::new(object));
             observe_object(&object, native_class);

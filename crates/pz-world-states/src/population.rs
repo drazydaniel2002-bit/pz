@@ -131,3 +131,51 @@ pub fn population_host<'a, 'r, 'w, I: 'static>(
         zombies,
     )
 }
+
+/// `PolygonalMap2.lineClearCollide(x1, y1, x2, y2, z, vehicle, ignoreDoors,
+/// closeToWalls)` over the cell and its vehicles, `ignore` (the asking
+/// vehicle) left out: true when something blocks the line. `None` when the
+/// sprites define no square bits.
+#[allow(clippy::too_many_arguments)]
+pub fn vehicle_line_blocked(
+    cell: &pz_world::IsoCell,
+    sprites: &pz_world::IsoSpriteManager,
+    meta: &pz_world::IsoMetaGrid,
+    (x1, y1): (f32, f32),
+    (x2, y2): (f32, f32),
+    z: i32,
+    ignore: i16,
+    ignore_doors: bool,
+    close_to_walls: bool,
+) -> Option<bool> {
+    let hooks = ObjectHooks::new(cell, sprites);
+    let bits = SquareBits::new(sprites, meta, cell, &hooks).ok()?;
+    let vehicles = CellVehicles(cell);
+    let map = MainThreadMap::new(&bits, &vehicles);
+    Some(LineClearCollideMain::new(&map).line_clear_collide(
+        x1,
+        y1,
+        x2,
+        y2,
+        z,
+        Some(ignore),
+        ignore_doors,
+        close_to_walls,
+    ))
+}
+
+/// `PolygonalMap2.canStandAt(x, y, z, vehicle, false, false)`.
+pub fn vehicle_can_stand_at(
+    cell: &pz_world::IsoCell,
+    sprites: &pz_world::IsoSpriteManager,
+    meta: &pz_world::IsoMetaGrid,
+    (x, y): (f32, f32),
+    z: i32,
+    ignore: i16,
+) -> Option<bool> {
+    let hooks = ObjectHooks::new(cell, sprites);
+    let bits = SquareBits::new(sprites, meta, cell, &hooks).ok()?;
+    let vehicles = CellVehicles(cell);
+    let map = MainThreadMap::new(&bits, &vehicles);
+    Some(LineClearCollideMain::new(&map).can_stand_at(x, y, z, Some(ignore), false, false))
+}

@@ -19,6 +19,7 @@ pub mod bind_body_damage;
 pub mod bind_character_sim;
 pub mod bind_eat;
 pub mod bind_fish_school;
+pub mod bind_everyday_globals;
 pub mod bind_evolved_recipe;
 pub mod bind_cheat_type;
 pub mod bind_characters;
@@ -56,6 +57,7 @@ pub mod bind_item_container;
 pub mod bind_dead_body;
 pub mod bind_world_object;
 pub mod bind_climb;
+pub mod bind_openings;
 pub mod contextual_action;
 pub(crate) mod bind_item_age;
 pub mod bind_item_name;
@@ -87,6 +89,8 @@ pub mod bind_seating;
 pub mod bind_improved_fog;
 pub mod bind_fixing;
 pub mod bind_halo_text;
+pub mod stand_ins;
+pub mod world_actions;
 mod world_menu_logic;
 pub mod bind_players;
 pub mod bind_popman;
@@ -350,6 +354,7 @@ pub fn register_all(mgr: &mut LuaManager) {
     bind_stash::register(&mut mgr.thread);
     bind_improved_fog::register(&mut mgr.thread);
     bind_fluid_barricade_regions::register(&mut mgr.thread);
+    bind_openings::register(&mut mgr.thread);
     bind_nonpvp_faction_rand::register(&mut mgr.thread);
     bind_halo_text::register(&mut mgr.thread);
     world_menu_logic::register(&mut mgr.thread);
@@ -427,8 +432,12 @@ pub fn register_all(mgr: &mut LuaManager) {
         let cache = mgr.fs.borrow().cache_dir().to_path_buf();
         bind_game_window::register(&mut mgr.thread, jar.as_ref(), &cache);
     }
+    bind_everyday_globals::register(mgr);
     bind_ui::install_event_sink(mgr.events.clone());
     bind_character_sim::install_event_sink(sink.clone());
     chat::install_event_sink(sink.clone());
     bind_climate::install_event_sink(sink);
+    if let Ok(jar) = pz_classfile::Jar::open(mgr.fs.borrow().base.join("projectzomboid.jar")) {
+        stand_ins::install(&mut mgr.thread, jar);
+    }
 }

@@ -2,6 +2,8 @@
 //! component its former item may later contain. Cached Color userdata owns the
 //! actual final Color allocation and deliberately does not retain the component.
 
+pub(crate) mod moves;
+
 use std::any::Any;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -274,6 +276,7 @@ pub fn register(thread: &mut Thread) {
         let amount = amount(&component)?;
         Ok(c.push((amount / capacity(&component)?) as f64))
     });
+    moves::register(thread, &fluid);
 }
 
 #[cfg(test)]

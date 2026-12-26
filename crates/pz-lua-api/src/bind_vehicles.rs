@@ -12,6 +12,9 @@
 //! part item methods (capacity, part stats) and `Radio.getDeviceData` are
 //! registered there. `DeviceData` is bind_radio's.
 
+pub mod seats;
+pub mod workshop;
+
 use crate::bind_radio::{DeviceOwner, LuaDeviceData};
 use crate::expose::{bool_arg, expose_class, int_arg, num_arg, str_arg, with_this};
 use pz_kahlua::value::LuaObject;
@@ -465,6 +468,8 @@ fn register_vehicle(thread: &mut Thread) {
         Value::Nil
     });
     vmethod!(b, "getUpVectorDot", |v, c| f(v.up_vector_dot()));
+    seats::register(&b);
+    workshop::register(&b);
 }
 
 fn register_part(thread: &mut Thread) {
@@ -936,6 +941,7 @@ fn register_collections(thread: &mut Thread) {
 /// vehicle runtime uses.
 pub fn register(thread: &mut Thread) {
     register_vehicle(thread);
+    seats::register_classes(thread);
     register_part(thread);
     register_door_window_light(thread);
     register_script(thread);

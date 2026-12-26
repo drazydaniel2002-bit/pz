@@ -200,12 +200,15 @@ pub(crate) struct PlayerFirearmSnapshot {
     pub(crate) id: i32,
     pub(crate) pos: [f32; 3],
     pub(crate) reticle_iso: (f32, f32),
+    /// The seat it shoots from.
+    pub(crate) vehicle: Option<pz_characters::character::firearm::VehicleAim>,
 }
 
 impl PlayerFirearmSnapshot {
     pub(crate) fn from_character(
         c: &LuaGameCharacter,
         input: &dyn pz_characters::character::player::PlayerInput,
+        sim: &FrameSim,
     ) -> Self {
         let p_idx = c.player.player_index;
         let rx = c.aiming_reticle_x(input);
@@ -214,6 +217,7 @@ impl PlayerFirearmSnapshot {
             id: c.id,
             pos: [c.vars.x, c.vars.y, c.vars.z],
             reticle_iso: input.screen_to_iso(p_idx, rx, ry, c.vars.z),
+            vehicle: crate::world_vehicles::aim_of(c, sim),
         }
     }
 }
@@ -281,6 +285,15 @@ pub(crate) struct EngineStates<'a> {
     pub(crate) player_firearms: Vec<PlayerFirearmSnapshot>,
 }
 
+impl EngineStates<'_> {
+    /// For the end of the phase, when nothing of the world is borrowed.
+    fn raise(&self, event: SimEvent) {
+        if let Some(sim) = self.sim {
+            pz_characters::character::SimContext::event(sim, event);
+        }
+    }
+}
+
 impl StatesEngine for EngineStates<'_> {
     fn door_sprite_effects_enabled(&self) -> bool {
         pz_lua_api::bind_core::shared_core().borrow().get_option_do_door_sprite_effects()
@@ -332,6 +345,86 @@ impl StatesEngine for EngineStates<'_> {
         if let Some(sim) = self.sim {
             pz_characters::character::SimContext::event(sim, SimEvent::RoomAlarm(room));
         }
+    }
+
+    fn play_sound(&mut self, chr: i32, name: &str, _object: Option<pz_pathfind::mover::ObjectRef>) {
+        self.raise(SimEvent::CharacterSound { chr, name: name.into() });
+    }
+
+    fn object_removed(&mut self, square: (i32, i32, i32), object: &pz_world::IsoObjectRef, destroyed: bool) {
+        self.raise(SimEvent::ObjectRemoved { square, object: object.clone(), destroyed });
+    }
+
+    fn force_awake(&mut self, building: pz_world::BuildingIdx) {
+        self.raise(SimEvent::ForceAwake(building));
+    }
+
+    fn weapon_hit_thumpable(&mut self, chr: i32, o: pz_pathfind::mover::ObjectRef) {
+        self.raise(SimEvent::WeaponHitThumpable { chr, square: (o.x, o.y, o.z), object: o.id });
+    }
+
+    fn fence_collapsed(&mut self, f: pz_pathfind::mover::ObjectRef, trip: &[i32], crush: &[i32]) {
+        if !trip.is_empty() || !crush.is_empty() {
+            self.raise(SimEvent::FenceCollapsed { fence: (f.x, f.y, f.z), trip: trip.to_vec(), crush: crush.to_vec() });
+        }
+    }
+
+    fn has_farming_plant(&self, (x, y, z): (i32, i32, i32)) -> bool {
+        global_object_at("farming", x, y, z).is_some()
+    }
+
+    fn destroy_farming_plant(&mut self, square: (i32, i32, i32)) {
+        self.raise(SimEvent::GlobalObjectCall { system: "farming", method: "destroyThis", square });
+    }
+
+    fn has_lit_campfire(&self, square: (i32, i32, i32)) -> bool {
+        lit_campfire_at(square)
+    }
+
+    fn put_out_campfire(&mut self, square: (i32, i32, i32)) {
+        self.raise(SimEvent::GlobalObjectCall { system: "campfire", method: "putOut", square });
+    }
+
+    fn is_ghost(&self, chr: i32) -> bool {
+        let Some(sim) = self.sim else { return false };
+        local_players()
+            .iter()
+            .flatten()
+            .any(|p| p.try_borrow().is_ok_and(|p| p.id == chr && p.is_ghost_mode(sim)))
+    }
+
+    fn add_world_item(
+        &mut self,
+        cell: &mut IsoCell,
+        meta: &IsoMetaGrid,
+        sprites: &mut IsoSpriteManager,
+        sq: (i32, i32, i32),
+        item: &str,
+        x: f32,
+        y: f32,
+        key_id: Option<i32>,
+    ) {
+        let Ok(Some(item)) = pz_lua_api::bind_items::try_create_item(item, 1.0) else { return };
+        if let Some(key) = key_id {
+            if let Ok(mut item) = item.try_borrow_mut() {
+                item.key_id = key;
+            }
+        }
+        if let Err(e) = self.add_world_inventory_item(cell, meta, sprites, sq, &item, x, y, 0.0) {
+            self.raise(SimEvent::Error(format!("AddWorldInventoryItem: {e:?}")));
+        }
+    }
+
+    fn vehicle_thump_info(&self, vehicle: i16, _chr: i32) -> Option<pz_characters::character::state::ThumpInfo> {
+        crate::world_vehicles::thump_info(vehicle)
+    }
+
+    fn vehicle_thump(&mut self, vehicle: i16, chr: &pz_world_states::Thumper) {
+        crate::world_vehicles::thump(vehicle, (chr.x, chr.y), &mut self.rand);
+    }
+
+    fn vehicle_aim(&self, chr: i32) -> Option<pz_characters::character::firearm::VehicleAim> {
+        self.player_firearms.iter().find(|p| p.id == chr)?.vehicle
     }
 
     fn on_window_toggled(&mut self, actor: i32, window: &pz_world::IsoObjectRef) {
@@ -661,10 +754,24 @@ fn player_positions() -> [Option<PlayerPos>; MAX_PLAYERS] {
     })
 }
 
+/// What the sandbox and the game mode say about breaking things.
+fn thump_settings(sim: &FrameSim, trigger_house_alarm: bool) -> ThumpSettings {
+    use pz_lua_api::bind_sandbox::{current_bool, current_double};
+    let d = ThumpSettings::default();
+    ThumpSettings {
+        lore_strength: current_double("ZombieLore.Strength").map_or(d.lore_strength, |s| s as i32),
+        thump_on_construction: current_bool("ZombieLore.ThumpOnConstruction").unwrap_or(d.thump_on_construction),
+        trigger_house_alarm,
+        last_stand: sim.game_mode == "LastStand",
+        tutorial: sim.game_mode == "Tutorial",
+        ..d
+    }
+}
+
 /// Runs `f` over the character states' world (`StatesWorldAdapter` over
 /// the current cell); `None` without a cell.
 /// Whether the events raised since `from` include `IsoGameCharacter.die()`.
-fn died_since(sim: &FrameSim, from: usize) -> bool {
+pub(crate) fn died_since(sim: &FrameSim, from: usize) -> bool {
     sim.events
         .borrow()
         .get(from..)
@@ -793,7 +900,7 @@ fn with_states_characters_and_path<R>(
     for p in local_players().into_iter().flatten() {
         if let Ok(c) = p.try_borrow() {
             if c.is_player() && !player_firearms.iter().any(|s| s.id == c.id) {
-                player_firearms.push(PlayerFirearmSnapshot::from_character(&c, input));
+                player_firearms.push(PlayerFirearmSnapshot::from_character(&c, input, sim));
             }
         }
     }
@@ -806,7 +913,7 @@ fn with_states_characters_and_path<R>(
         for actor in &list[first..] {
             movers.extend(actor.path.current_square);
             if !player_firearms.iter().any(|s| s.id == actor.id) {
-                player_firearms.push(PlayerFirearmSnapshot::from_character(actor, input));
+                player_firearms.push(PlayerFirearmSnapshot::from_character(actor, input, sim));
             }
             if let Some(action) = pz_world_states::ClosingWindow::of(actor) {
                 closing_windows.push(action);
@@ -840,7 +947,7 @@ fn with_states_characters_and_path<R>(
             cell,
             meta,
             &mut sprites,
-            ThumpSettings { trigger_house_alarm: engine.zombie_triggers_house_alarm(), ..Default::default() },
+            thump_settings(sim, engine.zombie_triggers_house_alarm()),
             runtime,
             &mut engine,
         ).with_world_sounds(&sounds);
@@ -992,7 +1099,7 @@ impl IsoWorld {
         self.process_remove_items();
         self.process_iso_objects(lua, sim);
         self.update_characters(lua, sim)?;
-        self.update_vehicles(lua, sim);
+        self.update_vehicles(lua, sim)?;
         // `ProcessStaticUpdaters`: world `IsoRadio` / `IsoTelevision` and
         // local players' equipped radio items.
         self.update_radio_devices(lua);
@@ -1260,12 +1367,14 @@ impl IsoWorld {
             loop {
                 let from = sim.events.borrow().len();
                 let r = {
+                    // Reads the player.
+                    let seated_env = self.vehicles_runtime.as_ref().and_then(|wv| wv.seated_vehicle_env(i));
                     let mut chr = p.borrow_mut();
                     if first_phase {
                         chr.preupdate_player();
                         chr.frame_step(input);
                     }
-                    let active_player = PlayerFirearmSnapshot::from_character(&chr, input);
+                    let active_player = PlayerFirearmSnapshot::from_character(&chr, input, sim);
                     let IsoWorld {
                         sprites,
                         states_runtime,
@@ -1276,15 +1385,11 @@ impl IsoWorld {
                         heat_sources,
                         zombies,
                         hearths,
-                        vehicles_runtime,
                         ..
                     } = self;
                     let Some(sprites) = sprites.as_mut() else {
                         return Ok(());
                     };
-                    let seated_env = vehicles_runtime
-                        .as_mut()
-                        .and_then(|wv| wv.seated_vehicle_env(i));
                     with_states_for_player(
                         sprites,
                         states_runtime,
@@ -1364,6 +1469,7 @@ impl IsoWorld {
                                         _ => (),
                                     }
                                 }
+                                p.borrow_mut().grow_hair(&pz_lua_api::bind_appearance::shared_population().borrow(), sim);
                                 fire_player_events(lua, &p, std::mem::take(&mut u.events));
                                 break;
                             }
@@ -1673,6 +1779,128 @@ impl IsoWorld {
         }
     }
 
+    /// `chr.getEmitter().playSound(name)` of a player or a zombie.
+    fn character_sound(&mut self, actor: Option<&LuaGameCharacterRef>, id: i32, name: &str) {
+        let player = actor
+            .filter(|p| p.borrow().id == id)
+            .cloned()
+            .or_else(|| local_players().into_iter().flatten().find(|p| p.borrow().id == id));
+        if let Some(player) = player {
+            let event = SimEvent::PlaySound(name.into());
+            if let Err(e) = pz_lua_api::bind_eat::apply_audio_event(&player, &event) {
+                self.log_update_error(format!("playSound({name}): {e}"));
+            }
+            return;
+        }
+        if let Some(z) = self.zombies.iter().find(|z| z.id == id) {
+            let at = [z.vars.x, z.vars.y, z.vars.z];
+            pz_lua_api::bind_audio::sound_system().borrow_mut().play_world_clip(name, at, true);
+        }
+    }
+
+    /// What Lua hears of a thing that left its square while nothing of it
+    /// could run.
+    fn object_left_square(
+        &mut self,
+        lua: &mut LuaManager,
+        square: (i32, i32, i32),
+        object: &pz_world::IsoObjectRef,
+        destroyed: bool,
+    ) {
+        let events = lua.events.clone();
+        let thread = &mut lua.thread;
+        let told = pz_lua_api::world_actions::object_left_square(square, object, destroyed, |name, args| {
+            events.trigger(thread, name, args);
+        });
+        if let Err(e) = told {
+            self.log_update_error(format!("OnTileRemoved: {e}"));
+        }
+    }
+
+    /// `building.forceAwake()`.
+    fn wake_sleepers(&mut self, building: pz_world::BuildingIdx) {
+        for p in local_players().into_iter().flatten() {
+            let at = {
+                let p = p.borrow();
+                if !p.asleep {
+                    continue;
+                }
+                p.path.current_square
+            };
+            let inside = at.is_some_and(|(x, y, z)| {
+                with_world(|w| {
+                    let sq = w.cell.as_ref()?.get_grid_square(x, y, z)?;
+                    let sq = sq.borrow();
+                    sq.room_def(w.meta_grid.as_ref()?).and_then(|r| r.building)
+                }) == Some(building)
+            });
+            if inside {
+                p.borrow_mut().force_awake();
+            }
+        }
+    }
+
+    /// `OnWeaponHitThumpable(chr, weapon, object)`.
+    fn thumpable_was_hit(
+        &mut self,
+        lua: &mut LuaManager,
+        actor: Option<&LuaGameCharacterRef>,
+        id: i32,
+        (x, y, z): (i32, i32, i32),
+        object: u32,
+    ) {
+        if lua.events.callbacks("OnWeaponHitThumpable") == 0 {
+            return;
+        }
+        let object = with_world(|w| {
+            let sq = w.cell.as_ref()?.get_grid_square(x, y, z)?;
+            let sq = sq.borrow();
+            let i = sq.object_index(object)?;
+            Some(sq.objects[i].ref_handle())
+        });
+        let actor = actor.filter(|p| p.borrow().id == id).map_or(Value::Nil, character_value);
+        let Some(object) = object else { return };
+        match pz_lua_api::bind_world::square_queries::square_object_value(&object, (x, y, z)) {
+            Ok(value) => {
+                lua.trigger_event("OnWeaponHitThumpable", &[actor, Value::Nil, value]);
+            }
+            Err(e) => self.log_update_error(format!("OnWeaponHitThumpable: {e}")),
+        }
+    }
+
+    /// A fence that gives way: the ones who pushed it fall with it, the
+    /// ones under it are knocked down.
+    fn fence_fell(&mut self, (fx, fy, _): (i32, i32, i32), trip: &[i32], crush: &[i32]) {
+        let fence = (fx as f32 + 0.5, fy as f32 + 0.5);
+        // Whether someone looks at the fence.
+        let faces = |x: f32, y: f32, (dx, dy): (f32, f32)| (fence.0 - x) * dx + (fence.1 - y) * dy >= 0.0;
+        for z in &mut self.zombies {
+            let (tripped, crushed) = (trip.contains(&z.id), crush.contains(&z.id));
+            if !(tripped || crushed) || z.vars.on_floor || z.is_dead() {
+                continue;
+            }
+            let looking = faces(z.vars.x, z.vars.y, (z.vars.forward_x, z.vars.forward_y));
+            if !crushed && !looking {
+                continue;
+            }
+            z.vars.on_floor = true;
+            z.environment.fall_on_front = if crushed { !looking } else { true };
+            z.vars.hit_reaction = "Floor".into();
+        }
+        for p in local_players().into_iter().flatten() {
+            let mut p = p.borrow_mut();
+            if !crush.contains(&p.id) || p.is_dead() || p.path.vehicle.is_some() {
+                continue;
+            }
+            let looking = faces(p.vars.x, p.vars.y, (p.vars.forward_x, p.vars.forward_y));
+            p.set_bump_type("stagger");
+            p.set_var_bool("BumpDone", false);
+            p.set_var_bool("BumpFall", true);
+            p.set_var_str("BumpFallType", if looking { "pushedFront" } else { "pushedBehind" });
+            p.report_event("wasBumped");
+        }
+    }
+
     fn interaction_noise(&mut self, lua: &mut LuaManager, request: pz_world_states::WorldSoundRequest, kind: NoiseKind) {
         let (source, receiver) = if let Some(id) = request.source {
             if let Some(player) = local_players().into_iter().flatten().find(|p| p.borrow().id == id) {
@@ -1705,7 +1933,7 @@ impl IsoWorld {
 
     /// The simulation's side effects for Lua (`LuaEventManager.triggerEvent`
     /// from inside the character code), with `chr` as the character.
-    fn fire_sim_events(
+    pub(crate) fn fire_sim_events(
         &mut self,
         lua: &mut LuaManager,
         chr: Option<&LuaGameCharacterRef>,
@@ -1757,6 +1985,20 @@ impl IsoWorld {
                 }
                 SimEvent::ContainerUpdate => {
                     lua.trigger_event("OnContainerUpdate", &[]);
+                }
+                SimEvent::CharacterSound { chr: id, name } => self.character_sound(chr, id, &name),
+                SimEvent::ObjectRemoved { square, object, destroyed } => {
+                    self.object_left_square(lua, square, &object, destroyed);
+                }
+                SimEvent::ForceAwake(building) => self.wake_sleepers(building),
+                SimEvent::WeaponHitThumpable { chr: id, square, object } => {
+                    self.thumpable_was_hit(lua, chr, id, square, object);
+                }
+                SimEvent::FenceCollapsed { fence, trip, crush } => self.fence_fell(fence, &trip, &crush),
+                SimEvent::GlobalObjectCall { system, method, square } => {
+                    if let Err(e) = call_global_object(lua, system, method, square) {
+                        self.log_update_error(format!("{system}.{method}: {e}"));
+                    }
                 }
                 SimEvent::PlayerGetDamage { kind, amount } if chr.is_some() => {
                     lua.trigger_event(
@@ -2218,7 +2460,7 @@ impl IsoWorld {
     /// near a player's corpse going to eat it, `invokeOnDiedListeners`.
     ///
     /// [`GameCharacter::become_dead_body`]: pz_characters::GameCharacter::become_dead_body
-    fn zombies_become_corpses(
+    pub(crate) fn zombies_become_corpses(
         &mut self,
         lua: &mut LuaManager,
         sim: &FrameSim,
@@ -2415,7 +2657,7 @@ impl IsoWorld {
     ///
     /// TODO(port): `removeSaveFile`, `removeFromSquare`, the zombies near
     /// the corpse going to eat it, `invokeOnDiedListeners`.
-    fn player_becomes_corpse(&mut self, lua: &mut LuaManager, sim: &FrameSim, p: &LuaGameCharacterRef) {
+    pub(crate) fn player_becomes_corpse(&mut self, lua: &mut LuaManager, sim: &FrameSim, p: &LuaGameCharacterRef) {
         let id = p.borrow().id;
         let (placed, errors) = self.place_new_corpses(&[id], sim.world_age_hours as f32);
         for e in errors {
@@ -2431,7 +2673,7 @@ impl IsoWorld {
     /// Flush only events already produced by the completed native prefix.
     /// Callers reach this after every character/world/sprite/state guard has
     /// ended, then return the original typed fault without another phase.
-    fn finish_state_host_fault<T>(
+    pub(crate) fn finish_state_host_fault<T>(
         &mut self,
         lua: &mut LuaManager,
         character: Option<&LuaGameCharacterRef>,
@@ -3827,6 +4069,48 @@ impl<'a> EngineBitsHooks<'a> {
     }
 }
 
+fn lit_campfire_at((x, y, z): (i32, i32, i32)) -> bool {
+    global_object_at("campfire", x, y, z)
+        .is_some_and(|o| matches!(o.mod_data.get_str("isLit"), pz_kahlua::Value::Bool(true)))
+}
+
+/// Calls `method` on the Lua side of the global object of `system` there.
+fn call_global_object(
+    lua: &mut LuaManager,
+    system: &str,
+    method: &str,
+    (x, y, z): (i32, i32, i32),
+) -> Result<(), String> {
+    use pz_kahlua::Value;
+    use pz_lua_api::global_objects::{system_by_name, Side};
+    let Some(sys) = system_by_name(Side::Server, system) else { return Ok(()) };
+    // The Lua system keeps an object of its own with the methods.
+    let class = match system {
+        "farming" => "SFarmingSystem",
+        "campfire" => "SCampfireSystem",
+        _ => return Ok(()),
+    };
+    if !matches!(sys.get_object_at(x, y, z), Ok(Some(_))) {
+        return Ok(());
+    }
+    let Value::Table(class) = lua.thread.globals().get_str(class) else { return Ok(()) };
+    let instance = class.get_str("instance");
+    if matches!(instance, Value::Nil) {
+        return Ok(());
+    }
+    let find = lua.thread.table_get(&instance, &Value::str("getLuaObjectAt")).map_err(|e| format!("{e:?}"))?;
+    let at = [instance, Value::Num(f64::from(x)), Value::Num(f64::from(y)), Value::Num(f64::from(z))];
+    let object = lua.thread.call1(&find, &at).map_err(|e| format!("{e:?}"))?;
+    if matches!(object, Value::Nil) {
+        return Ok(());
+    }
+    let method = lua.thread.table_get(&object, &Value::str(method)).map_err(|e| format!("{e:?}"))?;
+    if !matches!(method, Value::Nil) {
+        lua.thread.call1(&method, &[object]).map_err(|e| format!("{e:?}"))?;
+    }
+    Ok(())
+}
+
 fn global_object_at(
     name: &str,
     x: i32,
@@ -3850,10 +4134,8 @@ impl pz_pathfind::square_bits::SquareBitsHooks for EngineBitsHooks<'_> {
     }
 
     fn has_lit_campfire(&self, sq: &pz_world::IsoGridSquare) -> bool {
-        if let Some(obj) = global_object_at("campfire", sq.x, sq.y, sq.z) {
-            if matches!(obj.mod_data.get_str("isLit"), pz_kahlua::Value::Bool(true)) {
-                return true;
-            }
+        if lit_campfire_at((sq.x, sq.y, sq.z)) {
+            return true;
         }
         sq.objects.iter().any(|slot| {
             slot.owner_slot().try_borrow().is_ok_and(|o| {

@@ -18,12 +18,6 @@ pub struct Plane<'a> {
     pub pitch: usize,
 }
 
-impl Plane<'_> {
-    #[inline]
-    fn at(&self, x: usize, y: usize) -> i32 {
-        i32::from(self.data[y * self.pitch + x])
-    }
-}
 
 /// A decoded frame: luma `width` x `height`, chroma `(width + 1) / 2` x
 /// `(height + 1) / 2`, and the alpha plane at luma size when the file has
@@ -45,30 +39,61 @@ fn clamp8(v: i32) -> u8 {
     v.clamp(0, 255) as u8
 }
 
+/// The chroma samples of luma row `y` at every luma column, 16 times their
+/// value, around 0.
+fn upsample(plane: &Plane<'_>, y: usize, cw: usize, ch: usize, mid: &mut [i16], out: &mut [i16]) {
+    let cy = y >> 1;
+    let near = if y & 1 == 1 { (cy + 1).min(ch - 1) } else { cy.saturating_sub(1) };
+    let row = |y: usize| &plane.data[y * plane.pitch..y * plane.pitch + cw];
+    // `mid` has its first and last sample twice.
+    for ((m, &a), &b) in mid[1..=cw].iter_mut().zip(row(cy)).zip(row(near)) {
+        *m = 3 * i16::from(a) + i16::from(b);
+    }
+    mid[0] = mid[1];
+    mid[cw + 1] = mid[cw];
+    for (pair, m) in out.chunks_exact_mut(2).zip(mid.windows(3)) {
+        let c = 3 * m[1] - 2048;
+        pair[0] = c + m[0];
+        pair[1] = c + m[2];
+    }
+}
+
 /// Converts `p` into `dst` (`pitch` bytes per row, at least `4 * width`).
 pub fn copy_rgba(p: &FramePlanes<'_>, dst: &mut [u8], pitch: usize) {
     let (w, h) = (p.width, p.height);
     if w == 0 || h == 0 {
         return;
     }
-    let cw = w.div_ceil(2);
-    let ch = h.div_ceil(2);
+    let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+    let mut mid = vec![0; cw + 2];
+    let mut cr = vec![0; 2 * cw];
+    let mut cb = vec![0; 2 * cw];
     for y in 0..h {
-        let cy = y >> 1;
-        let ny = if y & 1 == 1 { (cy + 1).min(ch - 1) } else { cy.saturating_sub(1) };
-        let row = &mut dst[y * pitch..y * pitch + 4 * w];
-        for x in 0..w {
-            let cx = x >> 1;
-            let nx = if x & 1 == 1 { (cx + 1).min(cw - 1) } else { cx.saturating_sub(1) };
-            let up = |pl: &Plane<'_>| 9 * pl.at(cx, cy) + 3 * pl.at(nx, cy) + 3 * pl.at(cx, ny) + pl.at(nx, ny) - 2048;
-            let sr = up(&p.cr);
-            let sb = up(&p.cb);
-            let yy = 298 * p.y.at(x, y) + DITHER[(x & 1) | ((y & 1) << 1)];
+        upsample(&p.cr, y, cw, ch, &mut mid, &mut cr);
+        upsample(&p.cb, y, cw, ch, &mut mid, &mut cb);
+        let dither: [i32; 2] = DITHER[2 * (y & 1)..][..2].try_into().unwrap();
+        let luma = &p.y.data[y * p.y.pitch..][..w];
+        let row = &mut dst[y * pitch..][..4 * w];
+        let paint = |yy: i32, sr: i16, sb: i16, px: &mut [u8]| {
+            let (sr, sb) = (i32::from(sr), i32::from(sb));
             let r = (yy + 32 * ((6536 * sr) >> 13) - 4992) >> 8;
             let g = (yy + 32 * ((-3332 * sr) >> 13) + 32 * ((-1603 * sb + 2048) >> 13) - 4640) >> 8;
             let b = (yy + 32 * ((8265 * sb + 2048) >> 13) - 5056) >> 8;
-            let a = p.a.as_ref().map_or(255, |a| a.at(x, y) as u8);
-            row[4 * x..4 * x + 4].copy_from_slice(&[clamp8(r), clamp8(g), clamp8(b), a]);
+            px.copy_from_slice(&[clamp8(r), clamp8(g), clamp8(b), 255]);
+        };
+        let two = row.chunks_exact_mut(8).zip(luma.chunks_exact(2)).zip(cr.chunks_exact(2)).zip(cb.chunks_exact(2));
+        for (((px, l), sr), sb) in two {
+            paint(298 * i32::from(l[0]) + dither[0], sr[0], sb[0], &mut px[..4]);
+            paint(298 * i32::from(l[1]) + dither[1], sr[1], sb[1], &mut px[4..]);
+        }
+        if w & 1 == 1 {
+            let x = w - 1;
+            paint(298 * i32::from(luma[x]) + dither[0], cr[x], cb[x], &mut row[4 * x..]);
+        }
+        if let Some(a) = &p.a {
+            for (px, &a) in row.chunks_exact_mut(4).zip(&a.data[y * a.pitch..]) {
+                px[3] = a;
+            }
         }
     }
 }

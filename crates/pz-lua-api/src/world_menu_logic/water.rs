@@ -1,5 +1,7 @@
 //! The original IsoObject water queries use the sandbox clock, sprite
 //! properties, live fluid components, saved reserves and rooftop collectors.
+mod draw;
+
 use super::reads::{receiver, with_sprite};
 use super::Cx;
 use crate::bind_world::square_queries::square_object_value;
@@ -16,6 +18,7 @@ enum Measure {
 }
 
 pub(super) fn register(object: &crate::expose::ClassBuilder) {
+    draw::register(object);
     for (name, measure) in [
         ("getFluidAmount", Measure::Amount),
         ("getFluidCapacity", Measure::Capacity),

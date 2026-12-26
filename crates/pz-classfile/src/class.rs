@@ -36,8 +36,10 @@ pub struct Member {
     pub constant_value: Option<u16>,
 }
 
+pub const ACC_PUBLIC: u16 = 0x0001;
 pub const ACC_STATIC: u16 = 0x0008;
 pub const ACC_FINAL: u16 = 0x0010;
+pub const ACC_SYNTHETIC: u16 = 0x1000;
 pub const ACC_ENUM: u16 = 0x4000;
 
 #[derive(Clone, Debug)]
@@ -46,6 +48,7 @@ pub struct ClassFile {
     pub access: u16,
     pub this_class: String,
     pub super_class: Option<String>,
+    pub interfaces: Vec<String>,
     pub fields: Vec<Member>,
     pub methods: Vec<Member>,
     /// The `BootstrapMethods` attribute: for each entry, the pool index of
@@ -156,6 +159,7 @@ impl ClassFile {
             access: 0,
             this_class: String::new(),
             super_class: None,
+            interfaces: Vec::new(),
             fields: Vec::new(),
             methods: Vec::new(),
             bootstrap_methods: Vec::new(),
@@ -166,7 +170,8 @@ impl ClassFile {
         cf.super_class = if sup == 0 { None } else { Some(cf.class_name(sup)?.to_string()) };
         let n = r.u16()?;
         for _ in 0..n {
-            r.u16()?;
+            let name = cf.class_name(r.u16()?)?.to_string();
+            cf.interfaces.push(name);
         }
         cf.fields = cf.members(&mut r)?;
         cf.methods = cf.members(&mut r)?;

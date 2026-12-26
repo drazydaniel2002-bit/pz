@@ -27,7 +27,7 @@ fn text(key: &str, args: &[&str]) -> String {
 }
 
 /// `Translator.getFluidText(key)`.
-fn fluid_text(key: &str) -> String {
+pub(crate) fn fluid_text(key: &str) -> String {
     crate::bind_text::with_translator(|t| t.get_fluid_text(key)).unwrap_or_else(|| key.to_string())
 }
 
@@ -83,7 +83,7 @@ fn sharpness(item: &InventoryItem, ctx: &dyn EntityContext) -> Option<f32> {
 
 /// The fluid's definition script (`Fluid.script`: the last definition
 /// registered for it).
-fn fluid_script(f: &FluidRef) -> Option<std::rc::Rc<std::cell::RefCell<FluidDefinitionScript>>> {
+pub(crate) fn fluid_script(f: &FluidRef) -> Option<std::rc::Rc<std::cell::RefCell<FluidDefinitionScript>>> {
     let sm = crate::bind_registry::shared_script_manager();
     let all = sm.get_all::<FluidDefinitionScript>(ScriptType::FluidDefinition);
     all.into_iter().rev().find(|d| {
@@ -125,7 +125,7 @@ fn view(i: &FluidInstance) -> FluidView {
 }
 
 /// `FluidContainer.getUiName()` (with `EnableTaintedWaterText` on).
-pub fn fluid_ui_name(fc: &FluidContainer, item: &InventoryItem) -> String {
+pub fn fluid_ui_name(fc: &FluidContainer, omit_empty: bool) -> String {
     let cname = fluid_text(&format!("Fluid_Container_{}", fc.container_name));
     let fluids: Vec<FluidView> = fc.fluids.iter().map(view).collect();
     let poisonous = fluids.iter().any(|f| f.poisonous);
@@ -133,7 +133,7 @@ pub fn fluid_ui_name(fc: &FluidContainer, item: &InventoryItem) -> String {
     let one = |f: &FluidView| text("Fluid_HoldingOneType", &[&cname, &f.name]);
     match fluids.len() {
         0 => {
-            if item.has_tag("base:omitemptyfromname") {
+            if omit_empty {
                 cname
             } else {
                 text("Fluid_HoldingNone", &[&cname])
@@ -235,7 +235,7 @@ pub fn item_name(item: &InventoryItem, env: &dyn ItemLuaEnv) -> String {
                 p += &(text("IGUI_ClothingName_Worn", &[]) + ", ");
             }
             if let Some(fc) = fluid() {
-                return fluid_ui_name(&fc, item);
+                return fluid_ui_name(&fc, item.has_tag("base:omitemptyfromname"));
             }
             with_prefix(p, &item.name, "IGUI_ClothingNaming")
         }
@@ -309,7 +309,7 @@ pub fn item_name(item: &InventoryItem, env: &dyn ItemLuaEnv) -> String {
         }
         _ => {
             if let Some(fc) = fluid() {
-                return fluid_ui_name(&fc, item);
+                return fluid_ui_name(&fc, item.has_tag("base:omitemptyfromname"));
             }
             if item.remote_control_id != -1 {
                 return text("IGUI_ItemNameControllerLinked", &[&item.name]);

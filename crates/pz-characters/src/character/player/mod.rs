@@ -18,6 +18,7 @@ pub mod input;
 pub mod los;
 pub mod music;
 pub mod update;
+mod upkeep;
 pub mod vision;
 
 pub use aiming::AimingMode;
@@ -126,6 +127,8 @@ pub struct PlayerControl {
     pub now_ms: i64,
     /// `footInjuryTimer`.
     pub foot_injury_timer: f32,
+    /// The last game minute a breathing apparatus used air.
+    pub scba_minute: i64,
     /// `weight` (`IsoMovingObject`).
     pub weight: f32,
     /// `runSpeedModifier`, `walkSpeedModifier`, `fullSpeedMod`.
@@ -236,6 +239,7 @@ impl Default for PlayerControl {
             attack_anim_throw_timer: 0,
             now_ms: 0,
             foot_injury_timer: 0.0,
+            scba_minute: 0,
             weight: 1.0,
             run_speed_modifier: 1.0,
             walk_speed_modifier: 1.0,

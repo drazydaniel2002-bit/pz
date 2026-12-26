@@ -86,7 +86,7 @@ impl LiveFloorWorld {
                 .get_grid_square(pos.0, pos.1, pos.2)
                 .ok_or_else(|| unsupported("tile square"))?;
             let (slot, index, special) = match tile {
-                PlacedTile::Remove { .. } | PlacedTile::RecalcNeighbours { .. } => {
+                PlacedTile::Remove { .. } | PlacedTile::RecalcNeighbours { .. } | PlacedTile::Floor(_) | PlacedTile::Square => {
                     return Err(unsupported("removing tile through add operation"))
                 }
                 PlacedTile::Named(name) => {
@@ -135,6 +135,28 @@ impl IsoWorld {
                     Ok(())
                 }).map_err(|e| pz_kahlua::LuaError::runtime(format!("recalculating square: {e:?}")))?;
                 return Ok(pz_kahlua::Value::Nil);
+            }
+            if matches!(tile, PlacedTile::Square) {
+                let service = service.try_borrow().map_err(|_| pz_kahlua::LuaError::runtime("tile world is in use"))?;
+                service.with_tile_env(|env, _| {
+                    env.create_new_grid_square(pos, true);
+                    Ok(())
+                }).map_err(|e| pz_kahlua::LuaError::runtime(format!("IsoCell.createNewGridSquare: {e:?}")))?;
+                return Ok(pz_kahlua::Value::Nil);
+            }
+            if let PlacedTile::Floor(name) = &tile {
+                let service = service.try_borrow().map_err(|_| pz_kahlua::LuaError::runtime("tile world is in use"))?;
+                let floor = service.with_tile_env(|env, geometry| {
+                    let id = env.add_floor(pos, name)?;
+                    geometry.notify(env.cell, env.meta, env.sprites, pos);
+                    let square = env.cell.get_grid_square(pos.0, pos.1, pos.2);
+                    Ok(id.zip(square).and_then(|(id, square)| {
+                        let square = square.borrow();
+                        let floor = square.objects.iter().find(|o| o.borrow().id == id);
+                        floor.map(|o| o.ref_handle())
+                    }))
+                }).map_err(|e| pz_kahlua::LuaError::runtime(format!("IsoGridSquare.addFloor: {e:?}")))?;
+                return floor.map_or(Ok(pz_kahlua::Value::Nil), |floor| square_object_value(&floor, pos));
             }
             if let PlacedTile::Remove {
                 object,

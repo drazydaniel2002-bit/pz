@@ -999,5 +999,4 @@ impl<I: 'static> GameCharacter<I> {
     }
 }
 
-/// `AttackVehicleState` (not ported; compared by id).
-const ATTACK_VEHICLE: crate::character::state::StateId = crate::character::state::StateId("zombie.vehicles.AttackVehicleState");
+const ATTACK_VEHICLE: crate::character::state::StateId = ids::ATTACK_VEHICLE;

@@ -634,7 +634,7 @@ fn save_square_tail(
             b.save(w, class, ctx.items)?;
         }
     }
-    if let Some(t) = sq.mod_data.as_ref().filter(|t| !t.is_empty()) {
+    if let Some(t) = sq.saved_mod_data()?.filter(|t| !t.is_empty()) {
         bits.add(2);
         t.save(w);
     }

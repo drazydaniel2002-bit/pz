@@ -726,7 +726,13 @@ pub fn trigger_player_reaction<I: 'static>(owner: &mut GameCharacter<I>, hit_rea
             return Ok(());
         }
     }
-    let attack = owner.zombie_attack_for(t, &hit_reaction, cx);
+    damage_target(owner, t, &hit_reaction, cx)
+}
+
+/// The zombie's blow lands on `t`: `AddRandomDamageFromZombie` and what
+/// follows from it.
+pub fn damage_target<I: 'static>(owner: &mut GameCharacter<I>, t: i32, hit_reaction: &str, cx: &mut StateCx<'_, I>) -> pz_scripts::ScriptResult {
+    let attack = owner.zombie_attack_for(t, hit_reaction, cx);
     let me_id = owner.id;
     let (sm, chars, ctx) = (cx.sm, cx.chars, cx.ctx);
     let Some(tc) = cx.world.character_mut(t) else { return Ok(()) };

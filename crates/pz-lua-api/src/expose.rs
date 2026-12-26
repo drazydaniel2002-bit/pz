@@ -44,6 +44,11 @@ pub fn exposed_globals() -> Vec<String> {
     EXPOSED.with(|r| r.borrow().globals.clone())
 }
 
+/// The names of the classes exposed so far.
+pub(crate) fn exposed_classes() -> Vec<String> {
+    EXPOSED.with(|r| r.borrow().classes.keys().cloned().collect())
+}
+
 /// Public methods exposed on `class_name` and each of its superclasses,
 /// class first, deduplicated while preserving order. Accepts either a bare
 /// Java FQN (`zombie.characters.IsoPlayer`) or `Class.toString()` form
@@ -101,20 +106,22 @@ pub fn expose_class(
             let meta = TableRef::new();
             let methods = TableRef::new();
             meta.set_str("__index", methods.clone());
-            if let Some(sup) = superclass {
-                if let Value::Table(sm) = thread.class_metatables.get_str(sup) {
-                    let nw = sm.get_str("__newindex");
-                    if !nw.is_nil() {
-                        meta.set_str("__newindex", nw);
-                    }
-                    methods.set_metatable(Some(sm));
-                }
-            }
             thread.class_metatables.set_str(fqn, meta.clone());
             meta
         }
     };
     let methods = meta.get_str("__index").as_table().cloned().unwrap();
+    // The superclass may be exposed after its subclass: whoever names it
+    // then links the two.
+    if let (Some(sup), None) = (superclass, methods.metatable()) {
+        if let Value::Table(sm) = thread.class_metatables.get_str(sup) {
+            let nw = sm.get_str("__newindex");
+            if !nw.is_nil() && meta.get_str("__newindex").is_nil() {
+                meta.set_str("__newindex", nw);
+            }
+            methods.set_metatable(Some(sm));
+        }
+    }
     // Package tables: a.b.C (with '$' nesting split into tables too).
     let parts: Vec<String> = fqn
         .replace('$', ".")

@@ -3,14 +3,13 @@
 
 use crate::bind_java_util::JavaList;
 use crate::bind_misc_classes::color_value_of;
-use crate::bind_world_object::{object_from_value, object_value, ISO_OBJECT};
+use crate::bind_world_object::{object_from_value, ISO_OBJECT};
 use crate::expose::{expose_class, JavaEnum};
-use pz_entity::Lookup;
+use pz_entity::{FluidRef, Lookup};
 use pz_kahlua::value::LuaObject;
 use pz_kahlua::{LuaError, LuaResult, Thread, Value};
-use pz_scripts::objects::definitions::{FluidCategory, FluidType};
-use pz_world::objects::{IsoBarricade as WorldBarricade, IsoObject, ObjectKind};
-use pz_world::ObjectSlot;
+use pz_scripts::objects::definitions::{FluidCategory, FluidType, PoisonEffect};
+use pz_world::objects::{IsoBarricade as WorldBarricade, ObjectKind};
 use std::any::Any;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -146,6 +145,15 @@ impl FluidEntry {
     }
 }
 
+impl FluidEntry {
+    fn reference(&self) -> FluidRef {
+        match self.fluid_type {
+            FluidType::Modded | FluidType::None => FluidRef::Modded(self.name.clone()),
+            kind => FluidRef::of(kind),
+        }
+    }
+}
+
 struct LuaFluid(FluidEntry);
 
 impl LuaObject for LuaFluid {
@@ -218,13 +226,61 @@ fn lookup_fluid_value(name: &str) -> Option<Value> {
     None
 }
 
+/// The entry with what the game's scripts say of the fluid, when they are
+/// loaded: the entry made for the static fields only knows the name.
 fn with_fluid<R>(v: &Value, f: impl FnOnce(&FluidEntry) -> R) -> Option<R> {
-    if let Value::Object(o) = v {
-        if let Some(fl) = o.as_any().downcast_ref::<LuaFluid>() {
-            return Some(f(&fl.0));
+    let Value::Object(o) = v else { return None };
+    let fl = o.as_any().downcast_ref::<LuaFluid>()?;
+    let mut entry = fl.0.clone();
+    let env = crate::bind_items::item_env();
+    let fluid = entry.reference();
+    if let Some(Lookup::Found(info)) = env.entity().map(|ctx| ctx.fluid_by_name(&fluid.name())) {
+        entry.color = info.color;
+        entry.categories = info.categories;
+        if let Some(script) = crate::bind_item_name::fluid_script(&fluid) {
+            entry.poisonous = script.borrow().poison_max_effect() != PoisonEffect::None;
         }
     }
-    None
+    Some(f(&entry))
+}
+
+/// The fluid a `Fluid`, a `FluidType` or a name stands for.
+pub(crate) fn fluid_ref_of(v: &Value) -> Option<FluidRef> {
+    match v {
+        Value::Str(s) => {
+            let fluid = FluidRef::named(s);
+            crate::bind_fluid_container::moves::is_registered(&fluid.name()).then_some(fluid)
+        }
+        Value::Object(o) => match o.as_any().downcast_ref::<LuaFluid>() {
+            Some(fl) => Some(fl.0.reference()),
+            None => o
+                .as_any()
+                .downcast_ref::<JavaEnum>()
+                .filter(|e| e.class == FLUID_TYPE_CLASS)
+                .map(|e| FluidRef::named(e.name)),
+        },
+        _ => None,
+    }
+}
+
+/// The `Fluid` object of a fluid.
+pub(crate) fn fluid_of_ref(fluid: &FluidRef) -> Value {
+    let name = fluid.name();
+    // `Fluid.Alcohol` is the field of `RubbingAlcohol`.
+    let name = if name == "RubbingAlcohol" { "Alcohol" } else { name.as_str() };
+    lookup_fluid_value(name).unwrap_or(Value::Nil)
+}
+
+/// A `FluidCategory` or its name.
+pub(crate) fn fluid_category(v: &Value) -> Option<FluidCategory> {
+    let name = match v {
+        Value::Str(s) => s.to_string(),
+        Value::Object(o) => {
+            o.as_any().downcast_ref::<JavaEnum>().filter(|e| e.class == FLUID_CATEGORY_CLASS)?.name.to_string()
+        }
+        _ => return None,
+    };
+    FluidCategory::ALL.iter().copied().find(|cat| cat.name().eq_ignore_ascii_case(&name))
 }
 
 pub(crate) fn reset_session_handles() {}
@@ -307,24 +363,7 @@ fn register_fluid(thread: &mut Thread) {
         Ok(c.push(color_value_of(r, g, b, a)))
     });
     fl.method("isCategory", |c| {
-        let arg = c.arg(1);
-        let target: Option<FluidCategory> = match &arg {
-            Value::Str(s) => FluidCategory::ALL
-                .iter()
-                .copied()
-                .find(|cat| cat.name().eq_ignore_ascii_case(s)),
-            Value::Object(o) => o
-                .as_any()
-                .downcast_ref::<JavaEnum>()
-                .filter(|e| e.class == FLUID_CATEGORY_CLASS)
-                .and_then(|e| {
-                    FluidCategory::ALL
-                        .iter()
-                        .copied()
-                        .find(|cat| cat.name() == e.name)
-                }),
-            _ => None,
-        };
+        let target = fluid_category(&c.arg(1));
         let matched = target.is_some_and(|cat| {
             with_fluid(&c.arg(0), |f| f.categories.contains(&cat)).unwrap_or(false)
         });
@@ -376,19 +415,6 @@ fn with_barricade<R>(v: &Value, f: impl FnOnce(&WorldBarricade) -> R) -> LuaResu
     }
 }
 
-fn with_barricade_mut<R>(v: &Value, f: impl FnOnce(&mut WorldBarricade) -> R) -> LuaResult<R> {
-    let obj = object_from_value(v)
-        .ok_or_else(|| LuaError::runtime("expected IsoBarricade receiver"))?;
-    let mut body = obj
-        .object
-        .try_borrow_mut()
-        .map_err(|_| LuaError::runtime("IsoBarricade borrowed"))?;
-    match &mut body.kind {
-        ObjectKind::Barricade(b) => Ok(f(b)),
-        _ => Err(LuaError::runtime("receiver is not an IsoBarricade")),
-    }
-}
-
 fn register_iso_barricade(thread: &mut Thread) {
     let bar = expose_class(thread, ISO_BARRICADE_CLASS, Some(ISO_OBJECT));
 
@@ -397,54 +423,6 @@ fn register_iso_barricade(thread: &mut Thread) {
     bar.field("METAL_BAR_HEALTH", Value::Num(METAL_BAR_HEALTH as f64));
     bar.field("METAL_HEALTH", Value::Num(METAL_HEALTH as f64));
     bar.field("METAL_HEALTH_DAMAGED", Value::Num(METAL_HEALTH_DAMAGED as f64));
-
-    bar.static_fn("AddBarricadeToObject", |c| {
-        let to = c.arg(0);
-        let opposite = matches!(c.arg(1), Value::Bool(true));
-        let (sq_slot, dir) = if let Some(target) = object_from_value(&to) {
-            let body = target
-                .object
-                .try_borrow()
-                .map_err(|_| LuaError::runtime("IsoBarricade target borrowed"))?;
-            let north = match &body.kind {
-                ObjectKind::Door(d) => d.north,
-                ObjectKind::Window(w) => w.north,
-                ObjectKind::Thumpable(t) => t.north,
-                _ => true,
-            };
-            let dir: i8 = match (north, opposite) {
-                (true, false) => 0,
-                (true, true) => 4,
-                (false, false) => 2,
-                (false, true) => 6,
-            };
-            (body.square_slot().cloned(), dir)
-        } else {
-            (None, if opposite { 4 } else { 0 })
-        };
-
-        let mut obj = IsoObject::new(
-            0,
-            ObjectKind::Barricade(WorldBarricade {
-                dir,
-                plank_health: [0; 4],
-                metal_health: 0,
-                metal_bar_health: 0,
-            }),
-            None,
-        );
-        if let Some(sq) = sq_slot.as_ref() {
-            obj.replace_square(Some(sq), &mut pz_entity::RetiredComponents::default());
-        }
-        let slot = ObjectSlot::new(obj);
-        let obj_ref = slot.ref_handle();
-        crate::bind_world_object::ensure_class(&obj_ref, ISO_BARRICADE_CLASS)?;
-        if let Some(sq) = sq_slot {
-            sq.borrow_mut().objects.push(slot);
-        }
-        let val = object_value(&obj_ref)?;
-        Ok(c.push(val))
-    });
 
     bar.method("getObjectName", |c| Ok(c.push("Barricade")));
     bar.method("getNumPlanks", |c| {
@@ -483,52 +461,6 @@ fn register_iso_barricade(thread: &mut Thread) {
         })?;
         Ok(c.push(v))
     });
-    bar.method("addPlank", |c| {
-        with_barricade_mut(&c.arg(0), |b| {
-            if b.metal_health <= 0 && b.metal_bar_health <= 0 {
-                if let Some(slot) = b.plank_health.iter_mut().find(|h| **h <= 0) {
-                    *slot = PLANK_HEALTH;
-                }
-            }
-        })?;
-        Ok(0)
-    });
-    bar.method("removePlank", |c| {
-        with_barricade_mut(&c.arg(0), |b| {
-            if let Some(slot) = b.plank_health.iter_mut().rev().find(|h| **h > 0) {
-                *slot = 0;
-            }
-        })?;
-        Ok(c.push(Value::Nil))
-    });
-    bar.method("addMetal", |c| {
-        with_barricade_mut(&c.arg(0), |b| {
-            b.plank_health = [0; 4];
-            b.metal_bar_health = 0;
-            b.metal_health = METAL_HEALTH;
-        })?;
-        Ok(0)
-    });
-    bar.method("removeMetal", |c| {
-        with_barricade_mut(&c.arg(0), |b| {
-            b.metal_health = 0;
-        })?;
-        Ok(c.push(Value::Nil))
-    });
-    bar.method("addMetalBar", |c| {
-        with_barricade_mut(&c.arg(0), |b| {
-            b.plank_health = [0; 4];
-            b.metal_health = 0;
-            b.metal_bar_health = METAL_BAR_HEALTH;
-        })?;
-        Ok(0)
-    });
-    bar.method("removeMetalBar", |c| {
-        with_barricade_mut(&c.arg(0), |b| {
-            b.metal_bar_health = 0;
-        })?;
-        Ok(c.push(Value::Nil))
-    });
     bar.method("getHealth", |c| {
         let h = with_barricade(&c.arg(0), |b| {
             if b.metal_health > 0 {
@@ -547,8 +479,6 @@ fn register_iso_barricade(thread: &mut Thread) {
 mod tests {
     use super::*;
     use pz_kahlua::{stdlib, TableRef};
-    use pz_world::objects::IsoWindow;
-    use pz_world::{IsoGridSquare, SquareSlot};
 
     #[test]
     fn fluid_and_iso_barricade_lua() {
@@ -559,31 +489,6 @@ mod tests {
         crate::bind_misc_classes::register(&mut t, None);
         crate::bind_world_object::register_classes(&mut t);
         register(&mut t);
-
-        let sq = SquareSlot::new(IsoGridSquare::new(10, 10, 0)).ref_handle();
-        let mut win = IsoObject::new(
-            1,
-            ObjectKind::Window(IsoWindow {
-                north: true,
-                locked: false,
-                perma_locked: false,
-                open: false,
-                destroyed: false,
-                glass_removed: false,
-                health: 100,
-                max_health: 100,
-                open_sprite: None,
-                closed_sprite: None,
-                smashed_sprite: None,
-                glass_removed_sprite: None,
-            }),
-            None,
-        );
-        win.replace_square(Some(&sq), &mut pz_entity::RetiredComponents::default());
-        let win_ref = ObjectSlot::new(win).ref_handle();
-        crate::bind_world_object::ensure_class(&win_ref, "zombie.iso.objects.IsoWindow").unwrap();
-        t.globals()
-            .set_str("testWindow", object_value(&win_ref).unwrap());
 
         let src = r#"
             local function assert(v, msg)
@@ -608,27 +513,6 @@ mod tests {
             assert(IsoBarricade.MAX_PLANKS == 4)
             assert(IsoBarricade.PLANK_HEALTH == 1000)
             assert(IsoBarricade.METAL_HEALTH == 5000)
-            local bar = IsoBarricade.AddBarricadeToObject(testWindow, false)
-            assert(bar ~= nil)
-            assert(bar:getObjectName() == "Barricade")
-            assert(bar:isDestroyed() == true)
-            assert(bar:canAddPlank() == true)
-            bar:addPlank(nil)
-            bar:addPlank(nil)
-            bar:addPlank(nil)
-            assert(bar:getNumPlanks() == 3)
-            assert(bar:isBlockVision() == true)
-            assert(bar:isDestroyed() == false)
-            bar:removePlank(nil)
-            assert(bar:getNumPlanks() == 2)
-            assert(bar:isBlockVision() == false)
-            bar:addMetal(nil)
-            assert(bar:isMetal() == true)
-            assert(bar:canAddPlank() == false)
-            bar:removeMetal(nil)
-            assert(bar:isMetal() == false)
-            bar:addMetalBar(nil)
-            assert(bar:isMetalBar() == true)
         "#;
         let f = stdlib::load_string(src, Some("fluid_barricade"), t.globals().clone()).unwrap();
         t.pcall(&f, &[]).unwrap();

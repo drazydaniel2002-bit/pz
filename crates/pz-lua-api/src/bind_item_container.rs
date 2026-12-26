@@ -1355,7 +1355,7 @@ fn do_remove_item(t: &mut Thread, c: &ContainerRef, item: &ItemRef) -> LuaResult
 /// `RemoveOneOf(type, insideInv)`: the first item of the type loses a
 /// use or leaves; with `insideInv`, then the bags' inventories (the bag
 /// is returned).
-fn remove_one_of(c: &ContainerRef, ty: &str, inside: bool) -> Option<ItemRef> {
+pub(crate) fn remove_one_of(c: &ContainerRef, ty: &str, inside: bool) -> Option<ItemRef> {
     let p = parent(c);
     {
         let mut m = c.borrow_mut();

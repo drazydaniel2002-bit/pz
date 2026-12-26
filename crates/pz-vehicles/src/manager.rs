@@ -193,6 +193,7 @@ pub fn update_frame() {
     crate::world_sim::update();
     for v in cell_vehicles() {
         if v.driver().is_some() {
+            v.update_controls();
             v.update_physics();
         }
         v.update();

@@ -23,6 +23,21 @@ impl LuaObject for EdgeFacingVal {
     }
 }
 
+/// The `GridSquareEdgeFacingDirection` of an object by its `north`.
+pub(crate) fn value_of(thread: &Thread, north: bool) -> Value {
+    let class = thread.globals().get_str("GridSquareEdgeFacingDirection");
+    let name = if north { "NORTH_SOUTH" } else { "EAST_WEST" };
+    class.as_table().map_or(Value::Nil, |t| t.get_str(name))
+}
+
+/// The name of a `GridSquareEdgeFacingDirection`.
+pub(crate) fn name_of(v: &Value) -> Option<&'static str> {
+    match v {
+        Value::Object(o) => o.as_any().downcast_ref::<EdgeFacingVal>().map(|v| v.0),
+        _ => None,
+    }
+}
+
 pub fn register(thread: &mut Thread) {
     // zombie.iso.objects.GridSquareEdgeFacingDirection
     let edges = [

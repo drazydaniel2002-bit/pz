@@ -128,6 +128,9 @@ pub(crate) fn tables() -> SpriteTables {
     .unwrap()
 }
 
+mod openings;
+mod people;
+
 type Spec<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)]);
 
 const SPRITES: &[Spec] = &[
@@ -175,6 +178,38 @@ const SPRITES: &[Spec] = &[
     ("sheet_top_w", "normal", &[("climbSheetTopW", "")]),
     ("solid_block", "normal", &[("solid", "")]),
     ("door_n_forcelocked", "doorN", &[("doorN", ""), ("collideN", ""), ("forceLocked", "")]),
+    ("gate_n_01_0", "doorN", &[("doorN", ""), ("collideN", ""), ("DoubleDoor", "1")]),
+    ("gate_n_01_1", "doorN", &[("doorN", ""), ("collideN", ""), ("DoubleDoor", "2")]),
+    ("gate_n_01_2", "doorN", &[("doorN", ""), ("collideN", ""), ("DoubleDoor", "3")]),
+    ("gate_n_01_3", "doorN", &[("doorN", ""), ("collideN", ""), ("DoubleDoor", "4")]),
+    ("gate_n_01_4", "normal", &[("DoubleDoor", "6")]),
+    ("gate_n_01_5", "normal", &[("DoubleDoor", "5")]),
+    ("gate_n_01_6", "normal", &[("DoubleDoor", "7")]),
+    ("gate_n_01_7", "normal", &[("DoubleDoor", "8")]),
+    ("garage_01_0", "doorN", &[("doorN", ""), ("collideN", ""), ("GarageDoor", "1")]),
+    ("garage_01_1", "doorN", &[("doorN", ""), ("collideN", ""), ("GarageDoor", "2")]),
+    ("garage_01_2", "doorN", &[("doorN", ""), ("collideN", ""), ("GarageDoor", "3")]),
+    ("garage_01_3", "normal", &[("GarageDoor", "4")]),
+    ("garage_01_4", "normal", &[("GarageDoor", "5")]),
+    ("garage_01_5", "normal", &[("GarageDoor", "6")]),
+    ("door_glass", "doorN", &[("doorN", ""), ("collideN", ""), ("doorTrans", "")]),
+    ("fixtures_windows_curtains_01_16", "curtainW", &[]),
+    ("fixtures_windows_curtains_01_17", "curtainE", &[]),
+    ("fixtures_windows_curtains_01_18", "curtainN", &[]),
+    ("fixtures_windows_curtains_01_19", "curtainS", &[]),
+    ("fixtures_windows_curtains_01_20", "curtainW", &[]),
+    ("fixtures_windows_curtains_01_21", "curtainE", &[]),
+    ("fixtures_windows_curtains_01_22", "curtainN", &[]),
+    ("fixtures_windows_curtains_01_23", "curtainS", &[]),
+    ("crafted_01_0", "normal", &[("climbSheetTopW", "")]),
+    ("crafted_01_2", "normal", &[("climbSheetTopE", "")]),
+    ("crafted_01_3", "normal", &[]),
+    ("crafted_01_6", "normal", &[("climbSheetE", "")]),
+    ("crafted_01_10", "normal", &[("climbSheetE", "")]),
+    ("carpentry_01_0", "normal", &[]),
+    ("carpentry_01_2", "normal", &[]),
+    ("carpentry_01_4", "normal", &[]),
+    ("carpentry_01_6", "normal", &[]),
 ];
 
 fn manager() -> IsoSpriteManager {
@@ -276,6 +311,9 @@ impl StatesEngine for Engine {
     }
     fn add_world_item(
         &mut self,
+        _cell: &mut IsoCell,
+        _meta: &IsoMetaGrid,
+        _sprites: &mut IsoSpriteManager,
         _sq: (i32, i32, i32),
         item: &str,
         _x: f32,
@@ -2038,14 +2076,11 @@ mod context {
     }
 
     #[test]
-    fn doors_the_port_does_not_cover_fail_loudly() {
+    fn what_is_not_a_door_does_not_open() {
         let mut w = World::new();
-        let k = ObjectKind::Object;
-        let o = w.add(10, 10, "door_n", k, true);
-        assert!(matches!(
-            toggle(&mut w, o, &[]).unwrap_err(),
-            pz_inventory::floor_drop::RuntimeHostError::Unsupported { .. }
-        ));
+        let o = w.add(10, 10, "door_n", ObjectKind::Object, true);
+        toggle(&mut w, o, &[]).unwrap();
+        assert!(w.engine.played.is_empty());
     }
 
     #[test]
@@ -2061,13 +2096,13 @@ mod context {
     }
 
     #[test]
-    fn a_curtain_key_press_is_not_guessed() {
+    fn a_curtain_key_press_without_a_curtain_does_nothing() {
         let mut w = World::new();
         let kind = window(&w, 50);
         let win = w.add(10, 10, "window_w", kind, true);
         let mut q = query(10, 10);
         q.shift = true;
-        assert!(w.adapter().context_do_door_or_window_at(&q, IsoDirections::W, win).is_err());
+        assert!(w.adapter().context_do_door_or_window_at(&q, IsoDirections::W, win).unwrap().is_empty());
     }
 
     #[test]

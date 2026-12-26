@@ -546,7 +546,7 @@ impl StatesWorldAdapter<'_> {
             if self.cell.get_grid_square(x, y, z).is_none() {
                 return 0;
             }
-            self.engine.zombies_on_square((x, y, z)).len() as i32
+            self.zombie_count_on((x, y, z))
         };
         let exists = |x: i32, y: i32, z: i32| self.cell.get_grid_square(x, y, z).is_some();
         let (mut n, mut s, mut ea, mut w) = (0, 0, 0, 0);
@@ -1188,10 +1188,10 @@ impl StatesWorldAdapter<'_> {
                     // The original offsets the collapse origin, not this
                     // square.
                     if self.cell.get_grid_square(ox + xo, oy + yo, z).is_some() {
-                        trip.extend(self.engine.moving_objects_on_square((ox + xo, oy + yo, z)));
+                        trip.extend(self.everyone_on((ox + xo, oy + yo, z)));
                     }
                 }
-                crush.extend(self.engine.moving_objects_on_square(p));
+                crush.extend(self.everyone_on(p));
                 let n = self
                     .cell
                     .get_grid_square(p.0, p.1, p.2)
@@ -1237,7 +1237,7 @@ impl StatesWorldAdapter<'_> {
                         .as_ref()
                         .is_some_and(|c| !c.items.is_empty());
                     if has_contents {
-                        self.engine.dump_contents(p, &o);
+                        self.dump_contents(p, &o);
                     }
                     self.remove_object(or, false);
                     self.drop_broken_fence_items(p, &o);

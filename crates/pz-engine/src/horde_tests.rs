@@ -29,7 +29,7 @@ use crate::sim::FrameSim;
 
 const BONES: usize = 60;
 const CHUNKS: i32 = 20;
-const CENTRE: f32 = CHUNKS as f32 * 4.0;
+pub(crate) const CENTRE: f32 = CHUNKS as f32 * 4.0;
 
 const TRAITS: &str = "AGORAPHOBIC ALL_THUMBS ASTHMATIC AXEMAN BRAVE BURGLAR CLAUSTROPHOBIC CLUMSY CONSPICUOUS \
     COWARDLY CRAFTY DEAF DESENSITIZED DEXTROUS EAGLE_EYED EMACIATED FAST_HEALER FAST_LEARNER \
@@ -319,6 +319,9 @@ impl Horde {
             names.entry(name);
         }
         names.entry("solidfloor").push(String::new());
+        for (name, value) in [("CarSlowFactor", "8"), ("HitByCar", ""), ("MinimumCarSpeedDmg", "20")] {
+            names.entry(name).push(value.into());
+        }
         manager.generate_alias_map(names, &[]).unwrap();
         let floor = manager.add_sprite("floor", 500);
         let (tables, alias) = (manager.tables.clone(), manager.alias.clone());

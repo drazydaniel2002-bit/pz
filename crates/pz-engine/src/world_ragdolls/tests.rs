@@ -230,6 +230,7 @@ fn shared_bullet_drives_ragdoll_builder_and_ballistics_through_states_world() {
         id: 77,
         pos: [123.5, 245.5, 0.0],
         reticle_iso: (130.25, 250.75),
+        vehicle: None,
     };
     let mut cell = IsoCell::default();
     let meta = IsoMetaGrid::empty();

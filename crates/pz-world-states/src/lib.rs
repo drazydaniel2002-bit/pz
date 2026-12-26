@@ -31,10 +31,13 @@ mod bent_fences;
 mod broken_fences;
 mod climb;
 mod collide;
+mod crash;
 mod context;
-mod door;
+pub mod door;
 mod door_hits;
 mod floor;
+pub mod openings;
+mod people;
 pub mod population;
 mod query;
 mod thump;
@@ -48,10 +51,23 @@ pub use broken_fences::{
     set_fence_destroyed_in_cell, update_fence_sprite_in_cell, AdjacentDamage, BrokenFences,
     BrokenTile, DebrisItem, FenceRand, FenceWorldHooks, UnknownTile,
 };
+pub use crash::VehicleObstacle;
 pub use collide::{CollideMoverInfo, NewRenderEffect, RenderEffectType, StatesFire, WorldView};
-pub use population::{population_host, population_view, real_zombie_on_square};
+pub use population::{
+    population_host, population_view, real_zombie_on_square, vehicle_can_stand_at, vehicle_line_blocked,
+};
 pub use query::Env;
 pub use vehicles::{VehicleBox, VehicleGeometry};
+
+/// Whether a vehicle on the level of `at` whose middle is within ten
+/// squares of it passes `f`.
+fn near_vehicles(at: (f32, f32, f32), f: impl Fn(&pz_vehicles::BaseVehicle) -> bool) -> bool {
+    pz_vehicles::manager::with_cell_vehicles(|all| {
+        all.iter().any(|v| {
+            (v.x() - at.0).abs() < 10.0 && (v.y() - at.1).abs() < 10.0 && (v.z() - at.2).abs() < 0.8 && f(v)
+        })
+    })
+}
 
 mod character_index;
 
@@ -59,7 +75,7 @@ use std::collections::HashMap;
 
 use pz_characters::character::state::{
     CorpseInfo, EatTarget, SheetRopeExit, SheetRopeSquare, SquareInfo, StateWorld, ThumpInfo,
-    ThumpTarget, WindowInfo,
+    ThumpTarget, VehicleAttackHit, VehicleAttackView, WindowInfo,
 };
 use pz_characters::character::player::context::{ContextQuery, ContextSpecial};
 use pz_characters::character::player::ContextualAction;
@@ -321,6 +337,10 @@ pub trait StatesEngine {
     fn surrounding_thumpers(&self, _chr: &Thumper) -> i32 {
         1
     }
+    /// `isGhostMode()` of a player.
+    fn is_ghost(&self, _chr: i32) -> bool {
+        false
+    }
     /// The non-ghost players standing on `sq` (`getMovingObjects()`).
     fn players_on_square(&self, _sq: (i32, i32, i32)) -> Vec<i32> {
         Vec::new()
@@ -430,8 +450,12 @@ pub trait StatesEngine {
 
     /// `square.AddWorldInventoryItem(InventoryItemFactory.CreateItem(item),
     /// x, y, 0)`, with `setKeyId(key_id)` when given.
+    #[allow(clippy::too_many_arguments)]
     fn add_world_item(
         &mut self,
+        _cell: &mut IsoCell,
+        _meta: &IsoMetaGrid,
+        _sprites: &mut IsoSpriteManager,
         _sq: (i32, i32, i32),
         _item: &str,
         _x: f32,
@@ -439,8 +463,8 @@ pub trait StatesEngine {
         _key_id: Option<i32>,
     ) {
     }
-    /// `dumpContentsInSquare()` / the containers' items dropped on the
-    /// square, for `obj` just before it is removed.
+    /// `obj` is about to spill what it holds on the square
+    /// (`dumpContentsInSquare()`); the adapter drops the items.
     fn dump_contents(&mut self, _sq: (i32, i32, i32), _obj: &IsoObjectRef) {}
     /// `obj` left `sq` (`OnObjectAboutToBeRemoved` / `OnTileRemoved`, and
     /// `OnDestroyIsoThumpable` for destroyed thumpables when `destroyed`).
@@ -456,9 +480,6 @@ pub trait StatesEngine {
     fn do_alarm(&mut self, _building: BuildingIdx) {}
     fn do_room_alarm(&mut self, _room: i64, building: BuildingIdx) { self.do_alarm(building) }
     fn zombie_triggers_house_alarm(&self) -> bool { false }
-    /// `IsoDoor/IsoThumpable.ToggleDoor(chr)` on the cell (the door code
-    /// with its sounds, Lua and path invalidation).
-    fn toggle_door(&mut self, _cell: &mut IsoCell, _door: ObjectRef, _chr: i32) {}
     /// `IsoWindow.ToggleWindow(chr)` on the cell.
     fn toggle_window(&mut self, cell: &mut IsoCell, meta: &IsoMetaGrid, sprites: &IsoSpriteManager,
         window: ObjectRef, actor: &Thumper) -> pz_inventory::floor_drop::HostResult<()> {
@@ -639,6 +660,10 @@ pub struct StatesWorldAdapter<'a> {
     characters: Option<&'a mut dyn std::any::Any>,
     /// Where each of `characters` is, from the first question on.
     index: Option<CharacterIndex>,
+    /// The questions to `characters` that need no item type.
+    people: Option<people::People>,
+    /// The characters out with `take_character`, as they were then.
+    updating: Vec<Thumper>,
     /// The list index of each character out with `take_character`.
     taken: Vec<(i32, usize)>,
     /// The world's path finding (`PathfindNative.instance` and each
@@ -677,6 +702,7 @@ impl<'a> StatesWorldAdapter<'a> {
     /// `take_character`, `characters_near`).
     pub fn with_characters<I: 'static>(mut self, characters: &'a mut CharacterList<I>) -> Self {
         self.characters = Some(characters);
+        self.people = Some(people::People::of::<I>());
         self.index = None;
         self
     }
@@ -743,6 +769,8 @@ impl<'a> StatesWorldAdapter<'a> {
             sounds: None,
             characters: None,
             index: None,
+            people: None,
+            updating: Vec::new(),
             taken: Vec::new(),
             path: None,
             bits_tables: None,
@@ -1022,6 +1050,7 @@ impl<I: 'static> StateWorld<I> for StatesWorldAdapter<'_> {
         let chr = list.swap_remove(i);
         index.taken(list, id, i);
         self.taken.push((id, i));
+        self.updating.push(Thumper::of(&chr));
         Some(chr)
     }
     /// Puts the character back at its index and the one that filled it
@@ -1029,6 +1058,9 @@ impl<I: 'static> StateWorld<I> for StatesWorldAdapter<'_> {
     /// list order exactly.
     fn put_character(&mut self, chr: Box<GameCharacter<I>>) {
         let at = self.taken.iter().rposition(|t| t.0 == chr.id).map(|k| self.taken.remove(k).1);
+        if let Some(k) = self.updating.iter().rposition(|t| t.id == chr.id) {
+            self.updating.remove(k);
+        }
         let Some((list, index)) = self.character_index::<I>() else { return };
         list.push(chr);
         let last = list.len() - 1;
@@ -1223,7 +1255,10 @@ impl<I: 'static> StateWorld<I> for StatesWorldAdapter<'_> {
         if self.at(sq).is_none() {
             return Vec::new();
         }
-        self.engine.zombies_on_square(sq)
+        if self.people.is_none() {
+            return self.engine.zombies_on_square(sq);
+        }
+        self.thumpers_on(sq).iter().filter(|t| t.zombie).map(|t| t.id).collect()
     }
 
     fn damage_thumpable(&mut self, obj: ObjectRef, damage: i32) {
@@ -1355,7 +1390,7 @@ impl<I: 'static> StateWorld<I> for StatesWorldAdapter<'_> {
     fn thump_info(&self, target: ThumpTarget, chr: i32) -> Option<ThumpInfo> {
         match target {
             ThumpTarget::Object(r) => {
-                self.object_thump_info(r, self.engine.character(chr).as_ref())
+                self.object_thump_info(r, self.thumper(chr).as_ref())
             }
             ThumpTarget::Vehicle(v) => self.engine.vehicle_thump_info(v, chr),
         }
@@ -1591,7 +1626,14 @@ impl<I: 'static> StateWorld<I> for StatesWorldAdapter<'_> {
         if self.at(sq).is_none() {
             return Vec::new();
         }
-        self.engine.players_on_square(sq)
+        if self.people.is_none() {
+            return self.engine.players_on_square(sq);
+        }
+        let on = self.thumpers_on(sq);
+        on.iter()
+            .filter(|t| !t.zombie && !t.animal && !self.engine.is_ghost(t.id))
+            .map(|t| t.id)
+            .collect()
     }
 
     /// `square.getDeadBody()`: the first corpse in `staticMovingObjects`.
@@ -1619,7 +1661,17 @@ impl<I: 'static> StateWorld<I> for StatesWorldAdapter<'_> {
                     list.retain(|&z| z != zombie);
                 }
             }
-            EatTarget::Character(c) => self.engine.set_character_eating(c, zombie, eating),
+            EatTarget::Character(c) => match StateWorld::<I>::character_mut(self, c) {
+                Some(p) => {
+                    let list = &mut p.seen.eating_zombies;
+                    if !eating {
+                        list.retain(|&z| z != zombie);
+                    } else if !list.contains(&zombie) {
+                        list.push(zombie);
+                    }
+                }
+                None => self.engine.set_character_eating(c, zombie, eating),
+            },
         }
     }
 
@@ -1814,6 +1866,53 @@ impl<I: 'static> StateWorld<I> for StatesWorldAdapter<'_> {
         self.engine.vehicle_window_hit(vehicle, part, chr.id);
     }
 
+    fn vehicle_attack_view(&self, vehicle: i16, seat: i32, at: (f32, f32, f32)) -> VehicleAttackView {
+        let Some(v) = pz_vehicles::manager::vehicle_by_id(vehicle) else { return VehicleAttackView::default() };
+        let view = v.attack_view(seat, at.0, at.1, at.2);
+        VehicleAttackView { adjacent: view.adjacent, small: view.small, exposed: view.exposed }
+    }
+
+    fn vehicle_attack_position(
+        &mut self,
+        vehicle: i16,
+        seat: i32,
+        target: (f32, f32),
+        zombie: &GameCharacter<I>,
+    ) -> Option<(f32, f32)> {
+        let v = pz_vehicles::manager::vehicle_by_id(vehicle)?;
+        let z = pz_vehicles::surround::SurroundZombie {
+            key: zombie.mover_id().0,
+            x: zombie.vars.x,
+            y: zombie.vars.y,
+            z: zombie.vars.z,
+            on_floor: zombie.vars.on_floor,
+            can_walk: zombie.zombie.can_walk,
+            dead: zombie.is_dead(),
+            reused: false,
+            target: Some(pz_vehicles::surround::SurroundTarget { x: target.0, y: target.1, seat }),
+        };
+        v.choose_best_attack_position(&v, &z, zombie.is_animal()).map(|(x, y, _)| (x, y))
+    }
+
+    fn vehicle_attack(&mut self, vehicle: i16, seat: i32, at: (f32, f32), strength: i32) -> VehicleAttackHit {
+        use pz_vehicles::contact::AttackHit;
+        let Some(v) = pz_vehicles::manager::vehicle_by_id(vehicle) else { return VehicleAttackHit::Nothing };
+        match v.attack_from(seat, at.0, at.1, strength) {
+            AttackHit::Passenger => VehicleAttackHit::Passenger,
+            AttackHit::Window { .. } => VehicleAttackHit::Window,
+            AttackHit::Bodywork => VehicleAttackHit::Bodywork,
+            AttackHit::Nothing => VehicleAttackHit::Nothing,
+        }
+    }
+
+    fn vehicle_near(&self, at: (f32, f32, f32), dist: f32) -> bool {
+        near_vehicles(at, |v| v.closest_point_on_poly(at.0, at.1).0 <= dist * dist)
+    }
+
+    fn under_vehicle(&self, at: (f32, f32, f32)) -> bool {
+        near_vehicles(at, |v| v.is_in_bounds(at.0, at.1))
+    }
+
     fn sheet_rope_square(&self, sq: (i32, i32, i32)) -> Option<SheetRopeSquare> {
         self.sheet_rope_square_at(sq)
     }
@@ -1848,7 +1947,12 @@ impl<I: 'static> StateWorld<I> for StatesWorldAdapter<'_> {
     fn eating_count(&self, target: EatTarget) -> usize {
         match target {
             EatTarget::Body(b) => self.runtime.eating.get(&b).map_or(0, Vec::len),
-            EatTarget::Character(c) => self.engine.character_eating_count(c),
+            EatTarget::Character(c) => self
+                .characters
+                .as_deref()
+                .and_then(|l| l.downcast_ref::<CharacterList<I>>())
+                .and_then(|l| l.iter().find(|p| p.id == c))
+                .map_or_else(|| self.engine.character_eating_count(c), |p| p.seen.eating_zombies.len()),
         }
     }
 }

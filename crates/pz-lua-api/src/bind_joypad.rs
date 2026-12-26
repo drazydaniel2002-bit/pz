@@ -71,6 +71,27 @@ fn jm_applied(c: i32, movement: bool) -> bool {
     eval(c, |input, jm| joypad_eval::stick_applied(input, jm, c, movement))
 }
 
+/// What a driver does with a joypad.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DrivingState {
+    /// -1 (left) to 1.
+    pub steering: f32,
+    pub accelerate: bool,
+    pub reverse: bool,
+    pub brake: bool,
+}
+
+/// The left stick steers, the right trigger pushes, the left one goes back
+/// and B is the brake.
+pub fn driving_state(pad: i32) -> DrivingState {
+    DrivingState {
+        steering: jm_stick(pad, true, true),
+        accelerate: jm_trigger_pressed(pad, false),
+        reverse: jm_trigger_pressed(pad, true),
+        brake: jm_pressed(pad, Btn::B),
+    }
+}
+
 /// The axis behind a `JoypadAxis1d` dead zone.
 fn dead_zone_axis(j: &Joypad, which: &str) -> i32 {
     match which {

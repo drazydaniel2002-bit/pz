@@ -143,7 +143,7 @@ pub fn zone_error(e: ZoneError) -> LuaError {
 }
 
 /// The Lua object of a zone.
-fn zone_value(g: &IsoMetaGrid, id: Option<ZoneId>) -> Value {
+pub(super) fn zone_value(g: &IsoMetaGrid, id: Option<ZoneId>) -> Value {
     opt(id.map(|id| Key::Zone(id.0, ZoneClass::of(&g.zone(id).kind))))
 }
 

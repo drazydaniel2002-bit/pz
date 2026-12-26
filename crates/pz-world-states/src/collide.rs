@@ -214,7 +214,7 @@ impl StatesWorldAdapter<'_> {
         if let Some(m) = self.engine.collide_mover(id) {
             return m;
         }
-        let t = self.engine.character(id);
+        let t = self.thumper(id);
         CollideMoverInfo {
             id,
             kind: kind_of_mover(mover),
@@ -248,7 +248,7 @@ impl StatesWorldAdapter<'_> {
             return Vec::new();
         };
         let sq = sq_owner.borrow();
-        let mut thumper = self.engine.character(mover.id);
+        let mut thumper = self.thumper(mover.id);
         if thumper.is_none() && mover.kind == MoverKind::Zombie {
             thumper = Some(Thumper {
                 id: mover.id,
@@ -426,7 +426,7 @@ impl StatesWorldAdapter<'_> {
         let Some(sq_owner) = self.cell.get_grid_square(last.0, last.1, last.2) else {
             return Vec::new();
         };
-        let mut thumper = self.engine.character(chr);
+        let mut thumper = self.thumper(chr);
         if thumper.is_none() {
             // A real game always has the colliding character registered; a
             // missing one means the engine hook is not wired.

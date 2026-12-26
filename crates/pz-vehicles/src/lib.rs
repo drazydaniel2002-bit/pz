@@ -18,6 +18,7 @@
 
 pub mod cell_link;
 pub mod chunk_physics;
+pub mod contact;
 pub mod controller;
 pub mod devices;
 pub mod engine;
@@ -34,8 +35,10 @@ pub mod physics;
 pub mod poly;
 pub mod rand;
 pub mod save;
+pub mod seats;
 pub mod spawn;
 pub mod surround;
+pub mod towing;
 pub mod vehicle;
 pub mod vehicle_type;
 pub mod vehicles_db;

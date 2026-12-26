@@ -233,7 +233,7 @@ impl Things {
                 }
                 let outlined = match &highlighted {
                     Some(squares) => !squares.is_empty() && squares.contains(&(square.x, square.y, square.z)),
-                    None => square.objects.iter().any(|o| o.try_borrow().is_ok_and(|o| o.outline.is_on(v.player, render_hl))),
+                    None => square.objects.iter().any(|o| o.try_borrow().is_ok_and(|o| o.outline.shown(v.player, render_hl).is_some())),
                 };
                 let push = |there: bool, list: &mut Vec<_>| {
                     if there {
@@ -1125,7 +1125,12 @@ impl WorldRender {
                 let own_head = first_person
                     && chr.is_player()
                     && chr.player.player_index == v.player as i32;
+                // Inside a car with a roof nobody is seen.
+                let covered = chr.path.vehicle.is_some_and(|id| {
+                    pz_vehicles::manager::vehicle_by_id(id).is_some_and(|v| !v.show_passenger(chr.path.vehicle_seat))
+                });
                 let hidden = own_head
+                    || covered
                     || (chr.is_player() && !display_player)
                     || (!chr.is_player() && light.is_some_and(|l| l.vis & 2 == 0));
                 if hidden {
@@ -1509,6 +1514,7 @@ pub(crate) fn collect_object_outlines(
     let blink_alpha = pz_lua_api::bind_core::shared_core()
         .try_borrow()
         .map_or(1.0, |c| c.blink_alpha);
+    let mut once = Vec::new();
     for cell_sq in squares.iter().filter_map(|s| s.try_borrow().ok()) {
         let Some(rsq) = world.squares.get(&(cell_sq.x, cell_sq.y, cell_sq.z)) else { continue };
         for ro in &rsq.objects {
@@ -1528,7 +1534,11 @@ pub(crate) fn collect_object_outlines(
             let Ok(obj) = handle.try_borrow() else {
                 continue;
             };
-            if !obj.outline.is_on(player, render_hl) || obj.sprite_model_name.is_some() {
+            let Some(shown) = obj.outline.shown(player, render_hl) else { continue };
+            if obj.outline.painted_once != 0 {
+                once.push(handle.clone());
+            }
+            if obj.sprite_model_name.is_some() {
                 continue;
             }
             let mut textures = Vec::new();
@@ -1547,7 +1557,7 @@ pub(crate) fn collect_object_outlines(
             }
             if !textures.is_empty() {
                 let color = pz_iso_render::object_outline::outline_color(
-                    obj.outline.col[player],
+                    shown,
                     obj.outline.is_blink(player).then_some(blink_alpha),
                 );
                 out.push(pz_iso_render::object_outline::ObjectOutline::sprites(
@@ -1564,6 +1574,15 @@ pub(crate) fn collect_object_outlines(
             // inherits the empty `GameEntity.renderlast`), and
             // `FBORenderObjectOutline` keeps the object registered
             // until Lua unsets it.
+        }
+    }
+    // `setHighlightRenderOnce`: seen, so gone.
+    for object in once {
+        if let Ok(mut object) = object.try_borrow_mut() {
+            let outline = &mut object.outline;
+            if outline.painted_once & (1 << player) != 0 {
+                outline.set_painted(Some(player), false, false);
+            }
         }
     }
 }

@@ -34,6 +34,8 @@ pub use snow::set_snow_target;
 mod reachability;
 mod player_vehicles;
 mod square_walk;
+mod cell_everyday;
+pub(crate) mod everyday_squares;
 pub mod square_queries;
 pub mod power;
 
@@ -176,6 +178,13 @@ pub fn with_world_map_files<R>(f: impl FnOnce(&[pz_world::MapFiles]) -> R) -> Op
 /// called from inside a bound method.
 pub fn with_world<R>(f: impl FnOnce(&mut WorldState) -> R) -> R {
     with_world_state_cell(|w| f(&mut w.borrow_mut()))
+}
+
+/// Reads the world state, also from inside another read of it (a bound
+/// method's cell query asking the vehicles, which ask the map). `None`
+/// while something changes it.
+pub fn read_world<R>(f: impl FnOnce(&WorldState) -> R) -> Option<R> {
+    with_world_state_cell(|w| w.try_borrow().ok().map(|w| f(&w)))
 }
 
 /// Fallible access to the same actual world state from a native host service.
@@ -1876,6 +1885,7 @@ pub fn current_cell() -> Value {
 fn register_iso_cell(thread: &mut Thread, drag_event: Option<Rc<RefCell<crate::events::Event>>>) {
     let b = expose_class(thread, "zombie.iso.IsoCell", Some("java.lang.Object"));
     cell_drag::register(&b, drag_event);
+    cell_everyday::register(&b);
     for (name, remove) in [
         ("addToProcessItems", false),
         ("addToProcessItemsRemove", true),
@@ -2137,6 +2147,7 @@ fn register_grid_square(thread: &mut Thread) {
         });
     }
     square_queries::register(&b);
+    everyday_squares::register(&b);
     power::register(&b);
     void(&b, "startWaterSplash", |c| {
         let (x, y, z) = self_square(c)?;

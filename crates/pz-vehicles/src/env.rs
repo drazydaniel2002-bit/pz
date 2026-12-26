@@ -218,6 +218,13 @@ pub struct LightbarState {
 
 pub trait VehicleEvents {
     fn event(&self, _what: &str) {}
+    /// [`Self::event`] with the vehicle it happens to.
+    fn vehicle_event(&self, _vehicle: &crate::BaseVehicle, what: &str) {
+        self.event(what);
+    }
+    /// `damagePlayers` / `addRandomDamageFromCrash(chr, damage)`: who sits
+    /// in `seat` is hurt in a crash.
+    fn crash_injury(&self, _vehicle: &crate::BaseVehicle, _seat: i32, _damage: f32) {}
     /// `VehiclesDB2.instance.removeVehicle(vehicle)` (`permanentlyRemove`).
     fn vehicle_removed_from_database(&self, _vehicle: &crate::BaseVehicle) {}
     /// `updateWorldLights()`: rendering places or removes the lightbar's

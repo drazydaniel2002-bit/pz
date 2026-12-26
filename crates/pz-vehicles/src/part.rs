@@ -594,7 +594,7 @@ impl VehiclePart {
             if self.has_item() {
                 self.set_inventory_item(None, 0);
             }
-            env::events().event("VehicleWindowSmash");
+            env::events().vehicle_event(&v, "VehicleWindowSmash");
         }
     }
 

@@ -412,6 +412,9 @@ impl TraceDescriptor<IsoGridSquare> for SquareDescriptor {
         if let Some(chunk) = &square.chunk_hot_save {
             visitor.owner(chunk);
         }
+        if let Some(table) = &square.runtime_mod_data {
+            visitor.table(&table.0);
+        }
     }
     fn detach(square: &mut IsoGridSquare) -> Option<Box<dyn std::any::Any>> {
         Some(Box::new((
@@ -421,6 +424,7 @@ impl TraceDescriptor<IsoGridSquare> for SquareDescriptor {
                 pz_world::world_objects::WorldObjects::new_ref(),
             ),
             square.chunk_hot_save.take(),
+            square.runtime_mod_data.take(),
         )))
     }
 }

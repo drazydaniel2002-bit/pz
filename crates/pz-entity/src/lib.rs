@@ -19,6 +19,7 @@ pub mod components;
 pub mod context;
 pub mod entity;
 pub mod factory;
+pub mod fluid_moves;
 pub mod fluids;
 pub mod io;
 pub mod java;

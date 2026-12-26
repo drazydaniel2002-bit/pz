@@ -795,6 +795,27 @@ pub trait StateWorld<I> {
     }
     /// `VehicleWindow.hit(chr)`.
     fn vehicle_window_hit(&mut self, _vehicle: i16, _part: &str, _chr: &GameCharacter<I>) {}
+    /// What a zombie at `at` finds of who sits in `seat` of a vehicle.
+    fn vehicle_attack_view(&self, _vehicle: i16, _seat: i32, _at: (f32, f32, f32)) -> VehicleAttackView {
+        VehicleAttackView::default()
+    }
+    /// `vehicle.chooseBestAttackPosition(target, zombie)` for who sits in
+    /// `seat` at `target`.
+    fn vehicle_attack_position(&mut self, _vehicle: i16, _seat: i32, _target: (f32, f32), _zombie: &GameCharacter<I>) -> Option<(f32, f32)> {
+        None
+    }
+    /// A zombie at `at` strikes at who sits in `seat`.
+    fn vehicle_attack(&mut self, _vehicle: i16, _seat: i32, _at: (f32, f32), _strength: i32) -> VehicleAttackHit {
+        VehicleAttackHit::Nothing
+    }
+    /// A vehicle within `dist` squares of a point (its polygon).
+    fn vehicle_near(&self, _at: (f32, f32, f32), _dist: f32) -> bool {
+        false
+    }
+    /// `isUnderVehicle()`: the point is inside a vehicle's outline.
+    fn under_vehicle(&self, _at: (f32, f32, f32)) -> bool {
+        false
+    }
     /// The sheet-rope view of a square (`None`: no square).
     fn sheet_rope_square(&self, _sq: (i32, i32, i32)) -> Option<SheetRopeSquare> {
         None
@@ -906,6 +927,23 @@ pub struct GroundInfo {
 pub struct FootFloor {
     pub broken_glass: bool,
     pub modifier: i32,
+}
+
+/// How a zombie next to a vehicle can get at one of its passengers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VehicleAttackView {
+    pub adjacent: bool,
+    pub small: bool,
+    pub exposed: bool,
+}
+
+/// What a zombie's blow at an occupied vehicle landed on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VehicleAttackHit {
+    Passenger,
+    Window,
+    Bodywork,
+    Nothing,
 }
 
 /// A `Thumpable`: an object on a square or a vehicle.

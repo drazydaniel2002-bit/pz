@@ -318,7 +318,6 @@ impl<I: 'static> GameCharacter<I> {
         self.update_equipped_baggage_container(sm, ctx)?;
         self.update_sneak_key(input);
         self.check_is_near_wall(cx);
-        // checkIsNearVehicle: TODO(vehicles).
         let idle_nodes = cx.world.contains_any_idle_nodes(self.id);
         self.update_ext(sm, ctx, idle_nodes);
         self.update_interact_key_panic();
@@ -339,7 +338,6 @@ impl<I: 'static> GameCharacter<I> {
             self.clear_use_key_variables();
             return Ok(ControlFlow::Continue(true));
         }
-        // enterExitVehicle: TODO(vehicles).
         self.check_action_group(registry, groups);
         self.check_reloading(input, out, cx);
         if self.check_walk_to(input) {
@@ -350,10 +348,9 @@ impl<I: 'static> GameCharacter<I> {
             return Ok(ControlFlow::Continue(true));
         }
         if self.environment.in_vehicle {
-            // TODO(vehicles): updateWhileInVehicle.
+            self.update_while_in_vehicle(cx)?;
             return Ok(ControlFlow::Continue(true));
         }
-        // checkVehicleContainers: TODO(vehicles).
         self.player.collidable = true;
         self.path.collidable = true;
         if self.player.player_index == 0 && self.is_player_aiming() && !self.is_dead() {
@@ -611,7 +608,7 @@ impl<I: 'static> GameCharacter<I> {
         self.vars.is_player_moving = self.player_moving;
         let in_trees = self.current_square_xyz().is_some_and(|sq| cx.world.square_trees(sq).0);
         if in_trees {
-            let v = self.calculate_in_trees_speed();
+            let v = self.calculate_in_trees_speed(sm);
             self.set_var_float("WalkSpeedTrees", v);
         }
         let collapsed_fence = self.current_square_xyz().is_some_and(|sq| cx.world.collapsed_fence(sq));
@@ -651,9 +648,13 @@ impl<I: 'static> GameCharacter<I> {
     }
 
     /// `calculateInTreesSpeed()`.
-    fn calculate_in_trees_speed(&self) -> f32 {
-        // TODO(professions): PARK_RANGER 1.3, LUMBERJACK 1.15.
+    fn calculate_in_trees_speed(&self, sm: &ScriptManager) -> f32 {
         let mut s = 1.0f32;
+        if self.has_profession(sm, "PARK_RANGER") {
+            s = 1.3;
+        } else if self.has_profession(sm, "LUMBERJACK") {
+            s = 1.15;
+        }
         if self.running {
             s *= 1.1;
         }
@@ -778,7 +779,10 @@ impl<I: 'static> GameCharacter<I> {
             self.vars.near_wall_crouching = true;
             return r;
         }
-        // TODO(vehicles): isNearVehicle gives 6.
+        if self.path.vehicle.is_none() && w.vehicle_near((self.vars.x, self.vars.y, self.vars.z), 1.0) {
+            self.vars.near_wall_crouching = true;
+            return 6.0;
+        }
         self.vars.near_wall_crouching = false;
         0.0
     }
@@ -1159,8 +1163,7 @@ impl<I: 'static> GameCharacter<I> {
                 r -= (a - 20.0) / 100.0;
             }
         }
-        // TODO(items): calcRunSpeedModByBag for worn and held bags.
-        let bag = 1.0f32;
+        let bag = self.run_speed_with_bags(sm);
         if let Some(sq) = self.current_square_xyz() {
             if cx.world.square_is_outside(sq) {
                 let g = cx.world.ground_info(sq);
@@ -1253,8 +1256,7 @@ impl<I: 'static> GameCharacter<I> {
         let Some(sq) = self.current_square_xyz() else { return };
         let floor = cx.world.foot_injury_floor(sq);
         if floor.broken_glass {
-            // TODO(body damage): the glass shard wound on a random foot.
-            let _ = ctx.rand_next_range(15, 17);
+            self.step_on_glass(cx.sm, cx.chars, ctx);
         }
         if floor.modifier == 0 {
             return;
@@ -1277,8 +1279,7 @@ impl<I: 'static> GameCharacter<I> {
         let n = adjust_for_framerate(ctx, 8500 - fastfloor(self.player.foot_injury_timer));
         if ctx.rand_next(n) <= 0 {
             self.player.foot_injury_timer = 0.0;
-            // TODO(body damage): the scratch/cut on a random foot.
-            let _ = ctx.rand_next_range(15, 17);
+            self.scrape_a_foot(cx.sm, cx.chars, ctx);
         }
     }
 
@@ -1392,7 +1393,7 @@ impl<I: 'static> GameCharacter<I> {
         // (`die()` on a server) returns here. The port's character is on
         // its current square while it has one (checked above), so a dead
         // player goes on: its states fall it down and `die()` it.
-        // checkSCBADrain: TODO(items). Toxic buildings: TODO(world).
+        self.breathe_from_tank(sm, ctx)?;
         let fps = ctx.thirty_fps_multiplier();
         if self.player.lunge_fall_timer > 0.0 {
             self.player.lunge_fall_timer -= fps;
@@ -1412,8 +1413,7 @@ impl<I: 'static> GameCharacter<I> {
         self.vars.last_x = self.vars.x;
         self.vars.last_y = self.vars.y;
         self.vars.last_z = self.vars.z;
-        // updateBeardAndHair: TODO(visual) (grows while asleep).
-        // updateFalling: TODO(falling).
+        // The hair grows from the owner of the styles (`grow_hair`).
         self.update_internal_stats(sm, chars, ctx)?;
         Ok(true)
     }
@@ -1429,7 +1429,6 @@ impl<I: 'static> GameCharacter<I> {
         let fps = ctx.thirty_fps_multiplier();
         if ctx.do_character_stats() {
             self.body_damage_update(sm, chars, ctx)?;
-            // updateBandages: TODO(items).
         }
         if ctx.do_character_stats() {
             self.calculate_stats(sm, chars, ctx)?;

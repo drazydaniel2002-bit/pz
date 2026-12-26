@@ -71,6 +71,38 @@ impl IsoObject {
     }
 }
 
+impl crate::IsoGridSquare {
+    /// `getModData()` of a square: the live table, made on first use.
+    pub fn install_runtime_mod_data(&mut self) -> SaveResult<TableRef> {
+        if let Some(LiveModData(table)) = &self.runtime_mod_data {
+            return Ok(table.clone());
+        }
+        let table = match &self.mod_data {
+            Some(archive) => adopt_archive(archive)?,
+            None => TableRef::new(),
+        };
+        self.mod_data = None;
+        self.runtime_mod_data = Some(LiveModData(table.clone()));
+        Ok(table)
+    }
+
+    /// `hasModData()`: a table that is not empty.
+    pub fn has_mod_data(&self) -> bool {
+        match &self.runtime_mod_data {
+            Some(LiveModData(table)) => !table.try_is_empty().unwrap_or(true),
+            None => self.mod_data.as_ref().is_some_and(|t| !t.entries.is_empty()),
+        }
+    }
+
+    /// The mod data as a saved value.
+    pub fn saved_mod_data(&self) -> SaveResult<Option<Cow<'_, LuaTable>>> {
+        match &self.runtime_mod_data {
+            Some(LiveModData(table)) => Ok(Some(Cow::Owned(live_to_archive(table)?))),
+            None => Ok(self.mod_data.as_ref().map(Cow::Borrowed)),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::objects::{IsoObject, ObjectKind};

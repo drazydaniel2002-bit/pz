@@ -280,7 +280,7 @@ impl RuntimeFluidState {
     }
 }
 
-fn add_properties(target: &mut SealedFluidProperties, values: &SealedFluidProperties, amount: f32) {
+pub(crate) fn add_properties(target: &mut SealedFluidProperties, values: &SealedFluidProperties, amount: f32) {
     target.fatigue_change += values.fatigue_change * amount;
     target.hunger_change += values.hunger_change * amount;
     target.stress_change += values.stress_change * amount;

@@ -392,6 +392,7 @@ pub(crate) fn register_classes(thread: &mut Thread) {
         let value = crate::bind_sprites::object_sprite_value(&body.sprite, false)?;
         Ok(c.push(value))
     });
+    everyday::register(&object);
     sprite_edit::register(&object);
     thumpable::register(thread);
     construction::register(thread);
@@ -831,6 +832,7 @@ pub(crate) fn has_component(value: &Value, kind: pz_entity::ComponentType) -> Lu
     ))
 }
 
+mod everyday;
 mod position;
 
 mod master_object;

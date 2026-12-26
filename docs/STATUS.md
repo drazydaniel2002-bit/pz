@@ -73,10 +73,11 @@ and by numeric ID.
 The x64 Windows and Linux client binaries linked locally. The Intel macOS
 binary ran under Rosetta, rendered the installed menu, and passed the same
 two-process, windowed save and reload check. The macOS menu
-opens the installed audio banks. Menu and guide videos are not played: `pz-video`
-reads the Bink container and frame index, but there is no Bink video decoder on this
-branch, so the title screen draws its still background. Bink 1 and Bink 2 video
-decoding and video audio tracks are open.
+opens the installed audio banks. Menu and guide videos are Bink 1 files:
+`pz-video` decodes them in Rust (`bink1`), in a thread of its own. Five public
+sample files (1,197 frames of revision `i`) decode to the same planes as
+ffmpeg, value for value; the game's own files have not been played here. The
+sound tracks inside a video and Bink 2 are open.
 
 The loader supports both tile-definition directory layouts. Core uses the
 installed getter signature to select Build 42.21's string game modes or

@@ -44,7 +44,7 @@ impl StatesWorldAdapter<'_> {
     /// `IsoDoor.getSpriteEdge(ignoreOpen)` / `IsoThumpable.getSpriteEdge`:
     /// the edge the object is on (an open door stands on the edge its
     /// open sprite is attached to).
-    fn sprite_edge(&self, o: &IsoObject, ignore_open: bool) -> Option<IsoDirections> {
+    pub(crate) fn sprite_edge(&self, o: &IsoObject, ignore_open: bool) -> Option<IsoDirections> {
         let edge = |north: bool| if north { IsoDirections::N } else { IsoDirections::W };
         let (north, open, door) = match &o.kind {
             ObjectKind::Door(d) => (d.north, d.open, true),
@@ -193,6 +193,16 @@ impl StatesWorldAdapter<'_> {
         Ok(())
     }
 
+    /// With shift, the curtain of a window or a window frame the player
+    /// reaches, if it has one.
+    fn context_curtain(&self, q: &ContextQuery, dir: IsoDirections, opening: ObjectRef) -> Vec<ContextualAction> {
+        self.curtains_of(opening)
+            .filter(|c| self.can_reach_curtain(*c, q.square))
+            .map(|c| action(ContextualActionKind::ToggleCurtain, dir, c))
+            .into_iter()
+            .collect()
+    }
+
     /// `doContextDoorOrWindowOrWindowFrame(dir, obj)`.
     pub fn context_do_door_or_window_at(
         &self,
@@ -221,8 +231,12 @@ impl StatesWorldAdapter<'_> {
             ObjectKind::Door(_) | ObjectKind::Thumpable(_) if matches!(&o.kind, ObjectKind::Door(_)) || matches!(&o.kind, ObjectKind::Thumpable(t) if t.is_door) => {
                 // doContextDoor / doContextThumpableDoor
                 if let ObjectKind::Door(d) = &o.kind {
-                    if q.shift && d.has_curtain && q.ticks_since_pressed_movement > 15.0 {
-                        return unsupported("IsoDoor.isFacingSheet");
+                    if q.shift
+                        && d.has_curtain
+                        && q.ticks_since_pressed_movement > 15.0
+                        && self.is_facing_sheet(obj, Some(q.square), dir)
+                    {
+                        return one(K::ToggleCurtain);
                     }
                 }
                 if long_press && o.is_hoppable(self.sprites) && !q.ignore_auto_vault {
@@ -236,8 +250,7 @@ impl StatesWorldAdapter<'_> {
             ObjectKind::Window(w) if !invincible => {
                 // doContextWindow
                 if q.shift {
-                    // HasCurtains(): the curtain on either side of the window.
-                    return unsupported("IsoWindow.HasCurtains");
+                    return Ok(self.context_curtain(q, dir, obj));
                 }
                 let barricaded = env.hooks().object_barricaded(&sq, &o);
                 if long_press {
@@ -266,7 +279,7 @@ impl StatesWorldAdapter<'_> {
             ObjectKind::Thumpable(_) if !invincible => {
                 // doContextThumpableWindow
                 if q.shift {
-                    return unsupported("IsoThumpable.HasCurtains");
+                    return Ok(self.context_curtain(q, dir, obj));
                 }
                 if !self.thumpable_can_climb_through(&sq, &o, Some(&thumper)) {
                     return Ok(Vec::new());
@@ -280,7 +293,7 @@ impl StatesWorldAdapter<'_> {
             ObjectKind::WindowFrame { north } => {
                 // doContextWindowFrame
                 if q.shift {
-                    return unsupported("IsoWindowFrame.getCurtain");
+                    return Ok(self.context_curtain(q, dir, obj));
                 }
                 if (long_press || safe(dir) || rope_top) && self.frame_can_climb_through(&sq, *north, Some(&thumper)) {
                     Self::context_grapple_guard(q)?;
@@ -332,7 +345,7 @@ impl StatesWorldAdapter<'_> {
                         .engine
                         .moving_objects_on_square(here)
                         .into_iter()
-                        .any(|id| self.engine.character(id).is_some_and(|c| c.animal));
+                        .any(|id| self.thumper(id).is_some_and(|c| c.animal));
                     // TODO(animals): `getAnimals()` leaves out an animal on a
                     // hook; the action needs the animal's object.
                     if animal {

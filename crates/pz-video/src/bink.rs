@@ -204,8 +204,8 @@ pub fn split_packet(data: &[u8], tracks: usize) -> Result<Packet<'_>, BinkError>
 }
 
 /// Where frames are read from.
-pub trait Source: Read + Seek {}
-impl<T: Read + Seek> Source for T {}
+pub trait Source: Read + Seek + Send {}
+impl<T: Read + Seek + Send> Source for T {}
 
 /// An open Bink file: header, index and the stream frames are read from.
 pub struct BinkFile {

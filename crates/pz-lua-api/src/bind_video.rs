@@ -4,10 +4,9 @@
 //! A video texture is a [`LuaTexture`] of class `VideoTexture` (so every
 //! `Texture` method and every UI draw call accepts it) whose image the
 //! video's frames replace. The natives behind it (`openVideo`,
-//! `isReadyForNewFrame`, ...) are [`pz_video::VideoManager`]'s; until the
-//! Bink video decoder is ported every `openVideo` fails, and the callers
-//! see what the original does when a video cannot be opened (`getVideo`
-//! returns nil, the title screen draws its still background).
+//! `isReadyForNewFrame`, ...) are [`pz_video::VideoManager`]'s; for a video
+//! that cannot be opened `getVideo` returns nil and the title screen draws
+//! its still background.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};

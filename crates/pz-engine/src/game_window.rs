@@ -460,6 +460,7 @@ impl App {
         // frame timing, before input/UI and pause capture, even while paused.
         pz_lua_api::global_objects::update_server(&mut lua.thread);
         pz_lua_api::global_objects::update_client(&mut lua.thread);
+        pz_lua_api::bind_everyday_globals::deliver_commands(lua);
         let (w, h) = {
             let c = self.core.borrow();
             (c.get_screen_width().max(1), c.get_screen_height().max(1))

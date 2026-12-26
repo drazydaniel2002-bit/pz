@@ -588,8 +588,8 @@ impl Thread {
             let meta = self.get_meta_op(cur, "__index")?;
             if meta.is_nil() {
                 if matches!(cur, Value::Table(_)) {
-                    if let (Value::Object(o), Some(h)) = (table, self.on_missing_member.as_mut()) {
-                        h(o.class_name(), &java_value_of(key));
+                    if let (Value::Object(o), Value::Str(k), Some(h)) = (table, key, self.on_missing_member.as_mut()) {
+                        return Ok(h(o.class_name(), k).unwrap_or(Value::Nil));
                     }
                     return Ok(Value::Nil);
                 }

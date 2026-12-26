@@ -276,9 +276,9 @@ pub struct Thread {
     /// Development aid: called with the name of every global read that
     /// resolves to nil.
     pub on_missing_global: Option<StrHook>,
-    /// Development aid: called with `(class, key)` when indexing an engine
-    /// object yields nil (typically an unported Java method).
-    pub on_missing_member: Option<Box<dyn FnMut(&str, &str)>>,
+    /// Called with `(class, key)` when an engine object has no member of the
+    /// name: what Lua gets in its place, if anything.
+    pub on_missing_member: Option<Box<dyn FnMut(&str, &str) -> Option<Value>>>,
 }
 
 /// View of the current native call frame (`LuaCallFrame` for a Java function).

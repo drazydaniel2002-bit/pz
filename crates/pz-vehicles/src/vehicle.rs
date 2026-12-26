@@ -67,11 +67,31 @@ pub trait VehicleCharacter {
     /// `exit`: `setVehicle(null)`, `savedVehicleSeat = -1`,
     /// `setCollidable(true)`.
     fn exited_vehicle(&self) {}
+    /// `enter`: `setVehicle(vehicle)`, `setCollidable(false)`.
+    fn entered_vehicle(&self, _vehicle: i16, _seat: i32) {}
+    /// What the driver holds down (`CarController.updateControls()`);
+    /// `None` for a character whose input is not read (an NPC, or a player
+    /// whose movement is blocked).
+    fn driver_keys(&self) -> Option<crate::seats::DriverKeys> {
+        None
+    }
+    /// The same number for every handle of the same character; 0 when the
+    /// handle itself is its identity.
+    fn key(&self) -> usize {
+        0
+    }
+    /// The character behind the handle, for the crate that made it.
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        None
+    }
 }
 
 pub type CharRef = Rc<dyn VehicleCharacter>;
 
-fn same_char(a: &CharRef, b: &CharRef) -> bool {
+pub(crate) fn same_char(a: &CharRef, b: &CharRef) -> bool {
+    if a.key() != 0 || b.key() != 0 {
+        return a.key() == b.key();
+    }
     std::ptr::eq(Rc::as_ptr(a) as *const (), Rc::as_ptr(b) as *const ())
 }
 
@@ -336,6 +356,8 @@ pub struct VehicleState {
     pub current_key: Option<ItemRef>,
     pub do_color: bool,
     pub breaking_slow_factor: f32,
+    /// The world objects it is on, by square and id (`breakingObjectsList`).
+    pub objects_touched: Vec<(i32, i32, u32)>,
     pub key_spawned: i8,
     pub brake_between_updates_speed: f32,
     pub physic_active_check: i64,
@@ -533,6 +555,7 @@ impl BaseVehicle {
             current_key: None,
             do_color: true,
             breaking_slow_factor: 0.0,
+            objects_touched: Vec::new(),
             key_spawned: 0,
             brake_between_updates_speed: 0.0,
             physic_active_check: -1,
@@ -706,7 +729,7 @@ impl BaseVehicle {
             return;
         }
         self.st_mut().headlights_on = on;
-        env::events().event(if on {
+        env::events().vehicle_event(self, if on {
             "playSound VehicleHeadlightsOn"
         } else {
             "playSound VehicleHeadlightsOff"
@@ -1507,7 +1530,7 @@ impl BaseVehicle {
             self.st_mut().create_physics_recursion += 1;
             let first = self.st().create_physics_recursion == 1;
             if first && !spawn_swap {
-                env::events().event("OnSpawnVehicleStart");
+                env::events().vehicle_event(self, "OnSpawnVehicleStart");
             }
             let has_physics = self.st().ctrl.is_some();
             self.st_mut().create_physics_recursion -= 1;
@@ -1583,7 +1606,7 @@ impl BaseVehicle {
         self.update_damage_overlay_later();
         self.update_part_stats();
         self.st_mut().mechanical_id = rand::next(100000);
-        env::events().event("OnSpawnVehicleEnd");
+        env::events().vehicle_event(self, "OnSpawnVehicleEnd");
     }
 
     /// `setSkinIndex(index)`.
@@ -1626,7 +1649,7 @@ impl BaseVehicle {
             .iter()
             .any(|p| p.st().container.as_ref().is_some_and(|c| !c.explored));
         if any {
-            env::events().event("randomizeContainers");
+            env::events().vehicle_event(self, "randomizeContainers");
         }
     }
 
@@ -1929,15 +1952,15 @@ impl BaseVehicle {
         let base = 120.0f64;
         let inv = env::time().inv_multiplier as f64;
         if rand::next((base * inv) as i32) == 0 {
-            env::events().event(&format!("worldSound {}", 8.max(l)));
+            env::events().vehicle_event(self, &format!("worldSound {}", 8.max(l)));
         }
         if rand::next(((base - 85.0) * inv) as i32) == 0 {
-            env::events().event(&format!("worldSound {}", 8.max(l / 2)));
+            env::events().vehicle_event(self, &format!("worldSound {}", 8.max(l / 2)));
         }
         if rand::next(((base - 110.0) * inv) as i32) == 0 {
-            env::events().event(&format!("worldSound {}", 8.max(l / 4)));
+            env::events().vehicle_event(self, &format!("worldSound {}", 8.max(l / 4)));
         }
-        env::events().event(&format!("worldSound {}", 8.max(l / 6)));
+        env::events().vehicle_event(self, &format!("worldSound {}", 8.max(l / 6)));
     }
 
     /// `onEngineStateChanged(old, new, reason)` (single player).
@@ -1953,19 +1976,19 @@ impl BaseVehicle {
                 self.set_previously_moved(true);
             }
             EngineState::RetryingStarting | EngineState::StartingFailed => {
-                env::events().event("engineSound fail");
+                env::events().vehicle_event(self, "engineSound fail");
             }
             EngineState::StartingSuccess => {
-                env::events().event("engineSound start");
+                env::events().vehicle_event(self, "engineSound start");
                 self.set_keys_in_ignition(true);
             }
             EngineState::Running => self.set_need_parts_update(true),
             EngineState::Stalling => {
-                env::events().event("engineSound outOfGas");
+                env::events().vehicle_event(self, "engineSound outOfGas");
                 self.set_keys_in_ignition(false);
             }
             EngineState::ShuttingDown => {
-                env::events().event("engineSound turnOff");
+                env::events().vehicle_event(self, "engineSound turnOff");
                 self.set_keys_in_ignition(false);
                 if let Some(h) = self.heater() {
                     h.mod_data()
@@ -1997,7 +2020,7 @@ impl BaseVehicle {
                 };
                 self.engine_do_starting_failed(r);
             } else {
-                env::events().event("SayDebug CarKey_none");
+                env::events().vehicle_event(self, "SayDebug CarKey_none");
             }
             return;
         }
@@ -2022,7 +2045,7 @@ impl BaseVehicle {
         if start_allowed {
             self.engine_do_starting();
         } else {
-            env::events().event("SayDebug CarKey_none");
+            env::events().vehicle_event(self, "SayDebug CarKey_none");
         }
     }
 
@@ -2082,12 +2105,12 @@ impl BaseVehicle {
         }
         if rand::next(100) <= chance {
             self.set_hotwired(true);
-            env::events().event("playSound VehicleHotwireSuccess");
+            env::events().vehicle_event(self, "playSound VehicleHotwireSuccess");
         } else {
             if rand::next(100) <= 10 - electricity_level {
                 self.set_hotwired_broken(true);
             }
-            env::events().event("playSound VehicleHotwireFail");
+            env::events().vehicle_event(self, "playSound VehicleHotwireFail");
         }
     }
 
@@ -2146,12 +2169,12 @@ impl BaseVehicle {
 
     fn alarm_start(&self) {
         self.st_mut().alarm.sound_on = true;
-        env::events().event("alarmStart");
+        env::events().vehicle_event(self, "alarmStart");
     }
 
     fn alarm_stop(&self) {
         self.st_mut().alarm.sound_on = false;
-        env::events().event("alarmStop");
+        env::events().vehicle_event(self, "alarmStop");
     }
 
     fn alarm_lights(&self, on: bool) {
@@ -2240,7 +2263,7 @@ impl BaseVehicle {
             && self.alarm_is_looping()
             && self.st_mut().alarm.world_sound_update_limit.check()
         {
-            env::events().event("alarmWorldSound");
+            env::events().vehicle_event(self, "alarmWorldSound");
         }
     }
 
@@ -2885,12 +2908,12 @@ impl BaseVehicle {
         {
             imp.enable = false;
         }
-        // updateSounds / breakingObjects / scrape sounds: sound emitters and
-        // the objects around the vehicle (not ported).
-        self.breaking_objects();
+        // `updateSounds` and `breakingObjects` need the world: the engine
+        // does them after the vehicles moved, and leaves the slow factor
+        // for `updateVelocityMultiplier` of the next tick.
         if self.st().add_thump_world_sound {
             self.st_mut().add_thump_world_sound = false;
-            env::events().event("thumpWorldSound");
+            env::events().vehicle_event(self, "thumpWorldSound");
         }
         let lightbar_enable = self.has_lightbar();
         if lightbar_enable
@@ -2974,20 +2997,13 @@ impl BaseVehicle {
         Bullet::call(|b| b.set_vehicle_velocity_multiplier(id, max_speed, mul));
     }
 
-    /// `breakingObjects()`: the vehicle hitting world objects and
-    /// characters (the cell's objects are not ported); the slow factor stays
-    /// at 0 without objects.
-    fn breaking_objects(&self) {
-        self.st_mut().breaking_slow_factor = 0.0;
-    }
-
     /// `damageObjects(damage)`: world objects (not ported) and other
     /// vehicles.
     pub fn damage_objects(&self, damage: f32) {
         if !self.is_engine_running() {
             return;
         }
-        env::events().event(&format!("damageObjects {:x}", damage.to_bits()));
+        env::events().vehicle_event(self, &format!("damageObjects {:x}", damage.to_bits()));
     }
 
     /// `updateWorldLights()`: the lightbar's world light sources (only the
@@ -3021,7 +3037,7 @@ impl BaseVehicle {
 
     /// `crash(delta, front)` (single player).
     pub fn crash(&self, delta: f32, front: bool) {
-        env::events().event("statistic VehicleCrash");
+        env::events().vehicle_event(self, "statistic VehicleCrash");
         let modifier = match env::sandbox().car_damage_on_impact {
             1 => 1.9f32,
             2 => 1.6,
@@ -3037,7 +3053,7 @@ impl BaseVehicle {
             self.add_damage_rear((delta / modifier).abs() as i32);
         }
         self.damage_players(dmg.abs());
-        env::events().event(&format!("crashSound {:x}", dmg.to_bits()));
+        env::events().vehicle_event(self, &format!("crashSound {:x}", dmg.to_bits()));
         if let Some(t) = self.vehicle_towing() {
             t.crash(delta, front);
         }
@@ -3052,7 +3068,8 @@ impl BaseVehicle {
         for seat in 0..self.max_passengers() {
             if let Some(c) = self.character(seat) {
                 if !c.is_god_mod() {
-                    env::events().event(&format!(
+                    env::events().crash_injury(self, seat, damage);
+                    env::events().vehicle_event(self, &format!(
                         "OnPlayerGetDamage CARCRASHDAMAGE {:x}",
                         damage.to_bits()
                     ));
@@ -3174,10 +3191,12 @@ impl BaseVehicle {
     /// `breakConstraint(forgetID, remote)`.
     pub fn break_constraint(&self, forget_id: bool, _remote: bool) {
         let c = self.st().constraint_towing;
-        if c == -1 {
+        if c == -1 && self.vehicle_towing().is_none() && self.vehicle_towed_by().is_none() {
             return;
         }
-        Bullet::call(|b| b.remove_constraint(c));
+        if c != -1 {
+            Bullet::call(|b| b.remove_constraint(c));
+        }
         self.st_mut().constraint_towing = -1;
         if let Some(t) = self.vehicle_towing() {
             t.st_mut().vehicle_towed_by = None;
@@ -3224,14 +3243,15 @@ impl BaseVehicle {
             .find(|v| v.st().sql_id == want);
         if let Some(o) = other {
             if !Rc::ptr_eq(&o, &self.rc()) {
-                env::events().event("tryReconnectToTowedVehicle");
+                env::events().vehicle_event(self, "tryReconnectToTowedVehicle");
+                self.reconnect_to(&o);
             }
         }
     }
 
     fn check_trailer_vertical_alignment(&self) {
         if self.st().constraint_towing != -1 && self.up_vector_dot() < 0.8 {
-            env::events().event("playSound BreakMetalItem");
+            env::events().vehicle_event(self, "playSound BreakMetalItem");
             self.break_constraint(true, false);
         }
     }
@@ -3321,7 +3341,7 @@ impl BaseVehicle {
             st.added_to_world = false;
         }
         // `parts.removeFromWorld()`, `removeVehicleSounds`, the emitter.
-        env::events().event("removeVehicleSounds");
+        env::events().vehicle_event(self, "removeVehicleSounds");
         if self.st().ctrl.is_some() {
             let id = self.id() as i32;
             Bullet::call(|b| b.remove_vehicle(id));
@@ -3333,7 +3353,7 @@ impl BaseVehicle {
         }
         crate::manager::cell_remove(self);
         // `PathfindNative.removeVehicle` / `PolygonalMap2.removeVehicleFromWorld`.
-        env::events().event("pathfindRemoveVehicle");
+        env::events().vehicle_event(self, "pathfindRemoveVehicle");
         self.st_mut().surround.reset();
         // `removeWorldLights()`.
         env::events().lightbar_world_lights(self, env::LightbarState::default());

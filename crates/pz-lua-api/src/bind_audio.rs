@@ -94,6 +94,13 @@ impl crate::hud::host::HudSound for SharedHudSound {
 pub enum SoundEmitterObject {
     /// `SoundManager.getUIEmitter()`.
     Ui,
+    /// `BaseVehicle.getEmitter()`.
+    Vehicle(pz_vehicles::VehicleRef),
+}
+
+/// `vehicle:getEmitter()`.
+pub fn vehicle_emitter_value(v: &pz_vehicles::VehicleRef) -> Value {
+    Value::Object(Rc::new(SoundEmitterObject::Vehicle(v.clone())))
 }
 
 impl LuaObject for SoundEmitterObject {
@@ -561,10 +568,15 @@ fn with_emitter<R>(
     f: impl FnOnce(&mut pz_sound::emitter::FmodSoundEmitter, &mut pz_sound::emitter::Ctx) -> R,
 ) -> LuaResult<R> {
     let o = obj::<SoundEmitterObject>(c, 0)?;
-    let target = down::<SoundEmitterObject>(&o);
-    Ok(sound_system().borrow_mut().with(|m, ctx| match target {
-        SoundEmitterObject::Ui => f(m.ui_emitter(), ctx),
-    }))
+    match down::<SoundEmitterObject>(&o) {
+        SoundEmitterObject::Ui => Ok(sound_system().borrow_mut().with(|m, ctx| f(m.ui_emitter(), ctx))),
+        SoundEmitterObject::Vehicle(v) => {
+            let emitter = crate::bind_vehicles::workshop::emitter(v);
+            let sound = sound_system();
+            let mut sound = sound.borrow_mut();
+            Ok(sound.with_world_emitters(|_, ctx| f(&mut emitter.borrow_mut(), ctx)))
+        }
+    }
 }
 
 /// A sound name argument; nil finds no sound.

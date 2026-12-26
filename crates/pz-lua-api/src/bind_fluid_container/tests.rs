@@ -551,3 +551,37 @@ fn recipe_on_tests_read_the_item_fluid_container() {
         Some(FluidRef::Type(pz_scripts::objects::definitions::FluidType::TaintedWater.id()));
     assert!(test(&mut thread, "purifyWater"), "tainted water");
 }
+
+#[test]
+fn a_bottle_is_filled_poured_out_and_tells_what_it_holds() {
+    let (_restore, mut thread, ctx) = setup();
+    crate::bind_fluid_barricade_regions::register(&mut thread);
+    let (item, _) = fluid_item(&ctx, "Bottle");
+    expose_item(&thread, "item", &item);
+    run(
+        &mut thread,
+        r#"
+        held = item:getFluidContainer()
+        assert(held:contains(Fluid.Water) and held:isPrimaryFluid(Fluid.Water), 'water')
+        assert(held:getPrimaryFluid() == Fluid.Water and not held:isMixture(), 'the same object')
+        held:addFluid(Fluid.Water, 0.5)
+        assert(held:getAmount() == 1.5, 'topped up')
+        drunk = held:removeFluid(0.5, true)
+        assert(drunk:getAmount() == 0.5 and held:getAmount() == 1, 'drunk')
+        other = FluidContainer.CreateContainer()
+        other:setCapacity(0.25)
+        assert(FluidContainer.CanTransfer(held, other), 'fits')
+        FluidContainer.Transfer(held, other, 3)
+        assert(other:isFull() and held:getAmount() == 0.75, 'to the brim')
+        other:transferTo(held)
+        assert(other:isEmpty() and held:getAmount() == 1, 'and back')
+        sample = held:createFluidSample()
+        assert(sample:size() == 1 and sample:getAmount() == 1 and sample:isPureFluid(), 'sample')
+        held:setInputLocked(true)
+        assert(not held:canAddFluid(Fluid.Water), 'closed')
+        held:Empty()
+        assert(held:isEmpty() and held:getPrimaryFluid() == nil, 'empty')
+        "#,
+    )
+    .unwrap();
+}

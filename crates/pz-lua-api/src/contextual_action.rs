@@ -97,6 +97,22 @@ pub fn perform(lua: &mut LuaManager, chr: &LuaGameCharacterRef, action: &Context
             let args = [crate::bind_world::square_value(x, y, z), Value::Bool(false)];
             trigger(lua, chr, "ClimbSheetRope", &args);
         }
+        K::ToggleCurtain => {
+            let (Some((x, y, z)), Some(id)) = (action.square, action.object) else {
+                return Err("ToggleCurtain has no object".into());
+            };
+            let r = pz_pathfind::mover::ObjectRef { x, y, z, id: id as u32 };
+            let open = crate::bind_climb::with_query_world(|w| Ok(w.curtain_is_open(r)))
+                .map_err(|e| format!("{e:?}"))?
+                .ok_or("the curtain is gone")?;
+            let args = [object_of(action)?];
+            trigger(lua, chr, if open { "CloseCurtain" } else { "OpenCurtain" }, &args);
+        }
+        K::OpenHutch | K::OpenButcherHook | K::RestOnFurniture => {
+            let name = format!("{:?}", action.action);
+            let args = [object_of(action)?];
+            trigger(lua, chr, &name, &args);
+        }
         other => return Err(format!("performContextualAction({other:?}) is not ported")),
     }
     Ok(())

@@ -861,6 +861,12 @@ pub struct ObjectOutlineState {
     pub col: [u32; 4],
     /// `(uiRenderTimeMS, uiUpdateTimeMS)` when set during UI render/update.
     pub ui_times: [(i64, i64); 4],
+    /// `setHighlighted`: the original paints the object over in a colour;
+    /// here it gets an outline of that colour.
+    pub painted: u8,
+    /// `highlightRenderOnce`: only for the next frame.
+    pub painted_once: u8,
+    pub paint: [u32; 4],
 }
 
 impl Default for ObjectOutlineState {
@@ -871,6 +877,9 @@ impl Default for ObjectOutlineState {
             blink: 0,
             col: [u32::MAX; 4],
             ui_times: [(0, 0); 4],
+            painted: 0,
+            painted_once: 0,
+            paint: [Self::color_to_abgr(0.9, 1.0, 0.0, 1.0); 4],
         }
     }
 }
@@ -895,6 +904,31 @@ impl ObjectOutlineState {
 
     pub fn is_any(&self) -> bool {
         self.highlight != 0
+    }
+
+    /// `setHighlighted(player, on, once)`; no player is all of them.
+    pub fn set_painted(&mut self, player: Option<usize>, on: bool, once: bool) {
+        let bits = player.map_or(0xFF, Self::bit);
+        let put = |field: &mut u8, on: bool| if on { *field |= bits } else { *field &= !bits };
+        put(&mut self.painted, on);
+        put(&mut self.painted_once, on && once);
+    }
+
+    pub fn is_painted(&self, player: usize) -> bool {
+        self.painted & Self::bit(player) != 0
+    }
+
+    /// The colour an outline is drawn in for the player, if one is.
+    pub fn shown(&self, player: usize, render_container_highlight: bool) -> Option<u32> {
+        if self.is_on(player, render_container_highlight) {
+            return Some(self.col[player]);
+        }
+        self.is_painted(player).then(|| self.paint[player])
+    }
+
+    /// Whether some player sees an outline.
+    pub fn is_shown_any(&self) -> bool {
+        (self.highlight | self.painted) != 0
     }
 
     pub fn is_on(&self, player: usize, render_container_highlight: bool) -> bool {
