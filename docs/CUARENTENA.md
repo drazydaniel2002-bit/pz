@@ -71,10 +71,10 @@ vea el jugador o no:
 
 | Zombis | Antes | Ahora |
 | --- | --- | --- |
-| 100 | 2,2 ms | 0,6 ms |
-| 500 | 46 ms | 2,4 ms |
-| 1.000 | 298 ms | 5,7 ms |
-| 2.000 | 2.306 ms | 14,4 ms |
+| 100 | 2,2 ms | 0,5 ms |
+| 500 | 46 ms | 2,1 ms |
+| 1.000 | 298 ms | 4,8 ms |
+| 2.000 | 2.306 ms | 11,1 ms |
 
 Aparte, dar las órdenes a la tarjeta cuesta unos 3 ms más por cada mil.
 
@@ -87,7 +87,7 @@ cientos por las calles:
 | 3.020 | 7,7 ms | 11 ms |
 
 (Estos van sin ropa: la ciudad de prueba no tiene.) Conduciendo por ella con 8 zombis por trozo de mapa: 6,0 ms de media y
-13 el peor; antes de los dos últimos puntos de abajo, 7,8 y 21.
+13 el peor; cuando los de cada calle nueva se creaban todos a la vez, 7,8 y 21.
 
 - Los zombis que nadie ve, o que están lejos, se calculan por turnos (de 30 a 8 veces por segundo) y en su turno avanzan
   todo el tiempo que esperaron, como el juego original. Se apaga con la opción del juego de actualizar por niveles.
@@ -105,6 +105,8 @@ cientos por las calles:
   En su hilo, la pasada del disparo cuesta un tercio que antes. Con hilo o sin él, cada zombi acaba en el mismo sitio.
 - **Los zombis de una calle que entra en el mapa se crean a ratos**, 1 ms por fotograma, y no todos en el mismo. Y cada uno
   cuesta una quinta parte: casi todo era montarle los iconos de estado del jugador, que ahora se copian ya hechos.
+  En ese milisegundo entra también vestirlos: el motor mide lo que tarda en tu equipo y con la ropa del juego, y crea
+  menos a la vez si hace falta.
 - **Un zombi que anda ya no copia la ficha entera de cada objeto de su casilla**, dos veces por paso, para ver si pisa un
   arbusto: la lee donde está. Cuantas más cosas haya en el suelo, más ahorra.
 - La horda ya no se repasa ocho veces por fotograma buscando quién está cerrando una ventana (solo pueden los

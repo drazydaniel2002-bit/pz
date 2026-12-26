@@ -2547,11 +2547,19 @@ impl IsoWorld {
         let players: Vec<LuaGameCharacterRef> = local_players().into_iter().flatten().collect();
         let lent = self.lend_players(&players);
         let mut dying = Vec::new();
+        // The new ones, and what they cost: the population makes fewer at a
+        // time the more it is.
+        let mut new = rustc_hash::FxHashSet::default();
+        let (mut new_time, mut new_models) = (std::time::Duration::ZERO, 0);
         for chr in self.zombies.iter_mut().filter(|c| !c.is_player()) {
             // `ModelManager.Add`: the zombie dresses before its body model
             // is built.
             if !models.contains_character(chr.id) {
-                if let Err(e) = crate::zombie_dress::dress_zombie(&lua.thread, chr) {
+                new.insert(chr.id);
+                let started = std::time::Instant::now();
+                let dressed = crate::zombie_dress::dress_zombie(&lua.thread, chr);
+                new_time += started.elapsed();
+                if let Err(e) = dressed {
                     errors.push(format!("ModelManager.dressInRandomOutfit: {e}"));
                 }
             }
@@ -2576,6 +2584,7 @@ impl IsoWorld {
                         let Some(mut chr) = StateWorld::<LuaItem>::take_character(w, id) else { continue };
                         sim.set_share(share);
                         let dt = dt * share;
+                        let started = (!new.is_empty() && new.contains(&id)).then(std::time::Instant::now);
                         let updated = {
                             let mut models = shared_models.borrow_mut();
                             models.update_character_before_action_modifiers(&mut chr, dt, days).and_then(|()| {
@@ -2586,6 +2595,10 @@ impl IsoWorld {
                                 models.finish_character_update_with_ragdoll(&mut chr, dt, None, ragdoll)
                             })
                         };
+                        if let Some(started) = started {
+                            new_time += started.elapsed();
+                            new_models += 1;
+                        }
                         let mut state = Ok(());
                         match updated {
                             Ok(events) if !events.is_empty() => {
@@ -2615,6 +2628,9 @@ impl IsoWorld {
         });
         sim.set_share(1.0);
         let mut models = shared_models.into_inner();
+        if let Some(p) = self.population.as_mut() {
+            p.manager.dressed(new_models, new_time);
+        }
         match ran {
             Some(Ok(())) => {}
             Some(Err(error)) => host_error = Some(error),

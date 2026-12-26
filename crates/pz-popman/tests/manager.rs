@@ -210,12 +210,18 @@ fn chunk_load_makes_zombies_real_and_unload_stores_them() {
 }
 
 /// How long the passes took and the main thread's part of each, how many
-/// zombies became real, and a fingerprint of where they all are.
-type City = (Vec<(std::time::Duration, std::time::Duration)>, usize, u64);
+/// zombies became real, a fingerprint of where they all are, and the most
+/// that became real in one update.
+type City = (Vec<(std::time::Duration, std::time::Duration)>, usize, u64, usize);
 
 /// The zombies of a big city nobody sees yet, on their way somewhere: a
 /// noise in the middle, and a player who arrives where some of them are.
 fn city(count: u32, thread: bool, creation_time: Option<std::time::Duration>) -> City {
+    city_dressed(count, thread, creation_time, std::time::Duration::ZERO)
+}
+
+/// [`city`], where each new zombie also takes `dressing`.
+fn city_dressed(count: u32, thread: bool, creation_time: Option<std::time::Duration>, dressing: std::time::Duration) -> City {
     // Its own folder: the tests run at the same time.
     static CITIES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("popman_city_{}", CITIES.fetch_add(1, Relaxed)));
@@ -261,10 +267,12 @@ fn city(count: u32, thread: bool, creation_time: Option<std::time::Duration>) ->
         }
     }
     let mut times = Vec::new();
+    let mut most = 0;
     if thread {
         m.library.run_in_thread();
     }
     m.creation_time = creation_time;
+    m.dressed(1, dressing);
     for i in 0..100 {
         clock.fetch_add(100, Relaxed);
         // Said while the thread is at the pass before.
@@ -279,9 +287,11 @@ fn city(count: u32, thread: bool, creation_time: Option<std::time::Duration>) ->
         while m.is_pass_running() {
             std::thread::yield_now();
         }
+        let before = host.created.len();
         let t = std::time::Instant::now();
         m.update_main(&mut host, 3.0, 10.0 + f64::from(i) * 0.01, &[(2, 2)], 19, Some(&[])).unwrap();
         let main = t.elapsed();
+        most = most.max(host.created.len() - before);
         let t = std::time::Instant::now();
         m.begin_pass();
         times.push((t.elapsed(), main));
@@ -295,7 +305,7 @@ fn city(count: u32, thread: bool, creation_time: Option<std::time::Duration>) ->
         r.hash(&mut places);
     }
     m.stop();
-    (times, host.created.len(), places.finish())
+    (times, host.created.len(), places.finish(), most)
 }
 
 #[test]
@@ -307,7 +317,7 @@ fn a_city_nobody_sees() {
     };
     for thread in [false, true] {
         for &count in &sizes {
-            let (times, real, places) = city(count, thread, None);
+            let (times, real, places, _) = city(count, thread, None);
             let mean = times[2..].iter().map(|t| t.0).sum::<std::time::Duration>() / 98;
             println!("{count}, in a thread {thread}: first {:?}, then mean {mean:?}, worst {:?}, main worst {:?}, {real} real, {places:016x}", times[0].0 + times[1].0, times[2..].iter().map(|t| t.0).max().unwrap(), times.iter().map(|t| t.1).max().unwrap());
         }
@@ -317,16 +327,24 @@ fn a_city_nobody_sees() {
 /// The passes in their own thread leave everybody in the same place.
 #[test]
 fn a_thread_moves_the_same_zombies() {
-    let (_, real, places) = city(3_000, false, None);
+    let (_, real, places, _) = city(3_000, false, None);
     assert!(real > 0);
-    let (_, real2, places2) = city(3_000, true, None);
+    let (_, real2, places2, _) = city(3_000, true, None);
     assert_eq!((real2, places2), (real, places));
 }
 
 /// Made real a few at a time, they all end up being so.
 #[test]
 fn zombies_become_real_little_by_little() {
-    let (_, real, _) = city(3_000, false, None);
-    let (_, real2, _) = city(3_000, false, Some(std::time::Duration::ZERO));
+    use std::time::Duration;
+    let (_, real, _, most) = city(3_000, false, None);
+    let (_, real2, _, few) = city(3_000, false, Some(Duration::ZERO));
     assert_eq!(real2, real);
+    assert!(few < most, "{few} at once, {most} without a limit");
+    // Dressing one takes all the time there is, then.
+    let hour = Duration::from_secs(3600);
+    let (_, real3, _, dressing) = city_dressed(3_000, false, Some(hour), hour);
+    assert_eq!((real3, dressing), (real, few));
+    let (_, _, _, no_dressing) = city(3_000, false, Some(hour));
+    assert_eq!(no_dressing, most);
 }
