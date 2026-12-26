@@ -23,6 +23,7 @@
 //! and `canBeEquipped` live in [`crate::bind_item_visual`].
 
 mod context_menu;
+mod deeds;
 mod native_item_code_on_create;
 mod on_create_callbacks;
 #[cfg(test)]
@@ -214,6 +215,11 @@ impl ItemLuaEnv for GameItemEnv {
     /// ([`crate::bind_item_container::container_owner`]).
     fn owner(&self, item: &ItemRef) -> Rc<dyn ItemOwner> {
         crate::bind_item_container::container_owner(item)
+    }
+    fn world_sprite(&self, name: &str) -> Option<pz_inventory::env::WorldSpriteInfo> {
+        let sprites = crate::bind_sprites::manager().ok()?;
+        let sprites = sprites.try_borrow().ok()?;
+        pz_world::save::items::moveable_sprite(&sprites, name)
     }
     fn rand_next(&self, bound: i32) -> i32 {
         match &self.rand {
@@ -408,6 +414,23 @@ pub fn create_item(item_type: &str, use_delta: f32) -> Option<ItemRef> {
         .expect("create_item failed; production callers must use try_create_item")
 }
 
+/// The `BareHands` weapon of an unarmed character, one for the session.
+pub fn bare_hands_value(chr: &crate::bind_character_sim::LuaGameCharacterRef) -> Value {
+    thread_local! {
+        static BARE: RefCell<Option<ItemRef>> = const { RefCell::new(None) };
+    }
+    let own = chr.try_borrow().ok().and_then(|c| c.bare_hands.clone());
+    let item = BARE.with(|b| b.borrow().clone()).or_else(|| {
+        let item = match own {
+            Some(item) => Some(Rc::new(RefCell::new(item))),
+            None => try_create_item("Base.BareHands", 1.0).ok().flatten(),
+        };
+        BARE.with(|b| *b.borrow_mut() = item.clone());
+        item
+    });
+    item.map(|i| item_value(&i)).unwrap_or_default()
+}
+
 /// `initialiseItem` on a game/loading-thread factory result. Set the flag
 /// before the protected LuaCreate call, including on callback failure.
 /// The caller must not hold world, sprite, container or item guards.
@@ -558,7 +581,11 @@ fn item_userdata(item: &ItemRef) -> LuaResult<Rc<LuaInventoryItem>> {
             });
             OBJECTS.with(|m| {
                 let mut m = m.borrow_mut();
-                m.retain(|_, w| w.strong_count() > 0);
+                // Sweeping when the table is full keeps the cost per item
+                // constant, however many are alive.
+                if m.len() == m.capacity() {
+                    m.retain(|_, w| w.strong_count() > 0);
+                }
                 m.insert(key, Rc::downgrade(&object));
             });
             object
@@ -2074,6 +2101,8 @@ pub fn register(thread: &mut Thread) {
     });
     native_item_code_on_create::register(thread);
     recipe_code_on_test::register(thread);
+    deeds::register(thread);
+    deeds::register_patch(thread);
 }
 
 #[cfg(test)]

@@ -276,6 +276,7 @@ fn load_session_scripts(game_dir: &Path, fs: &Rc<RefCell<pz_fs::GameFs>>, initia
     pz_lua_api::bind_items::install_item_runtime(assets, entity);
     crate::designation::install_actual_designation_classes()
         .map_err(|error| format!("designation class statics: {error:?}"))?;
+    crate::sound::scripts_loaded();
     Ok(())
 }
 

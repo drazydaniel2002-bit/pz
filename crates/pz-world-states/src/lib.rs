@@ -40,6 +40,7 @@ pub mod openings;
 mod people;
 pub mod population;
 mod query;
+mod swing;
 mod thump;
 mod vehicles;
 mod windows;
@@ -75,6 +76,7 @@ pub use animals::AnimalSurroundings;
 
 use std::collections::HashMap;
 
+use pz_characters::character::state::cx::{BlowLanded, ObjectBlow};
 use pz_characters::character::state::{
     CorpseInfo, EatTarget, SheetRopeExit, SheetRopeSquare, SquareInfo, StateWorld, ThumpInfo,
     ThumpTarget, VehicleAttackHit, VehicleAttackView, WindowInfo,
@@ -1524,6 +1526,10 @@ impl<I: 'static> StateWorld<I> for StatesWorldAdapter<'_> {
         if let Some(nt) = new_target {
             chr.zombie.thump_target = nt;
         }
+    }
+
+    fn swing_at_objects(&mut self, chr: &GameCharacter<I>, blow: &ObjectBlow) -> BlowLanded {
+        self.blow_ahead(&Thumper::of(chr), (chr.vars.forward_x, chr.vars.forward_y), chr.is_player(), blow)
     }
 
     /// `IsoZombie.damageSheetRope`'s test: a `climbSheetN/E/S/W` flag and

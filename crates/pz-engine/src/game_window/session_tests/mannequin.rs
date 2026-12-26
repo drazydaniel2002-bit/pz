@@ -1,4 +1,4 @@
-use pz_lua_api::bind_world::with_world;
+use pz_lua_api::bind_world::look_at_world;
 use pz_world::objects::ObjectKind;
 use std::path::Path;
 
@@ -65,7 +65,7 @@ pub(super) fn install_outfit_fixtures(
     parts: usize,
     sprites: &std::rc::Rc<std::cell::RefCell<pz_world::sprite::IsoSpriteManager>>,
 ) {
-    let (square, sprite) = with_world(|world| {
+    let (square, sprite) = look_at_world(|world| {
         let cell = world.cell.as_ref().unwrap();
         let original = cell.get_grid_square(10710, 9402, 0).unwrap();
         let sprite = original
@@ -129,7 +129,7 @@ pub(super) struct MannequinState {
 }
 
 pub(super) fn saved_state() -> Vec<MannequinState> {
-    with_world(|world| {
+    look_at_world(|world| {
         let cell = world.cell.as_ref().unwrap();
         let chunk = cell.chunks.get(&(1338, 1175)).unwrap();
         let mut states = Vec::new();
@@ -174,7 +174,7 @@ pub(super) fn saved_state() -> Vec<MannequinState> {
 
 /// The installed map chunk that previously failed both close/menu saves.
 pub(super) fn check_live(new_world: bool) -> Vec<(i32, i32)> {
-    with_world(|world| {
+    look_at_world(|world| {
         let cell = world.cell.as_ref().expect("live mannequin regression cell");
         let chunk = cell
             .chunks

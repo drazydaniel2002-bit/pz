@@ -14,6 +14,8 @@ pub struct Output {
     _stream: cpal::Stream,
     pub device_rate: u32,
     pub device_channels: u16,
+    pub device_name: String,
+    pub device_format: cpal::SampleFormat,
 }
 
 /// Pulls 48 kHz stereo from the studio and converts it to the device rate.
@@ -66,6 +68,8 @@ impl Output {
         let config = device.default_output_config().map_err(|e| e.to_string())?;
         let device_rate = config.sample_rate().0;
         let device_channels = config.channels();
+        let device_format = config.sample_format();
+        let device_name = device.name().unwrap_or_default();
         let mut feeder = Feeder {
             studio,
             block: vec![0.0; BLOCK * 2],
@@ -73,44 +77,39 @@ impl Output {
             step: SAMPLE_RATE as f64 / device_rate as f64,
             prev: [0.0; 2],
         };
-        let ch = device_channels as usize;
+        let ch = device_channels.max(1) as usize;
         let err = |e| eprintln!("pz-audio: output stream error: {e}");
-        let stream = match config.sample_format() {
-            cpal::SampleFormat::F32 => device.build_output_stream(
-                &config.into(),
-                move |data: &mut [f32], _| {
-                    for frame in data.chunks_mut(ch) {
-                        let [l, r] = feeder.frame();
-                        for (k, s) in frame.iter_mut().enumerate() {
-                            *s = match k {
-                                0 => l,
-                                1 => r,
-                                _ => 0.0,
-                            };
+        macro_rules! stream {
+            ($t:ty, $convert:expr) => {
+                device.build_output_stream(
+                    &config.into(),
+                    move |data: &mut [$t], _: &cpal::OutputCallbackInfo| {
+                        for frame in data.chunks_mut(ch) {
+                            let [l, r] = feeder.frame();
+                            for (k, s) in frame.iter_mut().enumerate() {
+                                // A single speaker plays both sides.
+                                let v = match k {
+                                    0 if ch == 1 => (l + r) * 0.5,
+                                    0 => l,
+                                    1 => r,
+                                    _ => 0.0,
+                                };
+                                *s = $convert(v.clamp(-1.0, 1.0));
+                            }
                         }
-                    }
-                },
-                err,
-                None,
-            ),
-            cpal::SampleFormat::I16 => device.build_output_stream(
-                &config.into(),
-                move |data: &mut [i16], _| {
-                    for frame in data.chunks_mut(ch) {
-                        let [l, r] = feeder.frame();
-                        for (k, s) in frame.iter_mut().enumerate() {
-                            let v = match k {
-                                0 => l,
-                                1 => r,
-                                _ => 0.0,
-                            };
-                            *s = (v.clamp(-1.0, 1.0) * 32767.0) as i16;
-                        }
-                    }
-                },
-                err,
-                None,
-            ),
+                    },
+                    err,
+                    None,
+                )
+            };
+        }
+        let stream = match device_format {
+            cpal::SampleFormat::F32 => stream!(f32, |v: f32| v),
+            cpal::SampleFormat::F64 => stream!(f64, |v: f32| f64::from(v)),
+            cpal::SampleFormat::I16 => stream!(i16, |v: f32| (v * 32767.0) as i16),
+            cpal::SampleFormat::I32 => stream!(i32, |v: f32| (f64::from(v) * 2_147_483_647.0) as i32),
+            cpal::SampleFormat::U16 => stream!(u16, |v: f32| ((v + 1.0) * 32767.5) as u16),
+            cpal::SampleFormat::U8 => stream!(u8, |v: f32| ((v + 1.0) * 127.5) as u8),
             other => return Err(format!("unsupported sample format {other:?}")),
         }
         .map_err(|e| e.to_string())?;
@@ -119,6 +118,8 @@ impl Output {
             _stream: stream,
             device_rate,
             device_channels,
+            device_name,
+            device_format,
         })
     }
 }

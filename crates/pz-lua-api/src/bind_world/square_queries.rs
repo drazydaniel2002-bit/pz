@@ -99,9 +99,9 @@ fn moving_object_value(id: i32) -> LuaResult<Value> {
     if let Some(animal) = crate::live_animals::current().and_then(|live| live.by_id(id)) {
         return Ok(crate::bind_character_sim::character_value(&animal));
     }
-    Err(crate::bind_world_object::unsupported(format!(
-        "IsoGridSquare.getMovingObjects: moving object {id} is not a local player and has no Lua object"
-    )))
+    // A zombie, while the engine has its zombies at hand; else `nil`, which
+    // the caller leaves out.
+    Ok(crate::zombies_at_hand::by_id(id).unwrap_or_default())
 }
 
 /// `square.haveRoof` of the loaded square.
@@ -490,14 +490,17 @@ pub(super) fn register(b: &ClassBuilder) {
         Ok(crate::bind_java_util::list_value(values))
     });
     // `getMovingObjects()`: the characters whose moving square this is
-    // (`movingObjects`), as a copy. Only the local players have Lua objects
-    // yet; any other character on the square stops with `unsupported`.
+    // (`movingObjects`), as a copy: players, animals and, while the engine
+    // has them at hand, zombies.
     get(b, "getMovingObjects", |c| {
         let (x, y, z) = self_square(c)?;
         let ids = with_square(x, y, z, |square| Ok(square.moving_objects.clone()))?;
         let mut items = Vec::with_capacity(ids.len());
         for id in ids {
-            items.push(moving_object_value(id)?);
+            let v = moving_object_value(id)?;
+            if !v.is_nil() {
+                items.push(v);
+            }
         }
         Ok(crate::bind_java_util::list_value(items))
     });

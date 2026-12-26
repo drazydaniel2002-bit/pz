@@ -193,3 +193,30 @@ fn the_engine_and_the_horn_sound_while_they_are_on() {
     assert!(sounds.update(&[v.clone()], &[(v.x() + 500.0, v.y())], 0.1).is_empty());
     assert!(sounds.playing_on(v.id()).is_empty(), "far away nothing plays");
 }
+
+/// Opening the inventory asks for the car nearby while the map is being
+/// read, and the car asks the map about its squares: that closed the game
+/// on entering a world.
+#[test]
+fn lua_finds_the_car_next_to_the_player() {
+    let (mut h, v) = street(1, false);
+    let player = pz_lua_api::bind_players::player(0).unwrap();
+    h.lua.thread.globals().set_str("who", pz_lua_api::bind_character_sim::character_value(&player));
+    h.lua.thread.globals().set_str("car", pz_vehicles::lua::vehicle_value(&v));
+    v.st_mut().target_alpha = [1.0; 4];
+    let chunk = pz_kahlua::stdlib::load_string(
+        "near = who:getNearVehicle(); useable = who:getUseableVehicle(); square = car:getSquare(); same = near == car",
+        Some("near"), h.lua.thread.globals().clone()).unwrap();
+    let mut found = 0;
+    for (dx, dy, fx, fy) in [(0.0, -2.5, 0.0, 1.0), (0.0, 2.5, 0.0, -1.0), (-4.0, 0.0, 1.0, 0.0), (4.0, 0.0, -1.0, 0.0), (0.0, -2.5, 0.0, -1.0)] {
+        {
+            let mut p = player.borrow_mut();
+            (p.vars.x, p.vars.y) = (v.x() + dx, v.y() + dy);
+            (p.vars.forward_x, p.vars.forward_y) = (fx, fy);
+        }
+        h.lua.thread.pcall(&chunk, &[]).unwrap_or_else(|(e, _)| panic!("{}", pz_kahlua::exec::java_value_of(&e)));
+        found += u32::from(h.lua.thread.globals().get_str("same").truthy());
+        assert!(!h.lua.thread.globals().get_str("square").is_nil());
+    }
+    assert!(found >= 1, "the player looked at the car from four sides");
+}

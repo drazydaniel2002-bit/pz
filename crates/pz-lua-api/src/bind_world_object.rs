@@ -342,6 +342,11 @@ pub(crate) fn register_classes(thread: &mut Thread) {
     });
     // getContainerCount(): 1 for the main container if there is one, plus
     // the number of secondary containers.
+    // What a stove, a bath or a shelf takes is decided by its container's
+    // own rules; only the troughs say something else.
+    for name in ["isItemAllowedInContainer", "isRemoveItemAllowedFromContainer"] {
+        object.method(name, |c| Ok(c.push(true)));
+    }
     object.method("getContainerCount", |c| {
         let object = crate::expose::this::<LuaWorldObject>(c)?;
         let object = object.as_any().downcast_ref::<LuaWorldObject>().unwrap();
@@ -403,6 +408,7 @@ pub(crate) fn register_classes(thread: &mut Thread) {
     trough::register(thread);
     appliances::register(thread);
     butcher_tracks::register(thread);
+    making::register(thread);
     object.method("getOverlaySprite", |c| {
         let object = receiver_object(c)?;
         let overlay = object.try_borrow().map_err(|_| borrowed("IsoObject body"))?.overlay_sprite.clone();
@@ -852,6 +858,7 @@ mod hearth;
 pub mod map_entity;
 mod compost;
 pub mod hutch;
+mod making;
 pub mod trough;
 pub mod appliances;
 pub mod butcher_tracks;

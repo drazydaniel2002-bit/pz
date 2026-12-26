@@ -316,6 +316,8 @@ pub enum SimEvent {
     ObjectRemoved { square: (i32, i32, i32), object: pz_world::IsoObjectRef, destroyed: bool },
     /// `building.forceAwake()`: who sleeps in it wakes up.
     ForceAwake(pz_world::BuildingIdx),
+    /// `LuaEventManager.triggerEvent("OnWeaponHitTree", chr, weapon)`.
+    WeaponHitTree,
     /// `LuaEventManager.triggerEvent("OnWeaponHitThumpable", chr, null, obj)`.
     WeaponHitThumpable { chr: i32, square: (i32, i32, i32), object: u32 },
     /// A bent fence came down over the characters on its squares.

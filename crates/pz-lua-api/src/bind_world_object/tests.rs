@@ -565,3 +565,27 @@ fn special_tooltip_flag_is_read_and_set_through_lua() {
     assert!(matches!(values[..], [Value::Bool(false), Value::Bool(true)]));
     assert!(object.borrow().special_tooltip);
 }
+
+#[test]
+fn lua_makes_doors_and_windows_and_forces_them() {
+    let _restore = Restore::new();
+    let mut t = thread();
+    register_classes(&mut t);
+    crate::bind_sprites::register(&mut t);
+    let mut sprites = pz_world::sprite::IsoSpriteManager::new(pz_world::sprite::test_tables());
+    let tile = sprites.add_sprite_named("fixtures_doors_01_0");
+    sprites.sprites[tile].name = Some("fixtures_doors_01_0".into());
+    let old = crate::bind_sprites::manager().ok();
+    crate::bind_sprites::install_sprite_manager(Some(Rc::new(RefCell::new(sprites))));
+    let values = run(
+        &mut t,
+        "local cell = nil; local door = IsoDoor.new(cell, nil, 'fixtures_doors_01_0', true); \
+         local win = IsoWindow.new(cell, nil, 'fixtures_doors_01_0', false); \
+         return instanceof(door, 'IsoDoor'), door:getNorth(), instanceof(win, 'IsoWindow'), win:getNorth(), \
+         door:getSquare() == nil, door:getSprite():getName()",
+    );
+    crate::bind_sprites::install_sprite_manager(old);
+    let flags: Vec<bool> = values[..5].iter().map(|v| matches!(v, Value::Bool(true))).collect();
+    assert_eq!(flags, [true, true, true, false, true]);
+    assert_eq!(values[5].as_str(), Some("fixtures_doors_01_0"));
+}

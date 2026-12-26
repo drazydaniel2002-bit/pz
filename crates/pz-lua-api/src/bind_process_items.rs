@@ -84,7 +84,7 @@ pub(crate) fn queue_value(entries: &ProcessItemEntries, set: bool) -> Value {
 pub fn add_container_items(container: &pz_inventory::shared::ContainerRef) -> LuaResult<()> {
     let items = container.borrow().items.clone();
     let client = crate::bind_core::shared_core().borrow().is_client;
-    crate::bind_world::with_world(|world| -> LuaResult<()> {
+    crate::bind_world::look_at_world(|world| -> LuaResult<()> {
         let cell = world
             .cell
             .as_ref()
@@ -102,7 +102,7 @@ pub fn remove_container_items(container: &pz_inventory::shared::ContainerRef) ->
         let container = container.borrow();
         (container.items.clone(), container.kind == "floor")
     };
-    crate::bind_world::with_world(|world| -> LuaResult<()> {
+    crate::bind_world::look_at_world(|world| -> LuaResult<()> {
         let cell = world
             .cell
             .as_ref()
@@ -136,7 +136,7 @@ fn step_heat(current: f32, target: f32, step: f32) -> f32 {
 /// and base item heat convergence) and queues items whose `finishupdate()`
 /// returns `true` for removal by the trailing `ProcessRemoveItems`.
 pub fn process_items(thread: &mut pz_kahlua::Thread, multiplier: f32) -> Vec<String> {
-    let queues = crate::bind_world::with_world(|w| w.cell.as_ref().map(|c| c.process_items.clone()));
+    let queues = crate::bind_world::look_at_world(|w| w.cell.as_ref().map(|c| c.process_items.clone()));
     let Some(queues) = queues else {
         return Vec::new();
     };

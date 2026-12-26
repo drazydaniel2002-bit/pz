@@ -565,6 +565,19 @@ fn register_item_visual(thread: &mut Thread) {
             Ok(c.push(v as f64))
         });
     }
+    type Set = fn(&mut ItemVisual, usize, usize);
+    let patches: [(&str, Set); 3] = [
+        ("setBasicPatch", ItemVisual::set_basic_patch),
+        ("setDenimPatch", ItemVisual::set_denim_patch),
+        ("setLeatherPatch", ItemVisual::set_leather_patch),
+    ];
+    for (name, set) in patches {
+        b.method(name, move |c| {
+            let p = part_index(c, 1);
+            vis(c, |v, _| set(v, p, 18))?;
+            Ok(0)
+        });
+    }
     b.method("getHolesNumber", |c| {
         let v = vis(c, |v, _| v.get_holes_number())?;
         Ok(c.push(v))

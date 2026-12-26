@@ -799,7 +799,7 @@ impl GameState for IngameState {
             if let Some(w) = cx.world.as_mut() {
                 // `chunkMap[n].ProcessChunkPos(player)`
                 // (`IsoWorld.doChunkMapUpdate`).
-                w.process_chunk_pos(cx.lua);
+                crate::guard::part("cargar el mapa", || w.process_chunk_pos(cx.lua));
                 let sim = FrameSim::capture();
                 pz_lua_api::bind_character_sim::install_sim_context(std::rc::Rc::new(
                     FrameSim::capture(),
@@ -811,15 +811,21 @@ impl GameState for IngameState {
                     return StateAction::Remain;
                 }
                 // `ZomboidRadio.getInstance().update()`.
-                w.update_radio(cx.lua);
+                crate::guard::part("la radio", || w.update_radio(cx.lua));
             }
             // TODO(port): `GameEntityManager.Update`, `AnimalController.update`.
-            self.update_stuff(cx);
-            self.on_tick(cx.lua);
-            pz_lua_api::bind_ambient_audio::update_ambient_walls();
-            // `TickMusicDirector`.
-            call_global(cx.lua, "SadisticMusicDirectorTick");
-            pz_lua_api::bind_ambient_audio::update_object_emitters();
+            if crate::guard::part("el tiempo y los sonidos", || self.update_stuff(cx)).is_none() {
+                if let Some(w) = cx.world.as_mut() {
+                    w.call_back_lent();
+                }
+            }
+            crate::guard::part("OnTick", || self.on_tick(cx.lua));
+            crate::guard::part("el sonido del ambiente", || {
+                pz_lua_api::bind_ambient_audio::update_ambient_walls();
+                // `TickMusicDirector`.
+                call_global(cx.lua, "SadisticMusicDirectorTick");
+                pz_lua_api::bind_ambient_audio::update_object_emitters();
+            });
             self.number_ticks += 1;
             pz_lua_api::bind_misc::set_ingame_tick(self.number_ticks);
         }
@@ -895,7 +901,7 @@ impl GameState for IngameState {
             // `Core.StartFrame(n, clear)`, `IsoCamera.frameState.set(n)`.
             pz_lua_api::bind_players::set_player_instance(Some(p.clone()));
             pz_lua_api::bind_players::set_camera_character(Some(p));
-            self.renderframe(cx, n, &layout, out);
+            crate::guard::part("dibujar el mundo", || self.renderframe(cx, n, &layout, out));
             if cx.error.is_some() {
                 return;
             }
@@ -903,13 +909,13 @@ impl GameState for IngameState {
         // TODO(port): `FBORenderObjectHighlight.clearHighlightOnceFlag`.
         for n in 0..MAX_PLAYERS {
             if player(n).is_some() {
-                self.renderframetext(cx, n);
+                crate::guard::part("los textos del mundo", || self.renderframetext(cx, n));
             }
         }
         // The clock's visibility, digits and alarm come from the players'
         // alarm clocks here, then the moodles and speed controls follow it.
         pz_ui::UIManager::resize();
-        self.renderframeui(cx, out);
+        crate::guard::part("dibujar la interfaz", || self.renderframeui(cx, out));
     }
 }
 

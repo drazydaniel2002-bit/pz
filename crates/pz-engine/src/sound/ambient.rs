@@ -125,7 +125,7 @@ impl AmbientParameters {
         }) {
             self.power.update(exists, x, y, parameter_count, ctx);
         }
-        let room_size = bind_world::with_world(|w| {
+        let room_size = bind_world::look_at_world(|w| {
             let Some((x, y, z)) = square else { return 0 };
             let Some(owner) = w.cell.as_ref().and_then(|c| c.get_grid_square(x, y, z)) else {
                 return 0;
@@ -146,7 +146,7 @@ impl AmbientParameters {
             elevation,
             room_size,
         ));
-        let distances = bind_world::with_world(|w| {
+        let distances = bind_world::look_at_world(|w| {
             zone_distances(w.meta_grid.as_ref(), x, y, &mut self.nearby_zones)
         });
         current[NAMES.len()..END_ZONES].copy_from_slice(&distances);

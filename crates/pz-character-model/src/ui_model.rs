@@ -216,6 +216,11 @@ impl AvatarAnimation {
         self.animator.update(&mut self.player, vars, dt100);
     }
 
+    /// Whether both have the same skeleton, clips and anim set.
+    pub fn moves_like(&self, other: &AvatarAnimation) -> bool {
+        Rc::ptr_eq(self.player.rig(), other.player.rig()) && Rc::ptr_eq(&self.set, &other.set)
+    }
+
     /// `ActionContext.reportEvent(event)` (no state).
     pub fn report_event(&mut self, event: &str) {
         self.actions.report_event(None, event);

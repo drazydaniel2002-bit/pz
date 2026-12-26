@@ -10,7 +10,7 @@ use pz_world::meta_grid::IsoMetaGrid;
 use pz_world::spawn_points::{SpawnPoint, SpawnPoints};
 
 use crate::bind_java_util::JavaList;
-use crate::bind_world::with_world;
+use crate::bind_world::look_at_world;
 use crate::expose::expose_class;
 
 const SPAWN_POINTS_CLASS: &str = "zombie.iso.SpawnPoints";
@@ -39,7 +39,7 @@ pub fn init_single_player(thread: &mut Thread) -> usize {
     INSTANCE.with(|s| s.borrow_mut().clear());
     let regions_tbl = fetch_spawn_regions(thread);
     SPAWN_REGIONS.with(|slot| *slot.borrow_mut() = regions_tbl.clone());
-    with_world(|w| {
+    look_at_world(|w| {
         let Some(meta) = w.meta_grid.as_ref() else {
             return 0;
         };

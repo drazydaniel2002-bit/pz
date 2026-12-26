@@ -20,7 +20,7 @@ type Pos = (i32, i32, i32);
 fn look_over(live: &LiveAnimals, zone: &DesignationZoneRef) -> LuaResult<()> {
     let manager = crate::bind_sprites::manager()?;
     let sprites = manager.try_borrow().map_err(|_| borrowed("IsoSpriteManager"))?;
-    crate::bind_world::with_world(|w| {
+    crate::bind_world::look_at_world(|w| {
         if let Some(cell) = w.cell.as_ref() {
             live.farm.borrow_mut().look_at(zone, cell, &sprites);
         }
@@ -47,7 +47,7 @@ fn on_ground<T>(zones: &[DesignationZoneRef], get: impl Fn(&Yard) -> Vec<T>) -> 
 fn corpses(at: &[Pos]) -> Vec<Value> {
     let mut squares = at.to_vec();
     squares.dedup();
-    crate::bind_world::with_world(|w| {
+    crate::bind_world::look_at_world(|w| {
         let Some(cell) = w.cell.as_ref() else { return Vec::new() };
         let mut out = Vec::new();
         for (x, y, z) in squares {

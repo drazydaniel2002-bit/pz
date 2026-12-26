@@ -20,7 +20,7 @@ impl GridPower {
                     .emitter
                     .get_or_insert_with(|| FmodSoundEmitter::new(count));
                 if !emitter.is_playing(self.event) {
-                    let (px, py) = bind_world::with_world(|w| {
+                    let (px, py) = bind_world::look_at_world(|w| {
                         w.meta_grid
                             .as_ref()
                             .and_then(|g| nearest_building_point(g, x, y))

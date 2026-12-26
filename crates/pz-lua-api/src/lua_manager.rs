@@ -139,6 +139,7 @@ impl LuaManager {
         let hook_names: Vec<&str> = hook_names.iter().map(String::as_str).collect();
         let events = EventManager::register(&env, "Events", &event_names);
         let hooks = EventManager::register(&env, "Hook", &hook_names);
+        crate::contextual_action::install_hooks(hooks.clone());
         let loader = traceable(Loader::default());
         let mgr = LuaManager {
             thread,

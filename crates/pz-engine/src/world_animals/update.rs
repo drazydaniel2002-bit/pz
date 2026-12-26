@@ -8,7 +8,7 @@ use pz_characters::character::player::PlayerUpdate;
 use pz_characters::character::state::{StateCx, StateFailure, StateResult, StateWorld};
 use pz_lua_api::bind_character_sim::LuaGameCharacterRef;
 use pz_lua_api::bind_characters::{shared_characters, LuaItem};
-use pz_lua_api::bind_world::with_world;
+use pz_lua_api::bind_world::look_at_world;
 use pz_lua_api::live_animals::{settle, trailer, voice, LiveAnimals};
 use pz_lua_api::LuaManager;
 
@@ -26,7 +26,7 @@ type Lent = (Vec<LuaGameCharacterRef>, Vec<i32>, Vec<i32>);
 pub(crate) type Prey = (Rc<LiveAnimals>, Vec<i32>);
 
 impl IsoWorld {
-    fn live_animals(&self) -> Option<Rc<LiveAnimals>> {
+    pub(crate) fn live_animals(&self) -> Option<Rc<LiveAnimals>> {
         self.animals.as_ref().map(|a| a.live().clone())
     }
 
@@ -349,7 +349,7 @@ impl IsoWorld {
     /// and the hour of the ones in the hutches.
     fn settle_animals(&mut self, lua: &mut LuaManager, live: &LiveAnimals) {
         self.animals_walk_off(live);
-        let hutches = with_world(|w| w.hutches.clone());
+        let hutches = look_at_world(|w| w.hutches.clone());
         let next_object_id = &mut self.next_object_id;
         settle::settle(&mut lua.thread, live);
         settle::hutch_hour(&mut lua.thread, live, &hutches, || {

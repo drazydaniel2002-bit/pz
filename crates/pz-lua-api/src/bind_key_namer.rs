@@ -66,7 +66,7 @@ pub struct WorldKeySquare {
 
 impl WorldKeySquare {
     fn building_idx(&self) -> Option<usize> {
-        crate::bind_world::with_world(|w| {
+        crate::bind_world::look_at_world(|w| {
             let meta = w.meta_grid.as_ref()?;
             let cell = w.cell.as_ref()?;
             let sq = cell.get_grid_square(self.x, self.y, self.z)?;
@@ -83,7 +83,7 @@ impl KeySquare for WorldKeySquare {
     }
 
     fn zombies_type(&self) -> Option<String> {
-        crate::bind_world::with_world(|w| {
+        crate::bind_world::look_at_world(|w| {
             let meta = w.meta_grid.as_ref()?;
             for id in meta.get_zones_at(self.x, self.y, 0) {
                 let Some(z) = meta.zone_defs.get(id.0 as usize) else {
@@ -98,7 +98,7 @@ impl KeySquare for WorldKeySquare {
     }
 
     fn building_name_zones(&self) -> Vec<String> {
-        crate::bind_world::with_world(|w| {
+        crate::bind_world::look_at_world(|w| {
             let Some(meta) = w.meta_grid.as_ref() else {
                 return Vec::new();
             };
@@ -115,7 +115,7 @@ impl KeySquare for WorldKeySquare {
         let Some(b_idx) = self.building_idx() else {
             return false;
         };
-        crate::bind_world::with_world(|w| {
+        crate::bind_world::look_at_world(|w| {
             let Some(meta) = w.meta_grid.as_ref() else {
                 return false;
             };
@@ -131,7 +131,7 @@ impl KeySquare for WorldKeySquare {
     }
 
     fn room_def_name(&self) -> Option<String> {
-        crate::bind_world::with_world(|w| {
+        crate::bind_world::look_at_world(|w| {
             let meta = w.meta_grid.as_ref()?;
             let cell = w.cell.as_ref()?;
             let sq = cell.get_grid_square(self.x, self.y, self.z)?;
@@ -141,7 +141,7 @@ impl KeySquare for WorldKeySquare {
     }
 
     fn has_zone(&self, zone: &str) -> bool {
-        crate::bind_world::with_world(|w| {
+        crate::bind_world::look_at_world(|w| {
             let Some(meta) = w.meta_grid.as_ref() else {
                 return false;
             };

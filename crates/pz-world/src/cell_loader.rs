@@ -821,9 +821,9 @@ fn new_barbecue(
     Ok(b)
 }
 
-/// `new IsoDoor(cell, sq, spr, north)`.
-fn new_door(env: &mut ObjectEnv<'_>, spr: SpriteIdx, north: bool) -> JavaResult<IsoDoor> {
-    let m = &*env.sprites;
+/// A door of sprite `spr` as its constructor makes it, before the lock is
+/// drawn: whether it is open, both its sprites and its health.
+pub fn door_from_sprite(m: &IsoSpriteManager, spr: SpriteIdx, north: bool) -> JavaResult<IsoDoor> {
     let sp = &m.sprites[spr];
     let open = sp.properties.has(m.tables.flag.open);
     let mut open_offset = 2;
@@ -848,6 +848,24 @@ fn new_door(env: &mut ObjectEnv<'_>, spr: SpriteIdx, north: bool) -> JavaResult<
         health = 100;
         max_health = 100;
     }
+    Ok(IsoDoor {
+        north,
+        open,
+        health,
+        max_health,
+        pushed_strength: 2500,
+        pushed_max_strength: 2500,
+        open_sprite,
+        closed_sprite,
+        ..Default::default()
+    })
+}
+
+/// `new IsoDoor(cell, sq, spr, north)`.
+fn new_door(env: &mut ObjectEnv<'_>, spr: SpriteIdx, north: bool) -> JavaResult<IsoDoor> {
+    let door = door_from_sprite(env.sprites, spr, north)?;
+    let m = &*env.sprites;
+    let sp = &m.sprites[spr];
     let rand_lock = match env.settings.locked_houses {
         1 => -1,
         2 => 5,
@@ -868,23 +886,11 @@ fn new_door(env: &mut ObjectEnv<'_>, spr: SpriteIdx, north: bool) -> JavaResult<
         locked = true;
         locked_by_key = true;
     }
-    if open {
+    if door.open {
         locked = false;
         locked_by_key = false;
     }
-    Ok(IsoDoor {
-        north,
-        open,
-        locked,
-        locked_by_key,
-        health,
-        max_health,
-        pushed_strength: 2500,
-        pushed_max_strength: 2500,
-        open_sprite,
-        closed_sprite,
-        ..Default::default()
-    })
+    Ok(IsoDoor { locked, locked_by_key, ..door })
 }
 
 /// `new IsoWindow(cell, sq, spr, north)`. Changes the sprites it touches,
@@ -892,7 +898,17 @@ fn new_door(env: &mut ObjectEnv<'_>, spr: SpriteIdx, north: bool) -> JavaResult<
 /// the open, smashed and glass-removed sprites get its properties.
 /// `getWall(north).rerouteCollide` (collision state) is not ported.
 fn new_window(env: &mut ObjectEnv<'_>, spr: SpriteIdx, north: bool) -> JavaResult<IsoWindow> {
-    let m = &mut *env.sprites;
+    let window = window_from_sprite(env.sprites, spr, north)?;
+    let chance = env.tables.window_lock_chance(env.settings.locked_houses);
+    let mut locked = false;
+    if chance > env.tables.never_lock_chance() {
+        locked = env.rand.next(100) < chance;
+    }
+    Ok(IsoWindow { locked, ..window })
+}
+
+/// The window of [`new_window`] before its lock is drawn.
+pub fn window_from_sprite(m: &mut IsoSpriteManager, spr: SpriteIdx, north: bool) -> JavaResult<IsoWindow> {
     let f = m.tables.flag;
     m.sprites[spr].properties.unset_flag(f.cutN);
     m.sprites[spr].properties.unset_flag(f.cutW);
@@ -932,15 +948,10 @@ fn new_window(env: &mut ObjectEnv<'_>, spr: SpriteIdx, north: bool) -> JavaResul
             m.sprites[o].tile_type = tile_type;
         }
     }
-    let chance = env.tables.window_lock_chance(env.settings.locked_houses);
-    let mut locked = false;
-    if chance > env.tables.never_lock_chance() {
-        locked = env.rand.next(100) < chance;
-    }
     // `type` is always `WindowType.SinglePane`, the first constant.
     Ok(IsoWindow {
         north,
-        locked,
+        locked: false,
         perma_locked,
         open: false,
         destroyed: false,
@@ -1061,7 +1072,7 @@ fn set_random_channel(d: &mut DeviceData, rand: &mut dyn GameRand) {
 }
 
 /// `IsoObject.createContainersFromSpriteProperties()`.
-pub(crate) fn create_containers_from_sprite_properties(
+pub fn create_containers_from_sprite_properties(
     m: &IsoSpriteManager,
     o: &mut IsoObject,
 ) -> JavaResult<()> {

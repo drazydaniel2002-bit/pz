@@ -130,6 +130,7 @@ pub(crate) fn tables() -> SpriteTables {
 
 mod openings;
 mod people;
+mod swing;
 
 type Spec<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)]);
 

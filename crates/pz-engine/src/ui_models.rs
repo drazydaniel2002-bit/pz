@@ -9,8 +9,7 @@
 //! hair/beard styles and clothing item files. Texture compositing
 //! (`ModelInstanceTextureCreator`) needs the GPU, so a rebuilt model's
 //! jobs wait for [`UiModels::prepare`], which the frame calls before the UI
-//! renders; until then the model is not ready and draws nothing, as the
-//! original skips a model whose texture creator has not rendered.
+//! renders; until then the model it replaces stays on screen.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -76,11 +75,54 @@ impl TextureLoader for Files {
 
 /// One avatar.
 struct Avatar {
-    serial: u64,
+    /// What it was built from.
+    look: String,
+    state: Option<String>,
+    animate: bool,
     slot: ModelSlot,
     anim: AvatarAnimation,
     /// Texture jobs still to run (`textureCreator` not rendered).
     jobs: Option<Vec<SmartTextureJob>>,
+}
+
+/// The avatar of one element.
+#[derive(Default)]
+struct Shown {
+    /// `model_serial` the look below was taken for.
+    serial: Option<u64>,
+    /// The one on screen.
+    now: Option<Avatar>,
+    /// Its replacement, whose textures are still to be made. The one on
+    /// screen stays until then: menus change it often, some in every frame.
+    next: Option<Avatar>,
+}
+
+impl Shown {
+    /// The replacement takes over once its textures are made, going on
+    /// with the movement of the one before.
+    fn take_over(&mut self) {
+        if self.next.as_ref().is_none_or(|n| n.jobs.is_some()) {
+            return;
+        }
+        let mut next = self.next.take().expect("checked above");
+        if let Some(old) = self.now.take() {
+            if (&old.state, old.animate) == (&next.state, next.animate) && old.anim.moves_like(&next.anim) {
+                next.anim = old.anim;
+            }
+        }
+        self.now = Some(next);
+    }
+
+    /// Whether `look` is already shown or on its way.
+    fn has(&self, look: &str) -> bool {
+        self.next.as_ref().or(self.now.as_ref()).is_some_and(|a| a.look == look)
+    }
+}
+
+/// Everything a model is built from: two equal ones need one build.
+fn look_of(m: &AnimatedModel) -> Option<String> {
+    let v = m.visual.as_ref()?;
+    Some(format!("{} {:?} {} {v:?}", m.anim_set_name, m.state, m.animate))
 }
 
 /// Every clip the animator can start from this set, including blend-field
@@ -212,7 +254,7 @@ pub struct UiModels {
     fs: Rc<RefCell<GameFs>>,
     tm: Rc<RefCell<TextureManager>>,
     assets: Option<Assets>,
-    avatars: HashMap<u64, Avatar>,
+    avatars: HashMap<u64, Shown>,
     /// `GameTime.getTimeDelta()` for this frame.
     time_delta: f32,
 }
@@ -247,7 +289,7 @@ impl UiModels {
         let fs = self.fs.clone();
         let tm = self.tm.clone();
         let model_flags = flags::COMPRESS | flags::LIMIT_TEXTURE_SIZE_1;
-        for a in self.avatars.values_mut() {
+        for a in self.avatars.values_mut().filter_map(|s| s.next.as_mut()) {
             let Some(jobs) = a.jobs.take() else { continue };
             let mut tm = tm.borrow_mut();
             let fs = fs.borrow();
@@ -540,7 +582,9 @@ fn build(a: &mut Assets, m: &mut AnimatedModel) -> Option<Avatar> {
     let ag = a.actions.get(&m.anim_set_name);
     anim.reset(&ag, m.state.as_deref(), m.animate, &mut m.vars, DT100);
     Some(Avatar {
-        serial: m.model_serial,
+        look: look_of(m)?,
+        state: m.state.clone(),
+        animate: m.animate,
         slot,
         anim,
         jobs: Some(jobs.jobs),
@@ -549,27 +593,29 @@ fn build(a: &mut Assets, m: &mut AnimatedModel) -> Option<Avatar> {
 
 impl UIModelRenderer for UiModels {
     fn render(&mut self, key: u64, m: &mut AnimatedModel, view: &UIModelView) -> Vec<DrawCmd> {
-        let rebuild = self
-            .avatars
-            .get(&key)
-            .is_none_or(|a| a.serial != m.model_serial);
-        if rebuild {
-            let Some(a) = self.assets() else {
-                return Vec::new();
-            };
-            match build(a, m) {
-                Some(av) => {
-                    self.avatars.insert(key, av);
+        let mut shown = self.avatars.remove(&key).unwrap_or_default();
+        if shown.serial != Some(m.model_serial) {
+            match look_of(m) {
+                Some(look) if shown.has(&look) => shown.serial = Some(m.model_serial),
+                Some(_) => {
+                    let Some(a) = self.assets() else {
+                        self.avatars.insert(key, shown);
+                        return Vec::new();
+                    };
+                    shown.next = build(a, m);
+                    shown.serial = Some(m.model_serial);
+                    if shown.next.is_none() {
+                        shown.now = None;
+                    }
                 }
-                None => {
-                    self.avatars.remove(&key);
-                    m.events.clear();
-                    return Vec::new();
-                }
+                None => shown = Shown { serial: Some(m.model_serial), ..Default::default() },
             }
         }
+        shown.take_over();
         let dt = self.time_delta;
-        let Some(av) = self.avatars.get_mut(&key) else {
+        let shown = self.avatars.entry(key).insert_entry(shown).into_mut();
+        let Some(av) = shown.now.as_mut() else {
+            m.events.clear();
             return Vec::new();
         };
         // updateInternal.
@@ -580,9 +626,6 @@ impl UIModelRenderer for UiModels {
             av.anim.update(m.angle, &mut m.vars, dt);
         } else {
             av.anim.update_still(m.angle, &mut m.vars, DT100, 0.0);
-        }
-        if av.jobs.is_some() {
-            return Vec::new();
         }
         let cam = UiModelCamera {
             viewport: view.viewport,
@@ -650,5 +693,51 @@ mod clip_reference_tests {
         let mut set = AnimationSet::default();
         set.add_state(state);
         assert_eq!(animation_clip_names(&set), ["AbstractTransition", "Alternate", "BlendOnly", "Primary", "TransitionOnly"]);
+    }
+}
+
+#[cfg(test)]
+mod shown_tests {
+    use super::*;
+
+    fn avatar(look: &str, rig: &Rc<SharedRig>, set: &Rc<AnimationSet>, ready: bool) -> Avatar {
+        Avatar {
+            look: look.into(),
+            state: None,
+            animate: true,
+            slot: ModelSlot {
+                instances: Vec::new(),
+                model: 0,
+                sub: Vec::new(),
+                attached_models: Vec::new(),
+                primary_hand: None,
+                secondary_hand: None,
+                mask_variables: Vec::new(),
+            },
+            anim: AvatarAnimation::new(rig.clone(), set.clone()),
+            jobs: (!ready).then(Vec::new),
+        }
+    }
+
+    #[test]
+    fn the_old_avatar_stays_until_the_new_one_is_ready() {
+        let rig = SharedRig::new(Rc::new(SkinningData::default()));
+        let set = Rc::new(AnimationSet::load("synthetic", Path::new("/nowhere")));
+        let mut shown = Shown { next: Some(avatar("a", &rig, &set, true)), ..Default::default() };
+        shown.take_over();
+        assert!(shown.has("a") && shown.next.is_none());
+        shown.now.as_mut().unwrap().anim.actions.report_event(None, "moved");
+
+        // Changed in every frame: there is always one to draw.
+        for look in ["b", "c", "d"] {
+            shown.next = Some(avatar(look, &rig, &set, false));
+            shown.take_over();
+            assert!(shown.now.as_ref().is_some_and(|a| a.look != look && a.jobs.is_none()));
+            assert!(shown.has(look));
+            // `prepare` makes its textures.
+            shown.next.as_mut().unwrap().jobs = None;
+            shown.take_over();
+            assert_eq!(shown.now.as_ref().unwrap().look, look);
+        }
     }
 }

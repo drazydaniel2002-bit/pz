@@ -280,6 +280,17 @@ pub fn sharpness_mut(item: &ItemRef) -> pz_entity::runtime_load::HostResult<f32>
     result
 }
 
+/// `setSharpness(value)`: within 0 and what the item's condition allows.
+pub fn set_sharpness(item: &ItemRef, value: f32) -> pz_entity::runtime_load::HostResult<()> {
+    use pz_entity::runtime_load::RuntimeHostError;
+    let env = item_env();
+    let Some(context) = env.entity() else { return Ok(()) };
+    let mut notices = Vec::new();
+    let result = actual_set_sharpness(item, context, value, &mut notices).map_err(RuntimeHostError::Storage);
+    pz_inventory::component_host::emit_native_notices(&notices)?;
+    result
+}
+
 /// `AttributeInstance.stringValue()`.
 fn string_value(v: &AttributeValue) -> String {
     match v {

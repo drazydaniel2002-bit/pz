@@ -31,6 +31,28 @@ fn forbid_concurrent_action(chr: &LuaGameCharacterRef, action: &str) -> bool {
     CONCURRENT.contains(&action) && chr.borrow().is_dead()
 }
 
+thread_local! {
+    static HOOKS: std::cell::RefCell<Option<crate::events::EventManager>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The `Hook` table's callbacks, for the calls that come from Lua itself.
+pub(crate) fn install_hooks(hooks: crate::events::EventManager) {
+    HOOKS.with(|h| *h.borrow_mut() = Some(hooks));
+}
+
+/// `triggerContextualAction` called by Lua: `args` is the action, the
+/// character and what the action is about.
+pub(crate) fn trigger_from_lua(thread: &mut pz_kahlua::Thread, args: &[Value]) {
+    if let Some(hooks) = HOOKS.with(|h| h.borrow().clone()) {
+        hooks.trigger(thread, "ContextualAction", args);
+    }
+}
+
+/// The Lua object of a thing on a square.
+pub(crate) fn object_value_of(o: pz_pathfind::mover::ObjectRef) -> pz_kahlua::LuaResult<Value> {
+    Ok(crate::bind_object_picker::world_object_value_by_id([o.x, o.y, o.z], o.id)?.unwrap_or_default())
+}
+
 /// `triggerContextualAction(action, args...)`.
 pub fn trigger(lua: &mut LuaManager, chr: &LuaGameCharacterRef, action: &str, args: &[Value]) {
     if forbid_concurrent_action(chr, action) {

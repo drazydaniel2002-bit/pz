@@ -191,3 +191,34 @@ fn tostring_of_tables_lists_contents() {
     let s = r[0].as_str().unwrap().to_string();
     assert!(s.starts_with("table 0x") && s.ends_with("{ x=1 }"), "{s}");
 }
+
+#[test]
+fn a_fault_of_the_engine_in_a_native_is_an_error_of_that_call() {
+    use pz_kahlua::NativeFunction;
+    let mut t = Thread::new(TableRef::new());
+    stdlib::install(&mut t, None).unwrap();
+    let shared = Rc::new(RefCell::new(0));
+    let s = shared.clone();
+    t.globals().set_str("broken", Value::Native(NativeFunction::new("broken", move |c| {
+        let _held = s.borrow_mut();
+        let again = s.borrow_mut();
+        Ok(c.push(*again))
+    })));
+    let src = r#"
+        local function inner(a) return broken(a) end
+        local n = 0
+        for i = 1, 300 do
+            local ok, why = pcall(inner, i)
+            if not ok and string.find(why, "broken") then n = n + 1 end
+        end
+        return n, 7
+    "#;
+    let f = stdlib::load_string(src, Some("test"), t.globals().clone()).unwrap();
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let r = t.pcall(&f, &[]);
+    std::panic::set_hook(hook);
+    let r = r.unwrap_or_else(|e| panic!("{}", e.1));
+    assert_eq!((r[0].as_num(), r[1].as_num()), (Some(300.0), Some(7.0)));
+    assert!(shared.try_borrow_mut().is_ok());
+}

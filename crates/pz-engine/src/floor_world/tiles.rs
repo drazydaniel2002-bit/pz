@@ -121,7 +121,7 @@ impl IsoWorld {
     pub(super) fn install_tile_placement(&self, service: &Rc<RefCell<LiveFloorWorld>>) {
         let service = Rc::downgrade(service);
         // WorldDictionary's persisted sprite-name overrides are loaded at world entry.
-        let saved_names = pz_lua_api::bind_world::with_world(|world| world.sprite_names.clone());
+        let saved_names = pz_lua_api::bind_world::look_at_world(|world| world.sprite_names.clone());
         bind_map_objects::install_tile_placement(Some(Rc::new(move |thread, pos, tile| {
             let named = matches!(tile, PlacedTile::Named(_));
             let service = service

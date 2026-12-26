@@ -254,7 +254,7 @@ pub(super) fn register(t: &mut Thread) {
             return Ok(c.push(false));
         };
         let obj_rc = wo.object.clone();
-        let too_close = crate::bind_world::with_world(|w| {
+        let too_close = crate::bind_world::look_at_world(|w| {
             let Some(cell) = w.cell.as_ref() else {
                 return false;
             };

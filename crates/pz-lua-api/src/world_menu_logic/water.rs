@@ -56,6 +56,16 @@ pub(super) fn register(object: &crate::expose::ClassBuilder) {
         let this = c.arg(0);
         Ok(c.push(cached_source(&this)?.is_some()))
     });
+    // Looks without keeping what it finds.
+    object.method("FindExternalWaterSource", |c| {
+        let this = c.arg(0);
+        let square = object_square(receiver(&this)?)?;
+        let found = match crate::bind_world::square_coords(&square) {
+            Some(pos) => find_source(&mut Cx { t: c.thread }, &this, pos, &mut Vec::new())?,
+            None => None,
+        };
+        Ok(c.push(found.map(|(_, value)| value).unwrap_or_default()))
+    });
     object.method("doFindExternalWaterSource", |c| {
         let this = c.arg(0);
         find_and_cache(&mut Cx { t: c.thread }, &this, &mut Vec::new())?;

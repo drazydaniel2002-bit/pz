@@ -160,6 +160,7 @@ struct App {
     gamepads: Option<pz_input::gamepads::Gamepads>,
     /// The audio device stream (windowed runs only).
     audio: Option<pz_audio::output::Output>,
+    option_volumes: crate::sound::OptionVolumes,
     /// `UI3DModel` avatars (installed at boot).
     ui_models: Option<Rc<RefCell<crate::ui_models::UiModels>>>,
 }
@@ -204,6 +205,8 @@ fn keep_own_picture() {
 /// Boot (`GameWindow.init`) and run the main menu until the window closes.
 pub fn run(launch: Launch, display: Display) -> crate::failure::EngineResult<()> {
     let _retirement_boundary = HostRetirementBoundary;
+    crate::guard::contain_faults();
+    pz_gpu::tolerate_wrong_draws();
     keep_own_picture();
     let event_loop = EventLoop::new().map_err(|e| e.to_string())?;
     event_loop.set_control_flow(ControlFlow::Poll);
@@ -225,6 +228,7 @@ pub fn run(launch: Launch, display: Display) -> crate::failure::EngineResult<()>
         stats: FrameStats::new(Instant::now()),
         gamepads: None,
         audio: None,
+        option_volumes: Default::default(),
         ui_models: None,
     };
     event_loop.run_app(&mut app).map_err(|e| e.to_string())?;
@@ -265,7 +269,7 @@ impl App {
                 };
                 if let Err(error) = world.save_on_window_close_with_thumbnail(lua, Some(&mut capture)) {
                     crate::failure::record_first(&mut self.error, (format!("PlayerDB save host failure: {error}")).into());
-                } else if pz_lua_api::bind_world::with_world(|w| w.cell.is_some()) {
+                } else if pz_lua_api::bind_world::look_at_world(|w| w.cell.is_some()) {
                     // Native exit rereads currentCell before this second
                     // block: the first callback may clear or replace it.
                     lua.trigger_event("OnPostSave", &[]);
@@ -470,7 +474,7 @@ impl App {
         let Some(lua) = self.lua.as_mut() else { return };
         // While playing an error stops what was being done, as in the
         // original; the menus and what is made on loading go on.
-        lua.thread.forgive.on = lua.thread.forgive.name_missing && self.states.current_name() != Some("zombie.gameStates.IngameState");
+        lua.thread.forgive.on = lua.thread.forgive.name_missing;
         let collection_deferral = pz_kahlua::gc::defer_collection();
         let now = Instant::now();
         let elapsed = now.duration_since(self.last_frame);
@@ -509,7 +513,8 @@ impl App {
         }
         pz_lua_api::bind_input::update(lua, dt);
         pz_lua_api::bind_misc::ui_transition_update_all();
-        if let Err(error) = UIManager::update(&mut lua.thread) {
+        let updated = crate::guard::part("los menus", || UIManager::update(&mut lua.thread)).unwrap_or(Ok(()));
+        if let Err(error) = updated {
             crate::failure::record_first(&mut self.error, crate::failure::EngineError::lua("UIManager.update", error));
             drop(collection_deferral);
             drain_retired_host_owners();
@@ -598,10 +603,11 @@ impl App {
         // SoundManager.instance.Update() (GameWindow.logic, "Sound").
         let toggle_music = pz_lua_api::bind_input::is_key_down_named("Toggle Music")
             && !pz_lua_api::bind_input::was_key_down_named("Toggle Music");
-        pz_lua_api::bind_audio::sound_system()
+        crate::guard::part("el sonido", || pz_lua_api::bind_audio::sound_system()
             .borrow_mut()
             .with(|m, ctx| {
                 m.set_music_inputs(crate::sound::music_inputs(&self.core.borrow()));
+                self.option_volumes.follow(&self.core.borrow(), m, ctx.backend);
                 let markers = m.update_with_ambient_context(toggle_music, ctx, |ctx, count| {
                     if !game_paused {
                         if let Some(world) = &mut self.world {
@@ -614,7 +620,7 @@ impl App {
                         world.ambient_parameters.timeline_marker(id, &name);
                     }
                 }
-            });
+            }));
         if let Some(world) = self.world.as_mut() { world.update_house_alarms(lua); }
         pz_ui::with_ui(|m| m.mouse.end_frame());
         // The avatars' texture jobs (ModelInstanceTextureCreator) before
@@ -623,13 +629,13 @@ impl App {
             // GameTime.getTimeDelta(): the 30 FPS multiplier over 30.
             u.borrow_mut().set_time_delta(multiplier / 30.0);
             if let Some(gpu) = self.gpu.as_mut() {
-                u.borrow_mut().prepare(gpu);
+                crate::guard::part("los personajes de los menus", || u.borrow_mut().prepare(gpu));
             }
         }
         // GameWindow.render: states.render.
         if let (Some(world), Some(gpu)) = (self.world.as_mut(), self.gpu.as_mut()) {
             if let Some(models) = world.models.as_mut() {
-                models.prepare(gpu);
+                crate::guard::part("los modelos", || models.prepare(gpu));
             }
         }
         let mut dl = pz_render::DrawList::default();
@@ -682,7 +688,7 @@ impl App {
                     Err(error) => eprintln!("ERROR: capturing screenshot: {error}"),
                 }
             } else {
-                gpu.render_frame(&frame, &mut tm.borrow_mut());
+                crate::guard::part("la grafica", || gpu.render_frame(&frame, &mut tm.borrow_mut()));
             }
             if record_gpu_fault(&mut self.error, gpu.error()) {
                 drop(collection_deferral);
@@ -949,6 +955,7 @@ fn headless_app(launch: Launch) -> crate::failure::EngineResult<App> {
         stats: FrameStats::new(Instant::now()),
         gamepads: None,
         audio: None,
+        option_volumes: Default::default(),
         ui_models: None,
     })
 }

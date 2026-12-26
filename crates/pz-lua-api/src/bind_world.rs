@@ -36,6 +36,7 @@ mod player_vehicles;
 mod square_walk;
 mod cell_everyday;
 pub(crate) mod everyday_squares;
+mod more_squares;
 pub mod square_queries;
 pub mod power;
 
@@ -176,8 +177,24 @@ pub fn with_world_map_files<R>(f: impl FnOnce(&[pz_world::MapFiles]) -> R) -> Op
 
 /// Access the world state (e.g. to load chunks into the cell). Must not be
 /// called from inside a bound method.
+#[track_caller]
 pub fn with_world<R>(f: impl FnOnce(&mut WorldState) -> R) -> R {
-    with_world_state_cell(|w| f(&mut w.borrow_mut()))
+    let from = std::panic::Location::caller();
+    with_world_state_cell(|w| match w.try_borrow_mut() {
+        Ok(mut w) => f(&mut w),
+        Err(_) => panic!("the map is in use, and {from} wants to change it"),
+    })
+}
+
+/// Look at the world state, also from inside a bound method or another
+/// look at it. What only reads the map uses this one.
+#[track_caller]
+pub fn look_at_world<R>(f: impl FnOnce(&WorldState) -> R) -> R {
+    let from = std::panic::Location::caller();
+    with_world_state_cell(|w| match w.try_borrow() {
+        Ok(w) => f(&w),
+        Err(_) => panic!("the map is being changed, and {from} looks at it"),
+    })
 }
 
 /// Reads the world state, also from inside another read of it (a bound
@@ -2148,6 +2165,7 @@ fn register_grid_square(thread: &mut Thread) {
     }
     square_queries::register(&b);
     everyday_squares::register(&b);
+    more_squares::register(&b);
     power::register(&b);
     void(&b, "startWaterSplash", |c| {
         let (x, y, z) = self_square(c)?;

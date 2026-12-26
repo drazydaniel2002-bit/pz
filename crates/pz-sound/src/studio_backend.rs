@@ -43,7 +43,19 @@ fn id(h: InstanceHandle) -> Option<usize> {
     (h > 0).then(|| h as usize - 1)
 }
 
+/// What stands for an object's address.
+fn address(g: &Guid) -> u64 {
+    u64::from_le_bytes(g.0[0..8].try_into().unwrap()) | 1
+}
+
 impl StudioBackend {
+    /// A bus or VCA by its path; 0 if there is none.
+    fn mixer_object(&mut self, path: &str) -> u64 {
+        let Some(g) = self.studio.lock().unwrap().mixer_object(path) else { return 0 };
+        self.guids.insert(address(&g), g);
+        address(&g)
+    }
+
     pub fn new(studio: Arc<Mutex<Studio>>) -> Self {
         let mut b = StudioBackend {
             studio,
@@ -112,7 +124,7 @@ impl AudioBackend for StudioBackend {
         let s = self.studio.lock().unwrap();
         let d = s.event_by_path(path).and_then(|g| {
             let info = s.event_info(&g)?;
-            let address = u64::from_le_bytes(g.0[0..8].try_into().unwrap()) | 1;
+            let address = address(&g);
             self.guids.insert(address, g);
             Some(Rc::new(EventDescription {
                 address,
@@ -174,6 +186,38 @@ impl AudioBackend for StudioBackend {
 
     fn instance_playback_state(&mut self, inst: InstanceHandle) -> PlaybackState {
         id(inst).map_or(PlaybackState::Stopped, |i| state(self.studio.lock().unwrap().state(i)))
+    }
+
+    fn load_event_sample_data(&mut self, desc: &EventDescription) {
+        if let Some(g) = self.guids.get(&desc.address) {
+            self.studio.lock().unwrap().load_sample_data(g);
+        }
+    }
+
+    fn get_bus(&mut self, path: &str) -> u64 {
+        self.mixer_object(path)
+    }
+
+    fn bus_set_mute(&mut self, bus: u64, mute: bool) {
+        if let Some(g) = self.guids.get(&bus) {
+            self.studio.lock().unwrap().set_bus_mute(*g, mute);
+        }
+    }
+
+    fn bus_set_paused(&mut self, bus: u64, paused: bool) {
+        if let Some(g) = self.guids.get(&bus) {
+            self.studio.lock().unwrap().set_bus_paused(*g, paused);
+        }
+    }
+
+    fn get_vca(&mut self, path: &str) -> u64 {
+        self.mixer_object(path)
+    }
+
+    fn vca_set_volume(&mut self, vca: u64, volume: f32) {
+        if let Some(g) = self.guids.get(&vca) {
+            self.studio.lock().unwrap().set_vca_volume(*g, volume);
+        }
     }
 
     fn listener_3d(&mut self, index: i32, pos: [f32; 3], _vel: [f32; 3], forward: [f32; 3], up: [f32; 3]) {

@@ -52,6 +52,7 @@ fn goats_move() -> ActionGroup {
 /// it.
 pub(super) fn farm() -> Horde {
     let mut h = Horde::new(0);
+    h.world.init_designation_registry().unwrap();
     let f = pz_kahlua::stdlib::load_string(DEFINITIONS, Some("animals"), h.lua.thread.globals().clone()).unwrap();
     h.lua.thread.pcall(&f, &[]).unwrap();
     let defs = AnimalDefinitionTables::load(h.lua.thread.globals()).unwrap();
@@ -223,4 +224,26 @@ fn an_attack_hurts_the_player_once() {
     let p = player.borrow();
     println!("health {before} -> {}, parts {:?}", p.health, p.body_damage.parts.iter().map(|p| p.health).collect::<Vec<_>>());
     assert_eq!(p.body_damage.parts.iter().filter(|p| p.health < 100.0).count(), 1);
+}
+
+#[test]
+fn a_fault_with_everybody_lent_leaves_everybody_where_they_were() {
+    let mut h = farm();
+    add_goat(&mut h, CENTRE + 3.5, CENTRE + 0.5);
+    let live = h.world.live_animals().unwrap();
+    let player = pz_lua_api::bind_players::player(0).unwrap();
+    let (id, was) = (player.borrow().id, h.world.zombies.len());
+    crate::guard::contain_in_this_test();
+    let ran = crate::guard::part("prueba", || {
+        let _prey = h.world.lend_prey();
+        h.world.lend_players(&[player.clone()]);
+        assert!(!player.borrow().is_player());
+        panic!("a medias");
+    });
+    assert!(ran.is_none());
+    h.world.call_back_lent();
+    assert!(player.borrow().is_player() && player.borrow().id == id);
+    assert_eq!(h.world.zombies.len(), was);
+    assert_eq!(live.list().len(), 1);
+    assert!(live.list()[0].borrow().is_animal());
 }

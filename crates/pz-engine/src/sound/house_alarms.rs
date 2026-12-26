@@ -3,7 +3,7 @@ use crate::iso_world::{opt_int, sandbox, IsoWorld};
 use pz_audio::world_sound::{SoundSource, WorldSoundManager};
 use pz_core::save_trackers::AlarmSave;
 use pz_kahlua::{value::LuaObject, Value};
-use pz_lua_api::{bind_audio, bind_climate, bind_players, bind_world::with_world, LuaManager};
+use pz_lua_api::{bind_audio, bind_climate, bind_players, bind_world::look_at_world, LuaManager};
 use pz_sound::backend::{InstanceHandle, PlaybackState};
 use std::rc::Rc;
 
@@ -116,7 +116,7 @@ impl IsoWorld {
                     Value::Object(source),
                 ],
             );
-            let occlusion = with_world(|w| {
+            let occlusion = look_at_world(|w| {
                 let Some(cell) = w.cell.as_ref() else {
                     return 0.0;
                 };

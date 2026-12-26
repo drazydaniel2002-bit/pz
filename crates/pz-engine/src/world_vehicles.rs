@@ -25,7 +25,7 @@ use pz_iso_render::objects::FrameObjects;
 use pz_kahlua::Value;
 use pz_lua_api::bind_characters::LuaItem;
 use pz_lua_api::bind_vehicles::seats::SeatedCharacter;
-use pz_lua_api::bind_world::with_world;
+use pz_lua_api::bind_world::{look_at_world, with_world};
 use pz_lua_api::LuaManager;
 use pz_model::assets::MediaIndex;
 use pz_render::{Texture, TextureManager};
@@ -518,7 +518,7 @@ struct EngineVehicleWorld {
 impl VehicleWorld for EngineVehicleWorld {
     fn square(&self, x: i32, y: i32, z: i32) -> Option<SquareInfo> {
         let sprites = self.sprites.as_ref();
-        with_world(|w| {
+        look_at_world(|w| {
             let cell = w.cell.as_ref()?;
             let sq_ref = cell.get_grid_square(x, y, z)?;
             let sq = sq_ref.borrow();
@@ -558,7 +558,7 @@ impl VehicleWorld for EngineVehicleWorld {
     }
 
     fn is_valid_chunk(&self, wx: i32, wy: i32) -> bool {
-        with_world(|w| {
+        look_at_world(|w| {
             w.meta_grid
                 .as_ref()
                 .is_some_and(|m| m.is_valid_chunk(wx, wy))
@@ -566,7 +566,7 @@ impl VehicleWorld for EngineVehicleWorld {
     }
 
     fn chunk_loaded(&self, wx: i32, wy: i32) -> bool {
-        with_world(|w| {
+        look_at_world(|w| {
             w.cell
                 .as_ref()
                 .is_some_and(|c| c.chunks.contains_key(&(wx, wy)))
@@ -578,7 +578,7 @@ impl VehicleWorld for EngineVehicleWorld {
     }
 
     fn vehicle_zone_name(&self, x: i32, y: i32, z: i32) -> Option<String> {
-        with_world(|w| {
+        look_at_world(|w| {
             w.meta_grid
                 .as_ref()?
                 .vehicle_zone_at(x, y, z)
@@ -597,7 +597,7 @@ impl VehicleWorld for EngineVehicleWorld {
     }
 
     fn chunk_vehicles(&self, wx: i32, wy: i32) -> Option<Vec<VehicleRef>> {
-        with_world(|w| cell_link::chunk_vehicles(w.cell.as_ref()?, wx, wy))
+        look_at_world(|w| cell_link::chunk_vehicles(w.cell.as_ref()?, wx, wy))
     }
 
     fn update_physics_for_level_if_needed(
@@ -1171,7 +1171,7 @@ impl WorldVehicles {
                 let to_add: Vec<VehicleRef> = if brand_new {
                     let Some(sp_rc) = sprites else { continue };
                     let Ok(sp) = sp_rc.try_borrow() else { continue };
-                    let spawned = with_world(|w| {
+                    let spawned = look_at_world(|w| {
                         let (Some(cell), Some(meta)) = (w.cell.as_ref(), w.meta_grid.as_ref())
                         else {
                             return Vec::new();
@@ -1823,7 +1823,7 @@ impl WorldVehicles {
             return 0;
         }
         let emitted = due.len();
-        with_world(|w| {
+        look_at_world(|w| {
             let Some(cell) = w.cell.as_ref() else {
                 return;
             };
@@ -1881,7 +1881,7 @@ impl IsoWorld {
         sb: &Rc<RefCell<pz_sandbox::SandboxOptions>>,
         chunk_map: (i32, i32, i32),
     ) {
-        let meta_bounds = with_world(|w| {
+        let meta_bounds = look_at_world(|w| {
             w.meta_grid
                 .as_ref()
                 .map_or((0, 0, 0, 0), |m| (m.min_x, m.min_y, m.max_x, m.max_y))
@@ -1950,45 +1950,48 @@ impl IsoWorld {
         let Some(mut wv) = self.vehicles_runtime.take() else {
             return Ok(());
         };
-        wv.note_zombies_around(&self.zombies);
-        let sp_rc = self.sprites.clone();
-        wv.process_pending_chunks(lua, sp_rc.as_ref());
-        let save_tables = self.save_tables.clone();
-        let items: &dyn pz_world::save::items::ItemRegistry = self
-            .items
-            .as_ref()
-            .map(|i| i as &dyn pz_world::save::items::ItemRegistry)
-            .unwrap_or(&pz_world::save::items::AllItems);
-        let save_settings = pz_world::save::SaveSettings::default();
-        if let (Some(sp_rc), Some(save_tables)) = (sp_rc.as_ref(), save_tables.as_ref()) {
-            let sprites = sp_rc.borrow();
-            let ctx = SaveCtx {
-                sprites: &sprites,
-                tables: save_tables,
-                settings: &save_settings,
-                items,
-                hooks: &pz_world::save::NoSaveHooks,
-                meta: None,
-            };
-            wv.update_frame(
-                lua,
-                sim,
-                None,
-                self.streamer.as_mut(),
-                self.vehicles.conn.as_mut(),
-                Some(&ctx),
-            );
-        } else {
-            wv.update_frame(
-                lua,
-                sim,
-                sp_rc.as_ref(),
-                self.streamer.as_mut(),
-                self.vehicles.conn.as_mut(),
-                None,
-            );
-        }
-        wv.update_sounds(sim.realworld_seconds);
+        // A fault in here must not take every vehicle with it.
+        crate::guard::part("los coches", || {
+            wv.note_zombies_around(&self.zombies);
+            let sp_rc = self.sprites.clone();
+            wv.process_pending_chunks(lua, sp_rc.as_ref());
+            let save_tables = self.save_tables.clone();
+            let items: &dyn pz_world::save::items::ItemRegistry = self
+                .items
+                .as_ref()
+                .map(|i| i as &dyn pz_world::save::items::ItemRegistry)
+                .unwrap_or(&pz_world::save::items::AllItems);
+            let save_settings = pz_world::save::SaveSettings::default();
+            if let (Some(sp_rc), Some(save_tables)) = (sp_rc.as_ref(), save_tables.as_ref()) {
+                let sprites = sp_rc.borrow();
+                let ctx = SaveCtx {
+                    sprites: &sprites,
+                    tables: save_tables,
+                    settings: &save_settings,
+                    items,
+                    hooks: &pz_world::save::NoSaveHooks,
+                    meta: None,
+                };
+                wv.update_frame(
+                    lua,
+                    sim,
+                    None,
+                    self.streamer.as_mut(),
+                    self.vehicles.conn.as_mut(),
+                    Some(&ctx),
+                );
+            } else {
+                wv.update_frame(
+                    lua,
+                    sim,
+                    sp_rc.as_ref(),
+                    self.streamer.as_mut(),
+                    self.vehicles.conn.as_mut(),
+                    None,
+                );
+            }
+            wv.update_sounds(sim.realworld_seconds);
+        });
         self.vehicles_runtime = Some(wv);
         self.vehicle_contacts(lua, sim)
     }

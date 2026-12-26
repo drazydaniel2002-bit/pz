@@ -319,7 +319,7 @@ pub fn load_gridsquare(t: &mut Thread, x: i32, y: i32, z: i32) -> LuaResult<()> 
         return Ok(());
     }
     let in_use = || LuaError::runtime("LoadGridsquare: IsoGridSquare is in use");
-    let Some(square) = crate::bind_world::with_world(|w| {
+    let Some(square) = crate::bind_world::look_at_world(|w| {
         w.cell.as_ref().and_then(|cell| cell.get_grid_square(x, y, z))
     }) else {
         return Ok(());
@@ -337,7 +337,7 @@ pub fn load_gridsquare(t: &mut Thread, x: i32, y: i32, z: i32) -> LuaResult<()> 
     let sprites = crate::bind_sprites::manager()?;
     let square_value = crate::bind_world::square_value(x, y, z);
     // `square.getRoom().getName()` for the overlay choice.
-    let room = crate::bind_world::with_world(|w| {
+    let room = crate::bind_world::look_at_world(|w| {
         let meta = w.meta_grid.as_ref()?;
         let sq = square.try_borrow().ok()?;
         sq.room_def(meta).map(|r| r.name.clone())
@@ -706,7 +706,7 @@ pub fn register(thread: &mut Thread) {
                         .try_borrow()
                         .map(|s| (s.x, s.y, s.z))
                         .unwrap_or((0, 0, 0));
-                    let room = crate::bind_world::with_world(|w| {
+                    let room = crate::bind_world::look_at_world(|w| {
                         let meta = w.meta_grid.as_ref()?;
                         let sq = sq.try_borrow().ok()?;
                         sq.room_def(meta).map(|r| r.name.clone())

@@ -73,7 +73,7 @@ impl StatesWorldAdapter<'_> {
 
     /// `WorldSoundManager.instance.addSound(chr, x, y, z, 20, 20, false,
     /// 0.0f, 15.0f)` of a weapon hit.
-    fn weapon_hit_sound(&mut self, chr: i32, r: ObjectRef) {
+    pub(crate) fn weapon_hit_sound(&mut self, chr: i32, r: ObjectRef) {
         self.engine.add_world_sound(WorldSoundRequest {
             source: Some(chr),
             x: r.x,
@@ -119,7 +119,7 @@ impl StatesWorldAdapter<'_> {
         }
     }
 
-    fn damage_hit_window(&mut self, r: ObjectRef, t: &Thumper, player: bool) {
+    pub(crate) fn damage_hit_window(&mut self, r: ObjectRef, t: &Thumper, player: bool) {
         // weapon == null: `damage(100.0f, owner)`.
         self.window_damage(r, 100, t);
         self.weapon_hit_sound(t.id, r);
@@ -179,13 +179,18 @@ impl StatesWorldAdapter<'_> {
     }
 
     fn damage_hit_barricade(&mut self, r: ObjectRef, t: &Thumper, metal: bool) {
+        self.barricade_blow(r, t, metal, 100.0);
+    }
+
+    /// A blow of `damage` on a barricade, with its sound and its end.
+    pub(crate) fn barricade_blow(&mut self, r: ObjectRef, t: &Thumper, metal: bool, damage: f32) {
         let sound = if metal {
             "HitBarricadeMetal"
         } else {
             "HitBarricadePlank"
         };
         self.engine.play_world_sound(sound, (r.x, r.y, r.z));
-        self.barricade_damage(r, 100.0);
+        self.barricade_damage(r, damage);
         self.weapon_hit_sound(t.id, r);
         let destroyed = self.object_ref(r).is_some_and(
             |o| matches!(&o.borrow().kind, ObjectKind::Barricade(b) if b.is_destroyed()),

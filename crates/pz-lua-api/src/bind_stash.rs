@@ -499,7 +499,7 @@ pub fn days_survived() -> i32 {
 pub fn check_stash_item_in_world(item: &ItemRef, stash_chance: i32, in_corpse: bool) -> bool {
     let annotated_map_chance = crate::bind_world::power::sandbox_integer("AnnotatedMapChance").unwrap_or(4);
     let building_visited = |x: i32, y: i32| {
-        crate::bind_world::with_world(|w| {
+        crate::bind_world::look_at_world(|w| {
             let meta = w.meta_grid.as_ref()?;
             let room = meta.get_room_at(x, y, 0)?;
             let b = room.building?;

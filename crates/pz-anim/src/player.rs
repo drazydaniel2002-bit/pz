@@ -393,6 +393,11 @@ impl AnimationPlayer {
         Self::with_rig(SharedRig::new(skinning))
     }
 
+    /// The skeleton and clips it plays with.
+    pub fn rig(&self) -> &Rc<SharedRig> {
+        &self.rig
+    }
+
     /// [`Self::new`] sharing the skeleton and clips of the other players of
     /// the model.
     pub fn with_rig(rig: Rc<SharedRig>) -> AnimationPlayer {

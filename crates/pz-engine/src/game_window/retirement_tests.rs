@@ -50,7 +50,7 @@ fn unbooted_app() -> App {
         frame_pacer: FramePacer::new(Instant::now()),
         stats: FrameStats::new(Instant::now()),
         gamepads: None,
-        audio: None,
+        audio: None, option_volumes: Default::default(),
         ui_models: None,
     }
 }

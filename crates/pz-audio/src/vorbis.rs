@@ -48,6 +48,13 @@ pub fn setup_crc(fsb: &[u8], s: &Sample) -> Option<u32> {
     Some(u32::from_le_bytes(c.get(0..4)?.try_into().ok()?))
 }
 
+/// The headers of a sample, from its setup packet.
+pub(crate) fn headers(setup: &[u8], channels: u8, rate: u32) -> Result<(IdentHeader, SetupHeader), Error> {
+    let ident = read_header_ident(&ident_packet(channels, rate)).map_err(|e| Error::Lewton(format!("{e:?}")))?;
+    let setup = read_header_setup(setup, channels, BLOCKSIZE_EXPS).map_err(|e| Error::Lewton(format!("{e:?}")))?;
+    Ok((ident, setup))
+}
+
 /// Streaming decoder for one FSB5 Vorbis sample.
 pub struct Decoder<'a> {
     ident: IdentHeader,
@@ -65,10 +72,7 @@ impl<'a> Decoder<'a> {
         let crc = setup_crc(fsb, s).ok_or(Error::NotVorbis)?;
         let setup = setups.get(crc).ok_or(Error::MissingSetup(crc))?;
         let channels = s.channels as u8;
-        let ident = read_header_ident(&ident_packet(channels, s.frequency))
-            .map_err(|e| Error::Lewton(format!("{e:?}")))?;
-        let setup = read_header_setup(setup, channels, BLOCKSIZE_EXPS)
-            .map_err(|e| Error::Lewton(format!("{e:?}")))?;
+        let (ident, setup) = headers(setup, channels, s.frequency)?;
         Ok(Decoder {
             ident,
             setup,

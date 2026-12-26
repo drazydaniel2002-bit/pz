@@ -574,6 +574,36 @@ fn self_meta_grid(c: &NativeCall<'_>) -> LuaResult<()> {
 }
 
 fn register_meta_grid_zones(b: &ClassBuilder, fs: Rc<RefCell<GameFs>>) {
+    get(b, "getZoneAt", |c| {
+        self_meta_grid(c)?;
+        let (x, y, z) = (int_arg(c, 1), int_arg(c, 2), int_arg(c, 3));
+        grid(|g| Ok(zone_value(g, g.get_zone_at(x, y, z))))
+    });
+    // `getZonesAt(x, y, z[, result])`, oldest first.
+    get(b, "getZonesAt", |c| {
+        self_meta_grid(c)?;
+        let (x, y, z) = (int_arg(c, 1), int_arg(c, 2), int_arg(c, 3));
+        let zones = grid(|g| Ok(g.get_zones_at(x, y, z).into_iter().map(|id| zone_value(g, Some(id))).collect::<Vec<_>>()))?;
+        if let Value::Object(o) = c.arg(4) {
+            if let Some(list) = o.as_any().downcast_ref::<crate::bind_java_util::JavaList>() {
+                zones.into_iter().try_for_each(|z| list.push(z))?;
+                return Ok(c.arg(4));
+            }
+        }
+        Ok(crate::bind_java_util::list_value(zones))
+    });
+    get(b, "getZoneWithBoundsAndType", |c| {
+        self_meta_grid(c)?;
+        let (x, y, z, w, h) = (int_arg(c, 1), int_arg(c, 2), int_arg(c, 3), int_arg(c, 4), int_arg(c, 5));
+        let kind = str_arg(c, 6).unwrap_or_default();
+        grid(|g| {
+            let same = |id: &ZoneId| {
+                let q = g.zone(*id);
+                (q.x, q.y, q.z, q.w, q.h) == (x, y, z, w, h) && *q.zone_type == *kind
+            };
+            Ok(zone_value(g, g.get_zones_at(x, y, z).into_iter().find(same)))
+        })
+    });
     get(b, "getLotDirectories", move |c| {
         self_meta_grid(c)?;
         let dirs = lot_directories(&fs.borrow())?;

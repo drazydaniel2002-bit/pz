@@ -129,14 +129,14 @@ pub fn init_weather_fx(fs: &pz_fs::GameFs) -> bool {
     if context.is_server() {
         return false;
     }
-    let create = crate::bind_world::with_world(|w| w.cell.is_some() && w.weather_fx.is_none());
+    let create = crate::bind_world::look_at_world(|w| w.cell.is_some() && w.weather_fx.is_none());
     if create {
         let tm = crate::bind_render::textures();
         let textures = WeatherFxTextures::load(|path, flags| tm.borrow_mut().shared_texture_flags(fs, path, flags));
         let fx = pz_core::random::with_standard(|rand| IsoWeatherFx::new(rand, &textures));
         crate::bind_world::with_world(|w| w.weather_fx = Some(Rc::new(RefCell::new(fx))));
     }
-    crate::bind_world::with_world(|w| w.weather_fx.is_some())
+    crate::bind_world::look_at_world(|w| w.weather_fx.is_some())
 }
 
 fn fx_sandbox(thread: &mut Thread) -> WeatherFxSandbox {
@@ -163,7 +163,7 @@ pub(crate) fn update_climate_fx(thread: &mut Thread) {
         return;
     }
     let context = crate::bind_climate::LuaClimateContext::new();
-    let fx = crate::bind_world::with_world(|w| w.weather_fx.clone());
+    let fx = crate::bind_world::look_at_world(|w| w.weather_fx.clone());
     if !context.is_server() && fx.is_none() {
         return;
     }

@@ -196,7 +196,7 @@ pub fn update(thread: &mut Thread, cfg: &LootRespawnConfig) -> usize {
         return 0;
     }
 
-    let chunk_coords: Vec<(i32, i32)> = crate::bind_world::with_world(|w| {
+    let chunk_coords: Vec<(i32, i32)> = crate::bind_world::look_at_world(|w| {
         w.cell
             .as_ref()
             .map(|cell| cell.chunks.keys().copied().collect())

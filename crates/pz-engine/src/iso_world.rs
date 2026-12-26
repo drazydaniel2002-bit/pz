@@ -13,7 +13,7 @@ use pz_core::save_trackers::{InstanceTracker, MetaTracker, Statistics};
 use pz_kahlua::Value;
 use pz_lua_api::bind_character_sim::{character_value, LuaGameCharacter, LuaGameCharacterRef};
 use pz_lua_api::bind_characters::LuaSurvivorDesc;
-use pz_lua_api::bind_world::{set_cell, set_meta_grid, with_world};
+use pz_lua_api::bind_world::{set_cell, set_meta_grid, look_at_world, with_world};
 use pz_lua_api::player_db::{self, LocalPlayerLoad, PlayerDb, VehicleStore};
 use pz_lua_api::LuaManager;
 use pz_world::chunk::IsoCell;
@@ -470,7 +470,7 @@ impl IsoWorld {
     pub fn preprocess_item_configurator(&mut self, sm: &pz_scripts::ScriptManager) {
         let mut zones: Vec<(String, String)> = Vec::new();
         let mut rooms: Vec<String> = Vec::new();
-        with_world(|w| {
+        look_at_world(|w| {
             if let Some(meta) = w.meta_grid.as_ref() {
                 for &zid in &meta.zones {
                     let z = meta.zone(zid);
@@ -1037,7 +1037,7 @@ impl IsoWorld {
                 }
             });
         }
-        let bounds = with_world(|w| {
+        let bounds = look_at_world(|w| {
             w.meta_grid
                 .as_ref()
                 .map(|g| (g.min_x, g.min_y, g.max_x, g.max_y))
@@ -1095,7 +1095,7 @@ impl IsoWorld {
         self.init_population(&sb, &game_mode, last_stand, no_save);
         self.init_animals(no_save);
         // Pathfinding: `PolygonalMap2.instance.init(metaGrid)`.
-        let pf = with_world(|w| {
+        let pf = look_at_world(|w| {
             w.meta_grid
                 .as_ref()
                 .map(|g| (g.min_x, g.min_y, g.width, g.height))
@@ -1215,7 +1215,7 @@ impl IsoWorld {
                 pz_world::java::fastfloor(c.vars.y),
                 pz_world::java::fastfloor(c.vars.z),
             );
-            let exists = with_world(|w| {
+            let exists = look_at_world(|w| {
                 w.cell
                     .as_ref()
                     .is_some_and(|cell| cell.get_grid_square(x, y, z).is_some())
@@ -1239,7 +1239,7 @@ impl IsoWorld {
         // `WorldDictionary.onWorldLoaded`, and the script / sprite-config
         // load-error check.
         pz_lua_api::bind_puddles::init_weather_fx(&lua.fs.borrow());
-        let chunks = with_world(|w| w.cell.as_ref().map_or(0, |c| c.chunks.len()));
+        let chunks = look_at_world(|w| w.cell.as_ref().map_or(0, |c| c.chunks.len()));
         let pos = pz_lua_api::bind_players::player(0).map(|p| {
             let p = p.borrow();
             (p.vars.x, p.vars.y, p.vars.z)
@@ -1661,7 +1661,7 @@ end
         let native = pz_popman::native::Native::new(seed);
         let outfits = &self.outfit_names;
         let origins = pz_lua_api::bind_world::lua_world::take_spawn_origins();
-        self.population = with_world(|w| {
+        self.population = look_at_world(|w| {
             w.meta_grid.as_ref().map(|m| {
                 pz_world_popman::WorldPopulation::init_with_spawn_origins(
                     native, m, &gs, &config, outfits, &origins,
@@ -1758,7 +1758,7 @@ end
         let _ = lua;
         let fs = Rc::new(pz_fs::GameFs::new(&self.game_dir));
         let maps: Vec<&str> = game_map.split(';').collect();
-        let Some(bounds) = with_world(|w| {
+        let Some(bounds) = look_at_world(|w| {
             w.meta_grid
                 .as_ref()
                 .map(|g| (g.min_x, g.min_y, g.max_x, g.max_y))
@@ -1969,7 +1969,7 @@ end
             self.log_error(e);
         }
         // Any reanimated player whose chunk is already resident enters the cell now.
-        let loaded_chunks: Vec<(i32, i32)> = with_world(|w| {
+        let loaded_chunks: Vec<(i32, i32)> = look_at_world(|w| {
             w.cell
                 .as_ref()
                 .map(|c| c.chunks.keys().copied().collect())
@@ -2030,7 +2030,7 @@ end
     ) -> Result<(), String> {
         let (xa, ya, za) = self.world_xa;
         let sprites = self.sprites.clone();
-        let sq = with_world(|w| {
+        let sq = look_at_world(|w| {
             let cell = w.cell.as_ref()?;
             let sp = sprites.as_ref().map(|s| s.borrow());
             find_free_spawn_square(cell, w.meta_grid.as_ref(), sp.as_deref(), xa, ya, za)

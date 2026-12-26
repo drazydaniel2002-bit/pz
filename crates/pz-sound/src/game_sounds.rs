@@ -81,7 +81,7 @@ pub struct GameSounds {
     clip_events: HashMap<usize, Vec<ClipEvents>>,
     pub sound_is_paused: bool,
     preview: Option<Preview>,
-    missing_event_count: i32,
+    pub missing_event_count: i32,
     pub env: SoundEnv,
     log: Log,
 }

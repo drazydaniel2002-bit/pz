@@ -15,6 +15,7 @@ pub mod output;
 pub mod reader;
 pub mod sound_file;
 pub mod riff;
+pub mod samples;
 pub mod strings;
 pub mod studio;
 pub mod vorbis;
@@ -39,6 +40,7 @@ pub fn game_bank_dir(game_dir: &Path) -> PathBuf {
 }
 
 /// Bank names and loading order from FMODManager.init in the two builds.
+/// Any other bank of the folder comes last: a build may split them again.
 pub fn startup_bank_paths(game_dir: &Path) -> impl Iterator<Item = PathBuf> {
     let dir = game_bank_dir(game_dir);
     let split: &[&str] = if dir.ends_with("Desktop") {
@@ -46,12 +48,27 @@ pub fn startup_bank_paths(game_dir: &Path) -> impl Iterator<Item = PathBuf> {
     } else {
         &[]
     };
-    ["ZomboidSound.strings", "ZomboidMusic", "ZomboidSound", "ZomboidSoundMP"]
+    let mut paths: Vec<PathBuf> = ["ZomboidSound.strings", "ZomboidMusic", "ZomboidSound", "ZomboidSoundMP"]
         .into_iter()
         .chain(split.iter().copied())
-        .map(move |name| dir.join(format!("{name}.bank")))
+        .map(|name| dir.join(format!("{name}.bank")))
+        .collect();
+    let known: Vec<String> = paths.iter().map(|p| file_name(p)).collect();
+    let mut others: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| file_name(p).ends_with(".bank") && !known.contains(&file_name(p)))
+        .collect();
+    others.sort();
+    paths.extend(others);
+    paths.into_iter()
 }
 
+fn file_name(path: &Path) -> String {
+    path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default()
+}
 
 /// A memory-mapped Studio bank file.
 pub struct BankFile {
@@ -84,6 +101,16 @@ impl BankFile {
             fsb_range,
             fsb,
         })
+    }
+
+    /// A bank of nothing but `fsb`'s samples, their data in `file`.
+    #[cfg(test)]
+    pub(crate) fn of_samples(file: &std::fs::File, fsb: fsb5::Fsb5) -> std::io::Result<BankFile> {
+        // SAFETY: the test's own file.
+        let map = unsafe { memmap2::Mmap::map(file)? };
+        let root = riff::Chunk { id: *b"RIFF", list_type: None, body: 0..map.len(), children: vec![] };
+        let fsb_range = Some(0..map.len());
+        Ok(BankFile { map, root, fsb_range, fsb: Some(fsb) })
     }
 
     /// Payload of the first chunk (or list) with this id.

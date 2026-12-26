@@ -21,6 +21,52 @@ fn backend_with_game_fs(
         .with_file_resolver(move |path| fs.borrow().absolute_path(path).map(str::to_owned))
 }
 
+/// What the Vorbis samples need from the game's own FMOD library, which may
+/// also be inside its jar.
+fn setup_packets(game_dir: &Path, wanted: &std::collections::HashSet<u32>) -> pz_audio::vorbis_setup::SetupHeaders {
+    let (mut setups, from) = pz_audio::vorbis_setup::SetupHeaders::find(game_dir, wanted);
+    let mut from: Vec<String> = from.iter().map(|p| p.display().to_string()).collect();
+    if !setups.has_all(wanted) {
+        if let Ok(jar) = pz_classfile::Jar::open(game_dir.join("projectzomboid.jar")) {
+            for name in jar.names().filter(|n| n.to_lowercase().contains("fmod") && !n.ends_with(".class")) {
+                if jar.read(name).is_ok_and(|b| setups.add_from(&b, wanted)) {
+                    from.push(name.to_string());
+                }
+            }
+        }
+    }
+    let missing = wanted.iter().filter(|c| setups.get(**c).is_none()).count();
+    println!("audio: {} of {} Vorbis setups from {}", wanted.len() - missing, wanted.len(), if from.is_empty() { "nowhere".into() } else { from.join(", ") });
+    if missing > 0 {
+        eprintln!("audio: {missing} Vorbis setups are not in the game's FMOD library: the sounds that use them stay silent");
+    }
+    setups
+}
+
+/// Volumes of the settings, each given to the sound manager when it changes
+/// (`Core.setOption*Volume` calls it in the original).
+#[derive(Default)]
+pub(crate) struct OptionVolumes([Option<i32>; 4]);
+
+impl OptionVolumes {
+    pub(crate) fn follow(&mut self, core: &pz_core::core::Core, manager: &mut pz_sound::sound_manager::SoundManager, backend: &mut dyn pz_sound::backend::AudioBackend) {
+        let now = [
+            core.get_option_sound_volume(), core.get_option_music_volume(),
+            core.get_option_ambient_volume(), core.get_option_vehicle_engine_volume(),
+        ];
+        for (i, v) in now.into_iter().enumerate() {
+            if self.0[i].replace(v) == Some(v) { continue; }
+            let volume = v as f32 / 10.0;
+            match i {
+                0 => manager.set_sound_volume(volume, backend),
+                1 => manager.set_music_volume(volume, backend),
+                2 => manager.set_ambient_volume(volume, backend),
+                _ => manager.set_vehicle_engine_volume(volume, backend),
+            }
+        }
+    }
+}
+
 /// Build the studio, start output and install the shared sound system.
 /// Returns the output stream, which plays for as long as it is kept.
 /// On failure the sound system stays silent and the error is returned.
@@ -28,16 +74,21 @@ pub fn install(game_dir: &Path, cache_dir: &Path, fs: Rc<RefCell<pz_fs::GameFs>>
     if core.sound_disabled {
         return Err("sound disabled".into());
     }
-    let setups = pz_audio::vorbis_setup::SetupHeaders::from_game_dir(game_dir).map_err(|e| format!("vorbis setup headers: {e}"))?;
-    let mut studio = pz_audio::studio::Studio::new(setups);
+    let mut studio = pz_audio::studio::Studio::new(Default::default());
     for path in pz_audio::startup_bank_paths(game_dir) {
         // A single bank failure does not disable the other native banks.
         if let Err(error) = studio.load_bank(&path) {
             eprintln!("sound bank {}: {error}", path.display());
         }
     }
+    println!("audio: {} ({})", studio.contents(), pz_audio::game_bank_dir(game_dir).display());
+    studio.set_setups(setup_packets(game_dir, &studio.setups_wanted()));
+    if let Err(error) = studio.decode_in_background() {
+        eprintln!("audio: no decoding thread: {error}");
+    }
     let studio = Arc::new(Mutex::new(studio));
     let output = pz_audio::output::Output::start(studio.clone())?;
+    println!("audio: playing on {:?}, {} Hz, {} channels, {:?}", output.device_name, output.device_rate, output.device_channels, output.device_format);
     let backend = backend_with_game_fs(studio, fs.clone());
     let count = backend.parameter_count();
     let env = pz_sound::game_sounds::SoundEnv {
@@ -52,8 +103,32 @@ pub fn install(game_dir: &Path, cache_dir: &Path, fs: Rc<RefCell<pz_fs::GameFs>>
     system.world = Box::new(pz_lua_api::bind_audio::GameEmitterWorld);
     system.rand_next = Box::new(pz_core::random::next);
     system.media_file_exists = Box::new(move |p| fs.borrow().absolute_path(p).is_some());
+    let said = std::cell::Cell::new(0);
+    system.sounds.set_log(Box::new(move |line| {
+        said.set(said.get() + 1);
+        if said.get() <= 25 { println!("sound: {line}"); }
+    }));
     pz_lua_api::bind_audio::install_sound_system(Rc::new(RefCell::new(system)));
+    scripts_loaded();
     Ok(output)
+}
+
+/// `GameSounds.ScriptsLoaded()`, which `ScriptManager.Load` ends with: the
+/// sounds of the scripts are what the game plays by name. Does nothing
+/// without sound.
+pub(crate) fn scripts_loaded() {
+    let system = pz_lua_api::bind_audio::sound_system();
+    let mut system = system.borrow_mut();
+    let pz_sound::system::SoundSystem { backend, sounds, .. } = &mut *system;
+    if sounds.env.sound_disabled { return; }
+    let scripts: Vec<pz_sound::game_sounds::SoundRef> = pz_lua_api::bind_registry::shared_script_manager()
+        .collection(pz_scripts::ScriptType::Sound).get_all_scripts().iter()
+        .filter_map(|s| s.downcast::<pz_scripts::objects::models::GameSoundScript>()).collect();
+    sounds.reset(backend.as_mut());
+    sounds.missing_event_count = 0;
+    let count = scripts.len();
+    sounds.scripts_loaded(scripts, backend.as_mut(), &Vec::new);
+    println!("audio: {count} sounds in the scripts, {} events not in the banks", sounds.missing_event_count);
 }
 
 /// Inputs sampled by the global music parameters on SoundManager.Update.

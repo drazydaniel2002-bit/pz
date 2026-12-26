@@ -112,6 +112,15 @@ struct Faults {
     closing: Arc<std::sync::atomic::AtomicBool>,
 }
 
+static TOLERANT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static WRONG_DRAWS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// A draw the graphics card does not accept loses its frame and is written
+/// down, instead of ending the program.
+pub fn tolerate_wrong_draws() {
+    TOLERANT.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 impl Faults {
     fn watch(device: &wgpu::Device) -> Self {
         let faults = Faults::default();
@@ -126,7 +135,13 @@ impl Faults {
             wgpu::Error::OutOfMemory { source } => errors.record(GpuError::OutOfMemory(source.to_string())),
             wgpu::Error::Internal { description, .. } => errors.record(GpuError::Device(description)),
             // A validation error is a bug in the draw code: fail loudly, as
-            // wgpu's default handler does.
+            // wgpu's default handler does, but not while somebody plays.
+            e if TOLERANT.load(std::sync::atomic::Ordering::Relaxed) => {
+                let times = WRONG_DRAWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if times < 5 {
+                    eprintln!("ERROR: Cuarentena: la grafica no acepta un dibujo; el juego sigue: {e}");
+                }
+            }
             e => panic!("wgpu: {e}"),
         }));
         faults

@@ -19,6 +19,7 @@ use super::ids;
 use super::stagger_back::parse_boolean;
 use crate::character::combat::{WeaponStats, WeaponType};
 use crate::character::firearm::FirearmStats;
+use crate::character::state::cx::{BlowLanded, ObjectBlow};
 use crate::character::state::{Param, State, StateCx, StateId, StateRef, SyncFlags};
 use crate::character::{GameCharacter, SimEvent};
 
@@ -444,6 +445,18 @@ impl<I: 'static> GameCharacter<I> {
             self.process_maintenance_check(cx, &w)?;
             if dead {
                 self.stats.remove(&chars.sim.character_stats.field("STRESS")?, 0.02);
+            }
+        }
+        // `CheckObjectHit(owner, weapon)`: nobody was in the way.
+        let at_objects = hits.is_empty() && !w.bare_hands && !w.ranged && !self.attack_vars.do_shove && !self.vars.aim_at_floor;
+        if let Some(item) = weapon_item.as_ref().filter(|_| at_objects) {
+            let landed = cx.world.swing_at_objects(self, &ObjectBlow::of(sm, item));
+            if landed != BlowLanded::Nothing {
+                if landed == BlowLanded::Tree {
+                    cx.ctx.event(SimEvent::WeaponHitTree);
+                }
+                process_condition_loss = true;
+                self.process_maintenance_check(cx, &w)?;
             }
         }
         let process = self.check_for_condition_loss(&w, process_condition_loss);

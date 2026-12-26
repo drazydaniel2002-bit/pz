@@ -247,7 +247,7 @@ fn drop_eggs(hutch: &Hutch) -> LuaResult<()> {
     let all = with_master(hutch, |m| m.nest_boxes.iter_mut().flat_map(|n| std::mem::take(&mut n.eggs)).collect::<Vec<_>>())?;
     for egg in all {
         if let Some(item) = seen(hutch, &egg) {
-            let mut spot = || pz_core::random::next(80) as f32 / 100.0 + 0.1;
+            let spot = || pz_core::random::next(80) as f32 / 100.0 + 0.1;
             crate::world_actions::place(at, &item, spot(), spot(), 0.0)?;
         }
     }

@@ -34,9 +34,10 @@ El motor todavía no es el juego completo. Lo que se sabe de cada parte está en
 | Gráficas integradas y antiguas | Vulkan, DirectX 12 u OpenGL. Medido con gráficos por software; **falta jugarlo en una** |
 | Ciudades grandes y hordas | Medidas con una ciudad y hordas de prueba: ver «Rendimiento» en [docs/CUARENTENA.md](docs/CUARENTENA.md) |
 | DLSS (superresolución), para NVIDIA RTX | Hecho; se enciende en una RTX 4070, **falta verlo en partida**. Apagado por defecto |
-| Project Zomboid 42.23 (la última) | Se adapta con los registros de un jugador; **falta confirmar que entra al menú** |
+| Project Zomboid 42.23 (la última) | Entra al menú y deja crear la partida, confirmado por un jugador. La versión 15 arregla el cierre al entrar al mapa; **falta confirmarlo en partida** |
 | Vídeos del menú, conducir y el resto de los menús | Hechos con pruebas propias; **falta jugarlos con el juego instalado** |
-| Animales vivos | A medias |
+| Animales vivos | Hechos con pruebas propias; **falta verlos en partida** |
+| Sonido y música | Arreglados en la versión 15 con pruebas propias; **falta oírlos con el juego instalado** |
 | Multijugador | Falta |
 
 ## Compilar

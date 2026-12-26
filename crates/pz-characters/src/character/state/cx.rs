@@ -300,6 +300,11 @@ pub trait StateWorld<I> {
     /// `target.Thump(chr)`: the object's damage and sounds (the object's
     /// code; it may clear `chr`'s thump target).
     fn thump(&mut self, _target: ThumpTarget, _chr: &mut GameCharacter<I>) {}
+    /// A melee swing that met no character: `CheckObjectHit(owner, weapon)`,
+    /// the doors, windows, barricades, built walls and trees before `chr`.
+    fn swing_at_objects(&mut self, _chr: &GameCharacter<I>, _blow: &ObjectBlow) -> BlowLanded {
+        BlowLanded::Nothing
+    }
     /// The square has a sheet rope (`climbSheet*` flag and `getSheetRope()`).
     fn has_sheet_rope(&self, _sq: (i32, i32, i32)) -> bool {
         false
@@ -950,6 +955,35 @@ pub enum VehicleAttackHit {
     Window,
     Bodywork,
     Nothing,
+}
+
+/// What a weapon does to things that are not characters.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ObjectBlow {
+    /// `getDoorDamage()`, for doors, walls and barricades.
+    pub door_damage: i32,
+    /// `getTreeDamage()`.
+    pub tree_damage: i32,
+    /// `getDoorHitSound()`.
+    pub door_sound: Option<String>,
+}
+
+impl ObjectBlow {
+    /// The blow of a hand weapon, from its script.
+    pub fn of(sm: &pz_scripts::ScriptManager, weapon: &pz_inventory::InventoryItem) -> ObjectBlow {
+        crate::character::items::script_item(sm, weapon).map_or_else(ObjectBlow::default, |s| {
+            let s = s.borrow();
+            ObjectBlow { door_damage: s.door_damage, tree_damage: s.tree_damage, door_sound: s.door_hit_sound.clone() }
+        })
+    }
+}
+
+/// What a swing found in the way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlowLanded {
+    Nothing,
+    Thumpable,
+    Tree,
 }
 
 /// A `Thumpable`: an object on a square or a vehicle.

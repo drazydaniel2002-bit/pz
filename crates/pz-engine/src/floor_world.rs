@@ -6,7 +6,7 @@ use crate::world_render::WorldRender;
 use pz_inventory::floor_drop::{FloorSquare, FloorWorld, HostResult, RuntimeHostError, SquarePos};
 use pz_inventory::shared::ItemRef;
 use pz_lua_api::bind_character_sim::{floor_world_generation, install_floor_world};
-use pz_lua_api::bind_world::{cell_generation, try_with_world};
+use pz_lua_api::bind_world::{cell_generation, try_with_world, try_with_world_read};
 use pz_world::isoregion::IsoRegions;
 use pz_world::square_mutation::DoorTables;
 use pz_world::{IsoCell, IsoMetaGrid, IsoSpriteManager};
@@ -339,7 +339,7 @@ impl FloorWorld for LiveFloorWorld {
         let sprites = sprites
             .try_borrow()
             .map_err(|_| RuntimeHostError::Borrowed("actual floor sprites"))?;
-        try_with_world(|world| {
+        try_with_world_read(|world| {
             let cell = world
                 .cell
                 .as_ref()
@@ -405,7 +405,7 @@ impl FloorWorld for LiveFloorWorld {
         let sprites = sprites
             .try_borrow()
             .map_err(|_| RuntimeHostError::Borrowed("actual floor sprites"))?;
-        try_with_world(|world| {
+        try_with_world_read(|world| {
             let cell = world
                 .cell
                 .as_ref()
@@ -423,7 +423,7 @@ impl FloorWorld for LiveFloorWorld {
         let sprites = sprites
             .try_borrow()
             .map_err(|_| RuntimeHostError::Borrowed("actual floor sprites"))?;
-        try_with_world(|world| {
+        try_with_world_read(|world| {
             let cell = world
                 .cell
                 .as_ref()

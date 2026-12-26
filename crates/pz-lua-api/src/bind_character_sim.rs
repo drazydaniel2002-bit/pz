@@ -80,6 +80,7 @@ mod climb;
 pub(crate) mod control;
 mod crafting_surface;
 pub(crate) mod everyday;
+mod deeds;
 mod sleeping;
 pub(crate) use sleeping::update_asleep_player;
 pub use sleeping::wake_up_ui as sleeping_event_wake_up_ui;
@@ -157,6 +158,7 @@ thread_local! {
 pub(crate) fn reset_session_handles() {
     let retired_floor = reset_floor_world();
     HANDLES.with(|h| h.borrow_mut().clear());
+    crate::zombies_at_hand::clear();
     COLORS.with(|c| c.borrow_mut().clear());
     SINK.with(|s| *s.borrow_mut() = None);
     CONTEXT.with(|c| *c.borrow_mut() = Rc::new(DefaultSimContext));
@@ -821,6 +823,17 @@ pub fn try_character_value(chr: &LuaGameCharacterRef) -> HostResult<Value> {
     Ok(value)
 }
 
+/// Lets go of the Lua objects of a character that is gone.
+pub(crate) fn forget_character(chr: &LuaGameCharacterRef) {
+    let owner = Rc::as_ptr(chr) as usize;
+    let gone: Vec<Value> = HANDLES.with(|h| {
+        let mut handles = h.borrow_mut();
+        let ids: Vec<_> = handles.keys().filter(|id| id.1 == owner).copied().collect();
+        ids.iter().filter_map(|id| handles.remove(id)).collect()
+    });
+    drop(gone);
+}
+
 /// Legacy infallible adapter; cold publication requires available character
 /// and inventory bodies. Native fallible producers use `try_character_value`.
 pub fn character_value(chr: &LuaGameCharacterRef) -> Value {
@@ -1472,6 +1485,7 @@ pub fn register(thread: &mut Thread, sm: Rc<ScriptManager>, chars: Rc<RefCell<Ch
     register_clothing(thread, &sm);
     register_vision(thread, &sm);
     everyday::register(thread);
+    deeds::register(thread);
 }
 
 /// `register` on the shared ScriptManager and Characters.

@@ -30,7 +30,7 @@ use pz_lua_api::bind_character_sim::LuaGameCharacterRef;
 use pz_lua_api::bind_radio::{
     self, DeviceOwner, LuaRadioText, RadioLuaHooks,
 };
-use pz_lua_api::bind_world::with_world;
+use pz_lua_api::bind_world::look_at_world;
 use pz_lua_api::chat::characters::{attach_chat_element, chat_element, flush_chat};
 use pz_lua_api::chat::element::ChatElement;
 use pz_lua_api::chat::manager::with_chat_manager;
@@ -372,7 +372,7 @@ impl ChatElementOwner for WorldDeviceChatOwner {
         self.pos.2 as f32
     }
     fn get_square(&self) -> Option<ChatSquare> {
-        with_world(|w| {
+        look_at_world(|w| {
             let cell = w.cell.as_ref()?;
             let sq = cell.get_grid_square(self.pos.0, self.pos.1, self.pos.2)?;
             let sq = sq.borrow();
@@ -419,7 +419,7 @@ impl ChatElementOwner for VehiclePartChatOwner {
             pz_world::java::fastfloor(v.y()),
             pz_world::java::fastfloor(v.z()),
         );
-        with_world(|w| {
+        look_at_world(|w| {
             let cell = w.cell.as_ref()?;
             let sq = cell.get_grid_square(x, y, z)?;
             let sq = sq.borrow();
@@ -595,7 +595,7 @@ fn query_square_power(
     let world_age_days = pz_lua_api::bind_climate::shared_game_time()
         .borrow()
         .world_age_days_since_begin(cfg.time_since_apo) as f32;
-    with_world(|w| {
+    look_at_world(|w| {
         let (Some(cell), Some(meta)) = (w.cell.as_ref(), w.meta_grid.as_ref()) else {
             return (MainsPower::Square(None), false);
         };
@@ -989,7 +989,7 @@ fn apply_device_events(
                         pz_world::java::fastfloor(pos[2]),
                     ),
                 };
-                with_world(|w| {
+                look_at_world(|w| {
                     let Some(cell) = w.cell.as_ref() else { return };
                     let mut fx = pz_world_sound::NoEffects;
                     let mut adapter = pz_world_sound::WorldSoundAdapter::new(cell, hearing, &mut fx);

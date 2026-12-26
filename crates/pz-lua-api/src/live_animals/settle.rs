@@ -109,7 +109,7 @@ pub fn come_to_life(live: &LiveAnimals, animal: &LuaGameCharacterRef) -> LuaResu
 
 /// The butcher's hook on a square.
 pub fn hook_at((x, y, z): (i32, i32, i32)) -> Option<IsoObjectRef> {
-    crate::bind_world::with_world(|w| {
+    crate::bind_world::look_at_world(|w| {
         let square = w.cell.as_ref()?.get_grid_square(x, y, z)?;
         let square = square.try_borrow().ok()?;
         let is_hook = |o: &pz_world::IsoObjectRef| {

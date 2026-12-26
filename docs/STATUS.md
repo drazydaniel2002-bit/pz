@@ -119,8 +119,8 @@ Numbering follows [WORKSTREAMS.md](WORKSTREAMS.md).
 | 7 | Game loop, Core, game states | `pz-engine`, `pz-client` | **In progress; the integration bottleneck.** State machine, loading and in-game states exist; most open checklist items land here. |
 | 8 | Script parser | `pz-scripts`, `pz-script-parser` | **Done as a library** and loaded at boot. |
 | 9 | Maps, chunks, world | `pz-world`, `pz-worldgen`, `pz-erosion`, `pz-lighting`, `pz-worldmap` | **Libraries ported**, chunk load/save works. Square mutations, erosion, fire, regions and the world map are only partly wired. |
-| 10 | Characters, animation, models | `pz-characters`, `pz-anim`, `pz-model`, `pz-character-model`, `pz-ragdoll`, `pz-animals`, `pz-vehicles`, `pz-pathfind`, `pz-popman` | **Libraries ported**, several checked bit-for-bit against the original in isolation (e.g. zombie chase, body damage). Players and zombies update in the loop; pathfinding runs its thread and main updates. Animal, ragdoll, vehicle and ballistics integration remains incomplete. |
-| 11 | Audio | `pz-audio`, `pz-sound`, `pz-world-sound`, `pz-radio` | **Decoding done** (FSB5/Vorbis from FMOD banks). Sound manager ticks per frame; positioned world sounds, fire sounds and radio are not wired. |
+| 10 | Characters, animation, models | `pz-characters`, `pz-anim`, `pz-model`, `pz-character-model`, `pz-ragdoll`, `pz-animals`, `pz-vehicles`, `pz-pathfind`, `pz-popman` | **Libraries ported**, several checked bit-for-bit against the original in isolation (e.g. zombie chase, body damage). Players and zombies update in the loop; pathfinding runs its thread and main updates. Live animals (population, behaviour, drawing, hutches, saving) and vehicles are wired with our own approximations; ragdoll and ballistics integration remains incomplete. |
+| 11 | Audio | `pz-audio`, `pz-sound`, `pz-world-sound`, `pz-radio` | **Decoding done** (FSB5/Vorbis from FMOD banks). Script sounds are registered at boot and per session, volumes follow the options, positioned world sounds play. Fire sounds and radio are not wired. |
 | 12 | Saves | in `pz-world::save`, `pz-core`, `pz-sqlite`, `pz-inventory` (no separate `pz-save` crate) | **Partial.** Chunk files, `map_t.bin`, player load and quit-save exist. Saved worlds load sandbox settings and basement placements. Vehicle persistence, reanimated players and hot saves still have open work. |
 | 13 | Multiplayer | `pz-network` | Offline server and account data, packet types and RakNet transport code exist. The gameplay client and server remain unfinished. |
 
@@ -157,7 +157,7 @@ section to search there for exact hook names and call order.
       fire fighting.
 - [ ] Erosion and `ClimateManager` snow after cell load; climate values into
       the character simulation.
-- [ ] Animals: definitions, live animals, behaviour, animal paths.
+- [x] Animals: definitions, live animals, behaviour (approximated); animal paths of the original remain open.
 - [ ] Ragdolls and ballistics: boot scripts, per-character controllers,
       shots, corpses.
 - [ ] Square mutations and floor items routed through one path (objects

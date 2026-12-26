@@ -187,6 +187,7 @@ fn line(i: &InventoryItem) -> String {
             sub.push(("worldSprite", m.world_sprite.clone()));
             sub.push(("isLight", b(m.light.is_some()).into()));
         }
+        ItemKind::Animal(a) => sub.push(("animalBytes", a.bytes().len().to_string())),
         ItemKind::Container(c) => sub.push(("weightReduction", c.weight_reduction.to_string())),
         ItemKind::Map { map_id, .. } => sub.push(("mapId", map_id.clone())),
         ItemKind::Plain => {}

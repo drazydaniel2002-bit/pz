@@ -74,5 +74,11 @@ pub fn parse(b: &[u8]) -> Option<Chunk> {
 pub fn fsb5_range(b: &[u8], root: &Chunk) -> Option<Range<usize>> {
     let snd = root.find(b"SND ")?;
     let start = (snd.body.start + 31) & !31;
-    (start < snd.body.end && b.get(start..start + 4)? == b"FSB5").then_some(start..snd.body.end)
+    let body = b.get(snd.body.clone())?;
+    if start < snd.body.end && b.get(start..start + 4)? == b"FSB5" {
+        return Some(start..snd.body.end);
+    }
+    // Another alignment: it is never far from the chunk's start.
+    let at = body[..body.len().min(4096)].windows(4).position(|w| w == b"FSB5")?;
+    Some(snd.body.start + at..snd.body.end)
 }

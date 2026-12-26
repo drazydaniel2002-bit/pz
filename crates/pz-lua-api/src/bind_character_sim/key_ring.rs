@@ -72,7 +72,7 @@ pub(super) fn create_key_ring(c: &mut NativeCall<'_>) -> LuaResult<usize> {
                 fastfloor(chr.vars.z),
             )
         };
-        let key_id = crate::bind_world::with_world(|world| {
+        let key_id = crate::bind_world::look_at_world(|world| {
             let meta = world.meta_grid.as_ref().ok_or_else(npe)?;
             Ok::<_, LuaError>(
                 meta.get_room_at(x, y, z)

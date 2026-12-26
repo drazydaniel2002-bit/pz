@@ -7,6 +7,7 @@
 
 use crate::bank::{BankModel, BusKind, Event, Instrument, InstrumentKind};
 use crate::reader::Guid;
+use crate::samples::{Clip, Decoding, Stream};
 use crate::vorbis_setup::SetupHeaders;
 use crate::BankFile;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -14,6 +15,11 @@ use std::path::Path;
 use std::sync::Arc;
 
 pub const SAMPLE_RATE: u32 = 48000;
+
+/// How far ahead a timeline's samples are asked for, in frames.
+const FORESEEN: u32 = SAMPLE_RATE;
+/// Blocks a new event waits for its samples at most.
+const LONGEST_WAIT: u32 = 24;
 
 pub fn db_to_gain(db: f32) -> f32 {
     if db <= -80.0 {
@@ -24,7 +30,7 @@ pub fn db_to_gain(db: f32) -> f32 {
 }
 
 struct LoadedBank {
-    file: BankFile,
+    file: Arc<BankFile>,
     model: BankModel,
 }
 
@@ -42,8 +48,12 @@ impl Pcm {
 
 pub struct Studio {
     banks: Vec<LoadedBank>,
-    setups: SetupHeaders,
-    pcm_cache: HashMap<(usize, u32), Arc<Pcm>>,
+    samples: Decoding,
+    /// Volumes the settings give each VCA.
+    vca_volumes: HashMap<Guid, f32>,
+    muted_buses: HashSet<Guid>,
+    /// Buses whose events stand still.
+    paused_buses: HashSet<Guid>,
     instances: BTreeMap<InstanceId, EventInstance>,
     next_instance: InstanceId,
     timeline_markers: Vec<(InstanceId, String, i32)>,
@@ -95,7 +105,9 @@ struct SheetLoop {
 }
 
 struct Voice {
-    pcm: Arc<Pcm>,
+    clip: Arc<Clip>,
+    /// What follows a long clip's start.
+    stream: Option<Arc<Stream>>,
     /// Event bus the voice plays into (an audio track).
     track: Guid,
     pos: usize,
@@ -110,17 +122,106 @@ struct Voice {
     remaining: Option<usize>,
 }
 
+impl Voice {
+    /// Add the voice's next frames to `buf` (stereo).
+    fn play(&mut self, buf: &mut [f32], streamed: &mut Vec<i16>) {
+        let mut buf = buf;
+        let late = self.delay.min(buf.len() / 2);
+        self.delay -= late;
+        buf = &mut buf[late * 2..];
+        if buf.is_empty() { return; }
+        let ch = self.clip.channels;
+        let gain = self.gain / 32768.0;
+        let add = |at: &mut [f32], v: &[i16]| {
+            // Studio tracks place mono at full level on both sides.
+            let (l, r) = if ch == 1 { (v[0], v[0]) } else { (v[0], v[1]) };
+            at[0] += f32::from(l) * gain;
+            at[1] += f32::from(r) * gain;
+        };
+        let clip = self.clip.clone();
+        let Some(audio) = clip.audio() else {
+            // Still being decoded. A layer placed on the timeline keeps its
+            // place in it; the others start whole a moment later.
+            if let Some(r) = &mut self.remaining {
+                let n = (buf.len() / 2).min(*r);
+                *r -= n;
+                self.pos += n;
+                self.follow_loops();
+            }
+            return;
+        };
+        let held = audio.len() / ch;
+        let mut frames = buf.chunks_exact_mut(2);
+        if clip.long && self.stream.is_some() {
+            let want = (frames.len()).min(self.remaining.unwrap_or(usize::MAX));
+            let from_start = want.min(held.saturating_sub(self.pos));
+            for (at, v) in frames.by_ref().take(from_start).zip(audio[self.pos.min(held) * ch..].chunks_exact(ch)) {
+                add(at, v);
+            }
+            self.pos += from_start;
+            let rest = want - from_start;
+            let mut played = from_start;
+            if rest > 0 {
+                let stream = self.stream.as_ref().unwrap();
+                streamed.resize(rest * ch, 0);
+                let (n, more) = stream.read(&mut streamed[..rest * ch]);
+                for (at, v) in frames.zip(streamed[..n].chunks_exact(ch)) {
+                    add(at, v);
+                }
+                // Short of data, the rest of the block is silent and its place kept for the layer's length.
+                played += if more { rest } else { n / ch };
+                if !more { self.stream = None; self.pos = clip.frames; }
+            }
+            if let Some(r) = &mut self.remaining { *r -= played.min(*r); }
+            return;
+        }
+        let end = held.min(clip.frames);
+        for at in frames {
+            if self.pos >= end || self.remaining == Some(0) {
+                self.pos = if self.pos >= end { clip.frames } else { self.pos };
+                break;
+            }
+            if let Some(r) = &mut self.remaining { *r -= 1; }
+            add(at, &audio[self.pos * ch..]);
+            self.pos += 1;
+            // The resampled audio may end a frame before its loop.
+            if self.pos >= self.loop_end.min(end) && self.loops_left != 0 {
+                self.pos = self.loop_start;
+                if self.loops_left > 0 { self.loops_left -= 1; }
+            }
+        }
+    }
+
+    /// Bring `pos` back into the loop after skipping frames.
+    fn follow_loops(&mut self) {
+        while self.loops_left != 0 && self.pos >= self.loop_end {
+            self.pos -= self.loop_end - self.loop_start;
+            if self.loops_left > 0 { self.loops_left -= 1; }
+        }
+    }
+
+    fn finished(&self) -> bool {
+        self.pos >= self.clip.frames || self.remaining == Some(0)
+            || self.clip.audio().is_some_and(<[i16]>::is_empty)
+    }
+}
+
 pub struct EventInstance {
     pub event: Guid,
     bank: usize,
     position: u64,
     started: bool,
+    /// Samples it starts with that were still to decode, and the blocks waited for them.
+    waiting: Vec<Arc<Clip>>,
+    waited: u32,
     pub state: PlaybackState,
     voices: Vec<Voice>,
     sheet_loops: Vec<SheetLoop>,
     gain: f32,
     /// Timeline placements already triggered.
     triggered: Vec<bool>,
+    /// Those whose samples were asked for ahead of time.
+    foreseen: Vec<bool>,
     /// Set for nested events: their output joins the parent's track.
     parent: Option<InstanceId>,
     /// World position of the event (FMOD's left-handed axes).
@@ -158,8 +259,10 @@ impl Studio {
     pub fn new(setups: SetupHeaders) -> Studio {
         Studio {
             banks: Vec::new(),
-            setups,
-            pcm_cache: HashMap::new(),
+            samples: Decoding::new(setups),
+            vca_volumes: HashMap::new(),
+            muted_buses: HashSet::new(),
+            paused_buses: HashSet::new(),
             instances: BTreeMap::new(),
             next_instance: 0,
             timeline_markers: Vec::new(),
@@ -493,8 +596,113 @@ impl Studio {
         let model = file
             .model()
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        self.banks.push(LoadedBank { file, model });
+        self.banks.push(LoadedBank { file: Arc::new(file), model });
         Ok(())
+    }
+
+    /// The Vorbis setup packets the loaded banks' samples need.
+    pub fn setups_wanted(&self) -> HashSet<u32> {
+        let mut wanted = HashSet::new();
+        for b in &self.banks {
+            crate::samples::setups_wanted(&b.file, &mut wanted);
+        }
+        wanted
+    }
+
+    pub fn set_setups(&mut self, setups: SetupHeaders) {
+        self.samples.set_setups(setups);
+    }
+
+    /// Decode samples on their own thread instead of in [`Studio::mix`].
+    pub fn decode_in_background(&mut self) -> std::io::Result<()> {
+        self.samples.start()
+    }
+
+    /// Events, samples and how they are coded, for the log.
+    pub fn contents(&self) -> String {
+        let events: usize = self.banks.iter().map(|b| b.model.events.len()).sum();
+        let named = self.event_paths().len();
+        let samples: Vec<String> = self.banks.iter().filter_map(|b| b.file.fsb.as_ref())
+            .map(|f| format!("{} {:?}", f.samples.len(), f.codec)).collect();
+        format!("{events} events, {named} with their name, samples: {}", if samples.is_empty() { "none".into() } else { samples.join(" + ") })
+    }
+
+    /// `Studio::System::getVCA(path)` / `getBus(path)`.
+    pub fn mixer_object(&self, path: &str) -> Option<Guid> {
+        self.strings.lookup(path)
+    }
+
+    /// `VCA::setVolume`.
+    pub fn set_vca_volume(&mut self, vca: Guid, volume: f32) {
+        self.vca_volumes.insert(vca, volume);
+    }
+
+    /// `Bus::setMute`.
+    pub fn set_bus_mute(&mut self, bus: Guid, mute: bool) {
+        if mute { self.muted_buses.insert(bus); } else { self.muted_buses.remove(&bus); }
+    }
+
+    /// `Bus::setPaused`: the events that go through it stand still.
+    pub fn set_bus_paused(&mut self, bus: Guid, paused: bool) {
+        if paused { self.paused_buses.insert(bus); } else { self.paused_buses.remove(&bus); }
+    }
+
+    fn is_paused(&self, bus: Guid) -> bool {
+        let mut cur = bus;
+        for _ in 0..64 {
+            if self.paused_buses.contains(&cur) { return true; }
+            match self.find_bus(&cur) {
+                Some((_, b)) if b.output.target != Guid::NULL => cur = b.output.target,
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    /// What the VCAs on a bus and its mute leave of its volume.
+    fn controlled_gain(&self, bus: &crate::bank::Bus) -> f32 {
+        if self.muted_buses.contains(&bus.id) { return 0.0; }
+        bus.body.vcas.iter().filter_map(|v| self.vca_volumes.get(v)).product()
+    }
+
+    /// Ask for the samples an instrument can start, before it does.
+    fn foresee_instrument(&mut self, id: &Guid, depth: u32, out: &mut Vec<Arc<Clip>>) {
+        if depth > 6 || out.len() >= 64 { return; }
+        let Some((bank, inst)) = self.find_instrument(id) else { return };
+        match &inst.kind {
+            InstrumentKind::Single { waveform } => {
+                let Some(w) = self.banks[bank].model.waveforms.get(waveform) else { return };
+                let (file, subsound) = (self.banks[bank].file.clone(), w.subsound);
+                out.extend(self.samples.clip(bank, &file, subsound));
+            }
+            InstrumentKind::Multi { playlist } | InstrumentKind::Scatterer { playlist, .. } => {
+                let entries: Vec<Guid> = playlist.entries.iter().take(24).map(|e| e.0).collect();
+                for g in entries { self.foresee_instrument(&g, depth + 1, out); }
+            }
+            InstrumentKind::Event { event, .. } => {
+                let event = *event;
+                self.foresee_event(&event, depth + 1, out);
+            }
+            _ => {}
+        }
+    }
+
+    /// Ask for the samples an event starts with. Those a parameter chooses
+    /// among are left for when it does.
+    fn foresee_event(&mut self, event: &Guid, depth: u32, out: &mut Vec<Arc<Clip>>) {
+        let Some((bank, e)) = self.find_event(event) else { return };
+        let mut starts = e.instruments.clone();
+        if let Some(t) = self.banks[bank].model.timelines.get(&e.timeline) {
+            starts.extend(t.instruments.iter().chain(&t.instruments_2).filter(|p| p.start < FORESEEN).map(|p| p.instrument));
+        }
+        for g in starts { self.foresee_instrument(&g, depth, out); }
+    }
+
+    /// `EventDescription::loadSampleData`.
+    pub fn load_sample_data(&mut self, event: &Guid) {
+        if self.samples.in_background() {
+            self.foresee_event(event, 0, &mut Vec::new());
+        }
     }
 
     fn find_event(&self, id: &Guid) -> Option<(usize, &Event)> {
@@ -525,11 +733,14 @@ impl Studio {
             bank,
             position: 0,
             started: false,
+            waiting: Vec::new(),
+            waited: 0,
             state: PlaybackState::Stopped,
             voices: Vec::new(),
             sheet_loops: Vec::new(),
             gain: 1.0,
             triggered: vec![false; n],
+            foreseen: vec![false; n],
             parent: None,
             world_position: [0.0; 3],
             dsps: HashMap::new(),
@@ -545,9 +756,16 @@ impl Studio {
     }
 
     pub fn start(&mut self, id: InstanceId) {
-        if !self.instances.contains_key(&id) { return; }
+        let Some(event) = self.instances.get(&id).map(|i| i.event) else { return };
         self.stop(id, true);
+        let mut waiting = Vec::new();
+        if self.samples.in_background() {
+            self.foresee_event(&event, 0, &mut waiting);
+        }
         let i = self.instances.get_mut(&id).unwrap();
+        i.waiting = waiting;
+        i.waited = 0;
+        i.foreseen.fill(false);
         i.triggered.fill(false);
         i.sheet_loops.clear();
         i.dsps.clear();
@@ -574,17 +792,9 @@ impl Studio {
         ((self.rng.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 40) as f32) / (1u64 << 24) as f32
     }
 
-    fn pcm(&mut self, bank: usize, subsound: u32) -> Option<Arc<Pcm>> {
-        if let Some(p) = self.pcm_cache.get(&(bank, subsound)) {
-            return Some(p.clone());
-        }
-        let b = &self.banks[bank].file;
-        let dec = b.decoder(subsound as usize, &self.setups).ok()?;
-        let channels = dec.channels;
-        let data = dec.decode_all().ok()?;
-        let p = Arc::new(Pcm { channels, data });
-        self.pcm_cache.insert((bank, subsound), p.clone());
-        Some(p)
+    fn clip(&mut self, bank: usize, subsound: u32) -> Option<Arc<Clip>> {
+        let file = self.banks[bank].file.clone();
+        self.samples.clip(bank, &file, subsound)
     }
 
     /// Resolve an instrument to the voices it starts, with its gain applied.
@@ -667,17 +877,18 @@ impl Studio {
                     delay_ms,
                     track,
                 } => {
-                    if let Some(pcm) = self.pcm(bank, subsound) {
-                        let frames = pcm.frames();
-                        if frames == 0 { continue; }
-                        let (loop_start, loop_end) = self.banks[bank].file.fsb.as_ref()
-                            .and_then(|fsb| fsb.samples[subsound as usize].loop_points)
-                            .map(|(start, end)| (start as usize, (end as usize).saturating_add(1)))
-                            .filter(|&(start, end)| start < end && end <= frames)
-                            .unwrap_or((0, frames));
+                    if let Some(clip) = self.clip(bank, subsound) {
+                        // One that could not be decoded has nothing to play.
+                        if clip.frames == 0 || clip.audio().is_some_and(<[i16]>::is_empty) { continue; }
+                        let (loop_start, loop_end) = clip.loop_points.unwrap_or((0, clip.frames));
+                        let stream = clip.long.then(|| {
+                            let file = &self.banks[bank].file;
+                            self.samples.stream(file, subsound, &clip, loop_count)
+                        }).flatten();
                         let delay = delay_frames(delay_ms);
                         self.instances.get_mut(&inst).unwrap().voices.push(Voice {
-                            pcm,
+                            clip,
+                            stream,
                             track,
                             pos: 0,
                             loops_left: loop_count,
@@ -877,7 +1088,7 @@ impl Studio {
         let vol = self
             .automated(&bus.id, crate::bank::property::VOLUME, &inputs)
             .unwrap_or(bus.body.volume_db);
-        let v = db_to_gain(vol);
+        let v = db_to_gain(vol) * self.controlled_gain(bus);
         buf.iter_mut().for_each(|s| *s *= v);
     }
 
@@ -938,7 +1149,7 @@ impl Studio {
                     d.process(&mut buf, 2);
                 }
             }
-            let v = db_to_gain(bus.body.volume_db);
+            let v = db_to_gain(bus.body.volume_db) * self.controlled_gain(&bus);
             if bus.output.target == Guid::NULL {
                 for (o, s) in out.iter_mut().zip(&buf) {
                     *o += s * v * self.channels.master_volume.unwrap_or(1.0);
@@ -956,15 +1167,39 @@ impl Studio {
         self.bus_buffers.clear();
     }
 
+    /// Playing instances that stand still in this block: those of a paused
+    /// bus, and new ones whose first samples are still being decoded (their
+    /// layers then start together), with everything nested in them.
+    fn held_instances(&mut self) -> HashSet<InstanceId> {
+        let mut held = HashSet::new();
+        for i in self.instances.values_mut().filter(|i| !i.started && i.state == PlaybackState::Playing) {
+            i.waiting.retain(|c| c.audio().is_none());
+            i.waited += 1;
+            if i.waited > LONGEST_WAIT { i.waiting.clear(); }
+        }
+        let pausing = !self.paused_buses.is_empty();
+        for (&id, i) in &self.instances {
+            let paused = || self.is_paused(self.banks[i.bank].model.events[&i.event].input_bus);
+            if match i.parent {
+                Some(p) => held.contains(&p),
+                None => (!i.started && !i.waiting.is_empty()) || (pausing && paused()),
+            } {
+                held.insert(id);
+            }
+        }
+        held
+    }
+
     /// Mix `frames` frames of stereo into `out` (interleaved, added).
     pub fn mix(&mut self, out: &mut [f32]) {
         let frames = out.len() / 2;
+        let held = self.held_instances();
         let mut scratch = vec![0f32; out.len()];
         let mut event_tracks: BTreeMap<InstanceId, HashMap<Guid, Vec<f32>>> = BTreeMap::new();
         let mut cursor = 0;
         while let Some((&id, instance)) = self.instances.range(cursor..).next() {
             cursor = id + 1;
-            if instance.state != PlaybackState::Playing || instance.timeline_finished {
+            if instance.state != PlaybackState::Playing || instance.timeline_finished || held.contains(&id) {
                 continue;
             }
             let leading_silence = instance.start_delay;
@@ -1008,7 +1243,13 @@ impl Studio {
                     }
                 }
                 for (k, p) in t.instruments.iter().chain(&t.instruments_2).enumerate() {
-                    if !self.instances[&id].triggered[k] && (p.start as u64) < pos + active_frames as u64 {
+                    if self.instances[&id].triggered[k] { continue; }
+                    if self.samples.in_background() && !self.instances[&id].foreseen[k]
+                        && u64::from(p.start) < pos + active_frames as u64 + u64::from(FORESEEN) {
+                        self.instances.get_mut(&id).unwrap().foreseen[k] = true;
+                        self.foresee_instrument(&p.instrument, 0, &mut Vec::new());
+                    }
+                    if (p.start as u64) < pos + active_frames as u64 {
                         self.instances.get_mut(&id).unwrap().triggered[k] = true;
                         let offset = (p.start as u64).saturating_sub(pos) as usize;
                         self.start_instrument(id, p.instrument, Some(p.length as usize), leading_silence + offset);
@@ -1016,40 +1257,14 @@ impl Studio {
                 }
             }
             let inst = self.instances.get_mut(&id).unwrap();
+            let mut streamed = Vec::new();
             for v in &mut inst.voices {
                 let buf = event_tracks.entry(id).or_default()
                     .entry(v.track)
                     .or_insert_with(|| vec![0.0; out.len()]);
-                let ch = v.pcm.channels as usize;
-                for f in 0..frames {
-                    if v.delay > 0 {
-                        v.delay -= 1;
-                        continue;
-                    }
-                    if v.pos >= v.pcm.frames() || v.remaining == Some(0) {
-                        break;
-                    }
-                    if let Some(r) = &mut v.remaining {
-                        *r -= 1;
-                    }
-                    let (l, r) = if ch == 1 {
-                        // Studio tracks place mono at full level on both sides.
-                        let s = v.pcm.data[v.pos];
-                        (s, s)
-                    } else {
-                        (v.pcm.data[v.pos * ch], v.pcm.data[v.pos * ch + 1])
-                    };
-                    buf[f * 2] += l * v.gain;
-                    buf[f * 2 + 1] += r * v.gain;
-                    v.pos += 1;
-                    if v.pos == v.loop_end && v.loops_left != 0 {
-                        v.pos = v.loop_start;
-                        if v.loops_left > 0 { v.loops_left -= 1; }
-                    }
-                }
+                v.play(buf, &mut streamed);
             }
-            inst.voices
-                .retain(|v| v.pos < v.pcm.frames() && v.remaining != Some(0));
+            inst.voices.retain(|v| !v.finished());
             inst.position += active_frames as u64;
             let end = self.banks[bank]
                 .model
@@ -1155,8 +1370,8 @@ mod lifetime_tests {
             studio.mix(&mut block);
             let voices = &studio.instances[&id].voices;
             for expected in ["world_ext_rain_concrete_very_strong", "world_ext_rain_general_very_strong", "world_ext_rain_general_rumble"] {
-                assert!(voices.iter().any(|v| studio.pcm_cache.iter().any(|(&(bank, sample), pcm)|
-                    Arc::ptr_eq(pcm, &v.pcm) && studio.banks[bank].file.fsb.as_ref().unwrap()
+                assert!(voices.iter().any(|v| studio.samples.sample_of(&v.clip).is_some_and(|(bank, sample)|
+                    studio.banks[bank].file.fsb.as_ref().unwrap()
                         .samples[sample as usize].name.as_deref() == Some(expected))), "{expected}");
             }
             // Advance each real voice across its authored end in the next block.
@@ -1234,8 +1449,7 @@ mod lifetime_tests {
             studio.mix(&mut block);
             let playing: Vec<_> = studio.instances.values().flat_map(|i| &i.voices)
                 .map(|voice| {
-                    let (&(bank, sample), _) = studio.pcm_cache.iter()
-                        .find(|(_, pcm)| Arc::ptr_eq(pcm, &voice.pcm)).unwrap();
+                    let (bank, sample) = studio.samples.sample_of(&voice.clip).unwrap();
                     studio.banks[bank].file.fsb.as_ref().unwrap().samples[sample as usize].name.as_deref().unwrap()
                 }).collect();
             assert_eq!(playing.len(), 1 + usize::from(layer_family.is_some()), "{material}/{shoe}/{gait}/{overlay}: {playing:?}");

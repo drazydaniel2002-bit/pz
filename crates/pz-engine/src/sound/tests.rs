@@ -190,6 +190,41 @@ pub(super) fn installed_sound(path: &str, name: &str) -> (pz_sound::system::Soun
     (system, studio, count)
 }
 
+/// The whole way of a menu's click: a script names the sound, the game's
+/// start registers it, Lua plays it by that name and it is heard.
+#[test]
+fn the_scripts_sounds_are_registered_and_heard() {
+    use pz_sound::system::SoundSystem;
+    let files = Files::new();
+    files.wave("media/sound/click.wav", 16384);
+    let scripts = pz_scripts::ScriptManager::new();
+    scripts.parse_script(pz_scripts::ScriptLoadMode::Init,
+        "module Base { sound UIActivateButton { category = UI, clip { file = media/sound/click.wav, } } sound Empty { category = UI, } }").unwrap();
+    pz_lua_api::bind_registry::install_script_manager(Rc::new(scripts));
+    let mut fs = pz_fs::GameFs::new(&files.0);
+    fs.set_cache_dir(&files.0.join("cache"));
+    let fs = Rc::new(RefCell::new(fs));
+    let studio = Arc::new(Mutex::new(Studio::new(SetupHeaders::default())));
+    let mut system = SoundSystem::new(Box::new(backend_with_game_fs(studio.clone(), fs.clone())), Default::default(), 0);
+    system.media_file_exists = Box::new(move |p| fs.borrow().absolute_path(p).is_some());
+    let shared = Rc::new(RefCell::new(system));
+    pz_lua_api::bind_audio::install_sound_system(shared.clone());
+    assert!(!shared.borrow().sounds.is_known_sound("UIActivateButton"));
+    super::scripts_loaded();
+    assert!(shared.borrow().sounds.is_known_sound("UIActivateButton"));
+    assert!(!shared.borrow().sounds.is_known_sound("Empty"));
+    let playing = shared.borrow_mut().with(|m, ctx| m.play_ui_sound("UIActivateButton", None, ctx));
+    assert_ne!(playing, 0);
+    let mut out = [0.0; 32];
+    studio.lock().unwrap().mix(&mut out);
+    assert!(out.iter().all(|s| s.abs() > 0.1), "{out:?}");
+    // Loading the scripts again starts over with the new ones.
+    pz_lua_api::bind_registry::install_script_manager(Rc::new(pz_scripts::ScriptManager::new()));
+    super::scripts_loaded();
+    assert!(!shared.borrow().sounds.is_known_sound("UIActivateButton"));
+    pz_lua_api::bind_audio::install_sound_system(Rc::new(RefCell::new(SoundSystem::silent())));
+}
+
 /// Run the installed sound script through the world emitter and Studio mixer.
 #[test]
 #[ignore = "requires PZ_GAME_DIR and installed sound banks"]

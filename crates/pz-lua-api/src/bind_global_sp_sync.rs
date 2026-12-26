@@ -214,7 +214,7 @@ pub fn register(thread: &mut Thread) {
         let x = int_arg(c, 0);
         let y = int_arg(c, 1);
         let z = int_arg(c, 2);
-        let found = crate::bind_world::with_world(|w| {
+        let found = crate::bind_world::look_at_world(|w| {
             w.hutches
                 .iter()
                 .find(|h| {

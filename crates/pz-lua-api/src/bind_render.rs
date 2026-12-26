@@ -227,6 +227,12 @@ pub fn register(mgr: &mut LuaManager) {
         let n = get(c, |t| t.name.clone())?;
         Ok(c.push(Value::Str(n)))
     });
+    // The menus ask for the piece that fits in a line; the draw makes the
+    // whole one fit.
+    b.method("splitIcon", |c| {
+        let this = c.arg(0);
+        Ok(c.push(this))
+    });
     b.method("getWidth", |c| {
         let n = get(c, |t| t.width as f64)?;
         Ok(c.push(n))

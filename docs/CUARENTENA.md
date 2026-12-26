@@ -247,8 +247,8 @@ No entraron:
 
 - Las repetidas o casi vacías (`object-outlines`, `stash-system`, `loot-respawn-engine` y otras seis): `main` u otra rama
   ya lo hacía mejor.
-- **Animales vivos** (`animal-population`, `animal-host-behavior`): grandes, sin dibujar todavía y sin forma de probarlas
-  aquí.
+- **Animales vivos** (`animal-population`, `animal-host-behavior`): grandes y sin dibujar. Se hicieron aparte en la
+  versión 15.
 
 Al juntarlas, unas pisaban funciones de otras en Lua: las opciones del juego perdían su nombre y las estaciones dejaban
 de responder. `pz-lua-api/src/expose_clash_tests.rs` lo vigila.
@@ -282,6 +282,32 @@ Las pruebas usan `tests/juego-falso`: clases propias compiladas con `javac` que 
 no se ha comprobado aquí**, porque no tenemos sus ficheros. Lo que la 42.23 añade al juego en sí (por ejemplo, las
 escaleras de mano) todavía no está.
 
+## Entrar al mapa, el personaje y el sonido (versión 15)
+
+El primer registro de una partida empezada con la 42.23 traía tres fallos:
+
+- **Se cerraba al entrar al mapa** (`RefCell already borrowed`). Lua preguntaba por el mundo desde dentro de otra pregunta
+  y la segunda lo pedía para escribir. Ahora `bind_world.rs` tiene `look_at_world` para leer, que se puede anidar, y
+  `with_world` queda para cambiar cosas. Además, **un fallo del motor dentro de una función de Lua ya no cierra el
+  juego**: `exec.rs` lo convierte en un error de esa llamada y el registro lo cuenta (`Cuarentena: fallo del motor en X`).
+- **El personaje parpadeaba** en los menús: cada cambio de ropa o de pose tiraba el modelo y se quedaba sin dibujar hasta
+  tener el nuevo. `ui_models.rs` guarda el que se ve hasta que el siguiente está listo.
+- **No sonaba nada**: nadie avisaba de que los guiones de sonido ya estaban leídos, así que ningún nombre llevaba a un
+  sonido (`sound.rs::scripts_loaded`). De paso, los volúmenes de las opciones llegan a cada canal y el registro dice
+  cuántos sonidos nombran algo que los bancos instalados no traen.
+
+Y lo que se añadió en la misma versión:
+
+- **Animales vivos**: población del mapa, comportamiento, dibujo, correa, corral, gallinero, comedero y guardado
+  (`pz-lua-api/src/live_animals`, `pz-engine/src/world_animals`). Los animales que no se ven, cuánto comen y cuánto
+  crecen son aproximaciones nuestras.
+- **Golpes a las cosas** (`pz-world-states/src/swing.rs`): puertas, ventanas, barricadas, lo construido y los árboles.
+  Antes un hacha los atravesaba y talar no hacía nada. Cuántas ramas deja un árbol es aproximado.
+- **Experiencia de combate y avisos de Lua**: `OnWeaponHitCharacter`, `OnWeaponHitXp`, `OnWeaponHitTree`, `OnZombieDead` y
+  `OnCharacterDeath`. Los zombis no viven como objetos de Lua: `zombies_at_hand.rs` les presta uno mientras dura el aviso.
+- **Unas 350 funciones de Lua que faltaban**, de objetos, casillas, personaje, cadáveres, sprites y vehículos. De cada una
+  se sabe la forma por las listas públicas de la API; lo que hacen por dentro lo hemos escrito nosotros.
+
 ## El launcher
 
 Vive en `launcher/`, con su propio `Cargo.toml`, y usa GPUI. No comparte código con el motor: lo arranca como otro
@@ -302,4 +328,5 @@ usa otro motor y `CUARENTENA_PAGINA` abre en otra página.
 1. **Jugarlo en Windows con el juego instalado** y mandar `registros\ultimo.log` entero. Es lo que más falta: dirá qué se
    rompe de verdad, cuántos fotogramas da y si DLSS se enciende.
 2. Arreglar lo que salga ahí, empezando por lo que impida jugar.
-3. Los animales vivos y el multijugador.
+3. El multijugador, las escaleras de mano de la 42.23 y las funciones de Lua que siguen sin estar (historias al azar,
+   refugios, el editor de escenas y las herramientas de depuración).

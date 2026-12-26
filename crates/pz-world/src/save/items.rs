@@ -17,33 +17,28 @@ use std::collections::HashMap;
 /// The `Moveable.ReadFromWorldSprite` properties of every `IsMoveAble`
 /// sprite, for [`pz_inventory::factory::ScriptItems::world_sprites`].
 pub fn moveable_sprites(m: &IsoSpriteManager) -> HashMap<String, WorldSpriteInfo> {
-    let mut out = HashMap::new();
-    for (name, &idx) in &m.named_map {
-        let s = &m.sprites[idx];
-        if !m.has_prop(s, "IsMoveAble") {
-            continue;
-        }
-        let prop = |p: &str| m.prop(s, p).map(str::to_string);
-        let sprite_grid = s.sprite_grid.map(|g| {
-            let g = &m.grids[g];
-            let index = g
-                .sprites
-                .iter()
-                .position(|&x| x == Some(idx))
-                .map_or(-1, |i| i as i32);
-            (index, g.sprites.len() as i32)
-        });
-        out.insert(
-            name.clone(),
-            WorldSpriteInfo {
-                custom_item: prop("CustomItem"),
-                pick_up_weight: prop("PickUpWeight").and_then(|w| w.trim().parse().ok()),
-                custom_name: prop("CustomName"),
-                group_name: prop("GroupName"),
-                sprite_grid,
-                force_single_item: m.has_prop(s, "ForceSingleItem"),
-            },
-        );
+    m.named_map.keys().filter_map(|name| Some((name.clone(), moveable_sprite(m, name)?))).collect()
+}
+
+/// The same of one sprite: `None` for what cannot be moved.
+pub fn moveable_sprite(m: &IsoSpriteManager, name: &str) -> Option<WorldSpriteInfo> {
+    let idx = *m.named_map.get(name)?;
+    let s = &m.sprites[idx];
+    if !m.has_prop(s, "IsMoveAble") {
+        return None;
     }
-    out
+    let prop = |p: &str| m.prop(s, p).map(str::to_string);
+    let sprite_grid = s.sprite_grid.map(|g| {
+        let g = &m.grids[g];
+        let index = g.sprites.iter().position(|&x| x == Some(idx)).map_or(-1, |i| i as i32);
+        (index, g.sprites.len() as i32)
+    });
+    Some(WorldSpriteInfo {
+        custom_item: prop("CustomItem"),
+        pick_up_weight: prop("PickUpWeight").and_then(|w| w.trim().parse().ok()),
+        custom_name: prop("CustomName"),
+        group_name: prop("GroupName"),
+        sprite_grid,
+        force_single_item: m.has_prop(s, "ForceSingleItem"),
+    })
 }

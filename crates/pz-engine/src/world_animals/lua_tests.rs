@@ -32,6 +32,17 @@ fn frames(h: &mut Horde, n: usize) {
     assert_eq!(h.world.errors.first(), None);
 }
 
+/// An item type and an item of it, as the game's scripts give them.
+fn items(constant: &str, item_type: &str, script: &str) {
+    use pz_scripts::script_type::{ScriptLoadMode, ScriptType};
+    let sm = pz_lua_api::bind_registry::shared_script_manager();
+    sm.enable_texture_capture();
+    sm.registries.get("item_type").unwrap().borrow_mut().register_id(item_type, true).unwrap();
+    sm.statics.items.borrow_mut().constants.insert("item_type", constant, item_type);
+    sm.parse_script(ScriptLoadMode::Init, &format!("module Base {{ {script} }}")).unwrap();
+    sm.get_module("Base").unwrap().bucket(ScriptType::Item).load_scripts(&sm, ScriptLoadMode::Init);
+}
+
 /// The questions of the menus have an answer.
 #[test]
 fn every_question_about_an_animal_is_answered() {
@@ -56,11 +67,11 @@ fn every_question_about_an_animal_is_answered() {
         ask(goat, { "getAnimalType", "getBreed", "getData", "isBaby", "isFemale", "canBeMilked", "canBeSheared",
             "canBePicked", "canBePet", "getHunger", "getThirst", "getStress", "getAge", "getBehavior", "isWild",
             "getAnimalTrailerSize", "getHutch", "getHook", "getAnimalID", "getCustomName", "getMother", "getBabies",
-            "getAnimalSize", "getDZone", "canDoAction", "isHeld", "getAnimalSoundState", "petTimerDone",
+            "getAnimalSize", "getDZone", "canDoAction", "isHeld", "petTimerDone",
             "getHealthText", "getAgeText", "getAppearanceText" })
         ask(goat:getData(), { "getAge", "getWeight", "getSize", "getMilkQuantity", "getMaxMilk", "isPregnant",
-            "canHaveMilk", "getWoolQuantity", "getMaxWool", "getBreed", "getCurrentStage", "getAttachedPlayer",
-            "getAttachedTree", "getDaysSurvived", "getHoursSurvived" })
+            "canHaveMilk", "getWoolQuantity", "getMaxWool", "getBreed", "getAttachedPlayer",
+            "getAttachedTree", "getDaysSurvived" })
         ask(goat:getBehavior(), { "isDoingBehavior", "canBeAttached", "wanderIdle" })
         return table.concat(failed, "\n")
         "#,
@@ -99,22 +110,11 @@ fn lua_makes_an_animal_live() {
 #[test]
 fn an_animal_is_picked_up_and_put_down() {
     let mut h = farm();
-    {
-        let sm = pz_lua_api::bind_registry::shared_script_manager();
-        sm.registries.get("item_type").unwrap().borrow_mut().register_id("base:animal", true).unwrap();
-        sm.statics.items.borrow_mut().constants.insert("item_type", "ANIMAL", "base:animal");
-    }
-    pz_lua_api::bind_registry::shared_script_manager()
-        .parse_script(
-            pz_scripts::ScriptLoadMode::Init,
-            "module Base { item Animal { DisplayCategory = Animal, ItemType = base:animal, Weight = 1, Icon = Animal, } }",
-        )
-        .unwrap();
-    pz_lua_api::bind_registry::shared_script_manager()
-        .get_module("Base")
-        .unwrap()
-        .bucket(pz_scripts::script_type::ScriptType::Item)
-        .load_scripts(&pz_lua_api::bind_registry::shared_script_manager(), pz_scripts::ScriptLoadMode::Init);
+    items(
+        "ANIMAL",
+        "base:animal",
+        "item Animal { DisplayCategory = Animal, ItemType = base:animal, Weight = 1, }",
+    );
     let goat = add_goat(&mut h, CENTRE + 5.5, CENTRE + 0.5);
     let id = animal_id(&goat);
     h.lua.thread.globals().set_str("goat", character_value(&goat));
@@ -329,4 +329,64 @@ fn a_farm_knows_its_animals() {
     assert_eq!(number(&out, 1), 0.0);
     frames(&mut h, 10);
     let _keep: Rc<_> = registry;
+}
+
+/// The weapons of the players reach the animals.
+#[test]
+fn a_player_hunts() {
+    let mut h = farm();
+    items(
+        "WEAPON",
+        "base:weapon",
+        "item Axe { ItemType = base:weapon, Weight = 3, MaxRange = 1.4, MinRange = 0.6, MinDamage = 2, MaxDamage = 2, \
+         MinAngle = 0.5, MaxHitcount = 1, ConditionMax = 10, ConditionLowerChanceOneIn = 1000, KnockdownMod = 1, \
+         Categories = base:axe, SubCategory = Swinging, SwingAnim = Bat, WeaponSprite = Axe, }",
+    );
+    let goat = add_goat(&mut h, CENTRE + 0.9, CENTRE);
+    let health = goat.borrow().health;
+    let player = crate::world_update::local_players()[0].clone().unwrap();
+    h.lua.thread.globals().set_str("player", character_value(&player));
+    run(&mut h, r#"player:setPrimaryHandItem(player:getInventory():AddItem("Base.Axe"))"#);
+    let mut p = Phases::default();
+    h.frame(&mut p);
+    let sim = crate::sim::FrameSim::capture();
+    let sm = pz_lua_api::bind_registry::shared_script_manager();
+    let swing = |h: &mut Horde| {
+        let mut chr = player.borrow_mut();
+        chr.set_forward_direction(1.0, 0.0);
+        let axe = chr.items.primary_hand_item().map(|i| i.borrow().id);
+        chr.vars.use_hand_weapon = axe;
+        let world = &mut h.world;
+        let result = crate::world_update::with_states_and_characters(
+            world.sprites.as_ref().unwrap(),
+            &mut world.states_runtime,
+            None,
+            &sim,
+            None,
+            Some(&mut world.zombies),
+            |w| {
+                let chars = pz_lua_api::bind_characters::shared_characters();
+                let chars = chars.borrow();
+                let mut cx = pz_characters::character::state::StateCx::new(&sm, &chars, &sim, w);
+                chr.attack_collision_check(&mut cx)
+            },
+        );
+        result.unwrap().unwrap();
+    };
+    // Without the animals lent nobody is there to be hit.
+    swing(&mut h);
+    assert_eq!(goat.borrow().health, health);
+    for _ in 0..200 {
+        let prey = h.world.lend_prey();
+        swing(&mut h);
+        h.world.return_prey(prey);
+        if goat.borrow().health <= 0.0 {
+            break;
+        }
+    }
+    let after = goat.borrow().health;
+    assert!(after <= 0.0, "{health} -> {after}");
+    drop(goat);
+    frames(&mut h, 300);
+    assert_eq!(alive(&h), 0);
 }

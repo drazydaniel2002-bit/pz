@@ -45,3 +45,27 @@ fn a_character_can_be_moved_and_looks_where_it_is_told() {
     .unwrap();
     assert_eq!((player.borrow().vars.x, player.borrow().vars.y), (51.5, 60.5));
 }
+
+#[test]
+fn what_the_menus_ask_of_a_character_has_an_answer() {
+    let (mut thread, player, _) = setup_with(ScriptManager::new());
+    crate::bind_leftovers::register(&mut thread);
+    run(
+        &mut thread,
+        r#"
+        assert(not player:isDriving())
+        player:setAuthorizeShoveStomp(false)
+        player:setAuthorizeMeleeAction(false)
+        assert(not player:isAuthorizeMeleeAction())
+        player:setAuthorizeMeleeAction(true)
+        assert(player:isAuthorizeMeleeAction())
+        assert(player:getClimbLadder() == nil)
+        player:resetHairGrowingTime()
+        assert(IsoUtils.DistanceTo(0, 0, 3, 4) == 5)
+        assert(IsoUtils.DistanceToSquared(0, 0, 0, 1, 2, 2) == 9)
+        assert(IsoPlayer.getAllSavedPlayers():isEmpty())
+        "#,
+    )
+    .unwrap();
+    assert!(!player.borrow().is_dead());
+}

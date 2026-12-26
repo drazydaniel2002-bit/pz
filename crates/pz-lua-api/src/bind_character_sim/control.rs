@@ -28,7 +28,7 @@ fn object_xy(c: &mut NativeCall<'_>, i: usize) -> LuaResult<Option<(f32, f32)>> 
     if obj.is_nil() {
         return Ok(None);
     }
-    let mut get = |t: &mut Thread, name: &str| -> LuaResult<f32> {
+    let get = |t: &mut Thread, name: &str| -> LuaResult<f32> {
         let f = t.table_get(&obj, &Value::str(name))?;
         if f.is_nil() {
             return Err(LuaError::runtime(format!(

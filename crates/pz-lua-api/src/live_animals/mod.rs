@@ -332,6 +332,17 @@ impl LiveAnimals {
         ids
     }
 
+    /// After a fault in what had them: the ones still in `list` go back to
+    /// their cells, and who is nowhere is no longer alive.
+    pub fn call_back(&self, list: &mut CharacterList<LuaItem>) {
+        let ids = self.lent_ids();
+        if ids.is_empty() {
+            return;
+        }
+        self.take_back(list, ids);
+        self.live.borrow_mut().retain(|a| a.try_borrow().is_ok_and(|a| a.is_animal()));
+    }
+
     /// Takes the animals back out of `list`; the ids of the ones that are
     /// not there any more.
     pub fn take_back(&self, list: &mut CharacterList<LuaItem>, ids: Vec<i32>) -> Vec<i32> {

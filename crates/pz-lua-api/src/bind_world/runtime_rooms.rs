@@ -13,6 +13,11 @@ pub(super) fn building(room: RoomIdx) -> LuaResult<Value> {
     grid(|g| Ok(opt(g.room_defs[room.0 as usize].building.map(Key::IsoBuilding))))
 }
 
+/// The Lua object of a building.
+pub(super) fn building_value(index: BuildingIdx) -> LuaResult<Value> {
+    Ok(opt(Some(Key::IsoBuilding(index))))
+}
+
 fn room_arg(c: &NativeCall<'_>) -> LuaResult<RoomIdx> {
     match key_of(&c.arg(0))? {
         Key::IsoRoom(room) => Ok(room),
@@ -34,6 +39,22 @@ pub(super) fn register(thread: &mut Thread) {
     get(&room, "getName", |c| {
         let room = room_arg(c)?;
         grid(|g| Ok(Value::str(&g.room_defs[room.0 as usize].name)))
+    });
+
+    // The loaded squares of the room.
+    get(&room, "getSquares", |c| {
+        let room = room_arg(c)?;
+        let (level, rects) = grid(|g| {
+            let def = &g.room_defs[room.0 as usize];
+            Ok((def.level, def.rects.clone()))
+        })?;
+        let mut squares = Vec::new();
+        for r in rects {
+            for y in r.y..r.y + r.h {
+                squares.extend((r.x..r.x + r.w).map(|x| square_value(x, y, level)).filter(|v| !v.is_nil()));
+            }
+        }
+        Ok(crate::bind_java_util::list_value(squares))
     });
 
     let building = expose_class(thread, "zombie.iso.areas.IsoBuilding", Some("java.lang.Object"));

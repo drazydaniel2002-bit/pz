@@ -360,13 +360,30 @@ impl Thread {
             from_lua: false,
             restore_top: false,
         });
-        let r = {
+        let (depth, level, pcalls, current) = (self.frames.len(), self.exec_level, self.forgive.pcalls, self.current.clone());
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut call = NativeCall {
-                thread: self,
+                thread: &mut *self,
                 base: local_base,
                 nargs,
             };
             (f.f)(&mut call)
+        }));
+        let r = match ran {
+            Ok(r) => r,
+            // A fault of the engine in one function is an error of that
+            // call, like an exception of the original's, not the game's end.
+            Err(panic) => {
+                if !Rc::ptr_eq(&self.current, &current) {
+                    self.switch_to(&current);
+                }
+                self.frames.truncate(depth);
+                self.exec_level = level;
+                self.forgive.pcalls = pcalls;
+                let why = panic.downcast_ref::<String>().map(String::as_str)
+                    .or_else(|| panic.downcast_ref::<&str>().copied()).unwrap_or("?");
+                Err(LuaError::runtime(format!("Cuarentena: fallo del motor en {}: {why}", f.name)))
+            }
         };
         let n = match r {
             Ok(n) => n,

@@ -1,0 +1,219 @@
+//! Zombies seen from Lua.
+//!
+//! The engine keeps its zombies in a plain list so that a horde can be
+//! updated on several cores; the other characters live in shared cells, and
+//! a Lua object needs one. While the engine runs Lua it puts its list "at
+//! hand" ([`with`]). A zombie Lua asks about is swapped into a cell of its
+//! own and swapped back when that call ends, so the list never changes order
+//! and a horde that Lua does not look at costs nothing.
+//!
+//! The Lua object of a zombie stays the same for as long as the zombie is in
+//! the list. One that Lua kept after its zombie left answers as a dead body
+//! without a square.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use pz_characters::character::CharacterKind;
+use pz_characters::CharacterList;
+use pz_kahlua::Value;
+
+use crate::bind_character_sim::{character_value, forget_character, LuaGameCharacter, LuaGameCharacterRef};
+use crate::bind_characters::LuaItem;
+
+/// Cells kept for zombies nobody is looking at.
+const SPARE: usize = 256;
+
+#[derive(Default)]
+struct Hand {
+    list: CharacterList<LuaItem>,
+    /// Zombies whose body is in their cell now: (place in the list, id).
+    out: Vec<(usize, i32)>,
+}
+
+thread_local! {
+    static HAND: RefCell<Option<Hand>> = const { RefCell::new(None) };
+    static CELLS: RefCell<HashMap<i32, LuaGameCharacterRef>> = RefCell::new(HashMap::new());
+}
+
+fn blank(id: i32) -> LuaGameCharacter {
+    let sm = crate::bind_registry::shared_script_manager();
+    let mut c = LuaGameCharacter::new(&sm, CharacterKind::Zombie);
+    c.id = id;
+    c.health = 0.0;
+    c
+}
+
+/// Runs `f`, which runs Lua, with `zombies` at hand. Nested calls see an
+/// empty list, as their caller already lent it.
+pub fn with<R>(zombies: &mut CharacterList<LuaItem>, f: impl FnOnce() -> R) -> R {
+    /// Gives the list back even if `f` unwinds.
+    struct Back<'a> {
+        zombies: &'a mut CharacterList<LuaItem>,
+        outer: Option<Hand>,
+    }
+    impl Drop for Back<'_> {
+        fn drop(&mut self) {
+            let hand = HAND.with(|h| std::mem::replace(&mut *h.borrow_mut(), self.outer.take()));
+            let Some(mut hand) = hand else { return };
+            for (at, id) in hand.out.drain(..) {
+                let cell = CELLS.with(|c| c.borrow().get(&id).cloned());
+                if let Some(cell) = cell {
+                    if let Ok(mut body) = cell.try_borrow_mut() {
+                        std::mem::swap(&mut *body, &mut *hand.list[at]);
+                    }
+                }
+            }
+            // Zombies added while the list was away go after the others.
+            hand.list.append(self.zombies);
+            *self.zombies = hand.list;
+            tidy(self.zombies);
+        }
+    }
+    let hand = Hand { list: std::mem::take(zombies), out: Vec::new() };
+    let outer = HAND.with(|h| h.borrow_mut().replace(hand));
+    let back = Back { zombies, outer };
+    let r = f();
+    drop(back);
+    r
+}
+
+/// Forgets the cells of zombies that are gone once there are many.
+fn tidy(zombies: &CharacterList<LuaItem>) {
+    let many = CELLS.with(|c| c.borrow().len() > SPARE);
+    if !many {
+        return;
+    }
+    let alive: std::collections::HashSet<i32> = zombies.iter().map(|z| z.id).collect();
+    let gone: Vec<LuaGameCharacterRef> = CELLS.with(|c| {
+        let mut cells = c.borrow_mut();
+        let ids: Vec<i32> = cells.keys().copied().filter(|id| !alive.contains(id)).collect();
+        ids.iter().filter_map(|id| cells.remove(id)).collect()
+    });
+    gone.iter().for_each(forget_character);
+}
+
+/// Forgets every zombie (the world closed).
+pub fn clear() {
+    CELLS.with(|c| c.borrow_mut().clear());
+}
+
+fn take_out(at: usize, id: i32) -> Option<LuaGameCharacterRef> {
+    let known = CELLS.with(|c| c.borrow().get(&id).cloned());
+    let cell = known.unwrap_or_else(|| {
+        let cell = Rc::new(RefCell::new(blank(id)));
+        CELLS.with(|c| c.borrow_mut().insert(id, cell.clone()));
+        cell
+    });
+    HAND.with(|h| {
+        let mut h = h.borrow_mut();
+        let hand = h.as_mut()?;
+        if !hand.out.iter().any(|(a, _)| *a == at) {
+            let mut body = cell.try_borrow_mut().ok()?;
+            std::mem::swap(&mut *body, &mut *hand.list[at]);
+            // What stands in for it in the list still says who it is.
+            hand.list[at].id = id;
+            hand.out.push((at, id));
+        }
+        Some(())
+    })?;
+    Some(cell)
+}
+
+/// The places of the zombies `keep` chooses. Those already in Lua's hands
+/// are asked in their cell.
+fn places(keep: impl Fn(&LuaGameCharacter) -> bool) -> Vec<(usize, i32)> {
+    HAND.with(|h| {
+        let h = h.borrow();
+        let Some(hand) = h.as_ref() else { return Vec::new() };
+        let out: HashMap<usize, i32> = hand.out.iter().copied().collect();
+        hand.list
+            .iter()
+            .enumerate()
+            .filter(|(at, z)| match out.get(at) {
+                None => z.is_zombie() && keep(z),
+                Some(id) => CELLS.with(|c| {
+                    c.borrow().get(id).is_some_and(|cell| cell.try_borrow().is_ok_and(|z| keep(&z)))
+                }),
+            })
+            .map(|(at, z)| (at, z.id))
+            .collect()
+    })
+}
+
+fn values(places: Vec<(usize, i32)>) -> Vec<Value> {
+    places.into_iter().filter_map(|(at, id)| take_out(at, id)).map(|cell| character_value(&cell)).collect()
+}
+
+/// `IsoCell.getZombieList()`: every zombie of the cell.
+pub fn all() -> Vec<Value> {
+    values(places(|_| true))
+}
+
+/// The zombies whose square is `(x, y, z)`.
+pub fn on_square(x: i32, y: i32, z: i32) -> Vec<Value> {
+    values(places(|c| c.path.current_square == Some((x, y, z))))
+}
+
+/// The Lua object of zombie `id`, if it is at hand.
+pub fn by_id(id: i32) -> Option<Value> {
+    values(places(|c| c.id == id)).into_iter().next()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn horde(ids: &[i32]) -> CharacterList<LuaItem> {
+        ids.iter()
+            .map(|&id| {
+                let mut z = blank(id);
+                z.health = 1.0;
+                z.path.current_square = Some((id, 0, 0));
+                Box::new(z)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_zombie_goes_to_lua_and_comes_back_changed() {
+        let mut zombies = horde(&[7, 8, 9]);
+        let first = with(&mut zombies, || {
+            assert_eq!(all().len(), 3);
+            let v = by_id(8).unwrap();
+            assert!(on_square(8, 0, 0)[0].raw_equals(&v));
+            crate::bind_character_sim::chr_from_value(&v).unwrap().borrow_mut().health = 0.25;
+            v
+        });
+        assert_eq!(zombies.iter().map(|z| z.id).collect::<Vec<_>>(), [7, 8, 9]);
+        assert_eq!(zombies[1].health, 0.25);
+        let second = with(&mut zombies, || by_id(8).unwrap());
+        assert!(first.raw_equals(&second), "the same zombie is the same object");
+        // Nothing is at hand outside.
+        assert!(by_id(8).is_none());
+    }
+
+    #[test]
+    fn a_zombie_that_left_reads_as_dead() {
+        let mut zombies = horde(&[7]);
+        let kept = with(&mut zombies, || by_id(7).unwrap());
+        zombies.clear();
+        let cell = crate::bind_character_sim::chr_from_value(&kept).unwrap();
+        assert_eq!(cell.borrow().health, 0.0);
+        assert_eq!(cell.borrow().path.current_square, None);
+    }
+
+    #[test]
+    fn the_list_comes_back_when_lua_fails() {
+        let mut zombies = horde(&[1, 2]);
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            with(&mut zombies, || {
+                by_id(2).unwrap();
+                panic!("x")
+            })
+        }));
+        assert!(r.is_err());
+        assert_eq!(zombies[1].health, 1.0);
+    }
+}

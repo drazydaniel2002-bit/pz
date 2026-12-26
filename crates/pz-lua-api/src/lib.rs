@@ -38,6 +38,7 @@ pub mod bind_date;
 pub mod bind_designation;
 pub mod bind_credits;
 pub mod bind_debug;
+mod bind_leftovers;
 pub mod bind_line_drawer;
 pub mod bind_climate;
 pub mod bind_puddles;
@@ -165,6 +166,7 @@ pub mod world_save;
 pub mod world_mannequins;
 pub mod character_dressup;
 pub mod zombie_inventory;
+pub mod zombies_at_hand;
 pub mod timed_actions;
 pub mod worldmap;
 
@@ -441,6 +443,7 @@ pub fn register_all(mgr: &mut LuaManager) {
         bind_game_window::register(&mut mgr.thread, jar.as_ref(), &cache);
     }
     bind_everyday_globals::register(mgr);
+    bind_leftovers::register(&mut mgr.thread);
     bind_ui::install_event_sink(mgr.events.clone());
     bind_character_sim::install_event_sink(sink.clone());
     chat::install_event_sink(sink.clone());
