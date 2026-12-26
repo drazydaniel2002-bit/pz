@@ -621,7 +621,8 @@ impl Gpu {
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
                 visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+                // Read as numbers: OpenGL only compares a depth texture.
+                ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
                 count: None,
             }],
         });
@@ -3463,7 +3464,9 @@ fn one_pixel(rgba: [u8; 4]) -> Upload {
 fn device_descriptor(adapter: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'static> {
     let has = adapter.limits();
     let mut required_features = adapter.features() & (wgpu::Features::TEXTURE_COMPRESSION_BC | dynamic::Clock::features());
-    let mut required_limits = wgpu::Limits::downlevel_defaults().using_resolution(has.clone());
+    // An old card has none of what these say of compute and storage, and only
+    // the crowd uses it.
+    let mut required_limits = wgpu::Limits::downlevel_defaults().using_resolution(has.clone()).or_worse_values_from(&has);
     if let Some(textures) = crowd::textures(adapter.features(), &has) {
         required_features |= crowd::features();
         required_limits.max_binding_array_elements_per_shader_stage = textures + crowd::SAMPLERS;

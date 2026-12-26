@@ -55,7 +55,7 @@ fn fs_polygon(i: PolyOut) -> PolyFrag {
 
 @group(1) @binding(0) var tex: texture_2d<f32>;
 @group(1) @binding(1) var tex_sampler: sampler;
-@group(2) @binding(0) var depth_tex: texture_depth_2d;
+@group(2) @binding(0) var depth_tex: texture_2d<f32>;
 
 @vertex
 fn vs_blur(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -115,7 +115,7 @@ fn fs_blur(@builtin(position) frag: vec4<f32>) -> BlurFrag {
     let dims = vec2<f32>(textureDimensions(depth_tex));
     let texel = vec2<i32>(floor(fract(screen_uv) * dims));
     var o: BlurFrag;
-    o.depth = textureLoad(depth_tex, texel, 0);
+    o.depth = textureLoad(depth_tex, texel, 0).r;
     o.colour = vec4<f32>(0.0, 0.0, 0.0, alpha * (BASE_OPACITY * opacity_scale));
     _ = spread;
     return o;

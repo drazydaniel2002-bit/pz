@@ -10,7 +10,7 @@ fn fs_atlas(in: VsOut) -> DepthOut {
     let size = vec2<f32>(textureDimensions(chunk_depth));
     let uv = fract(in.uv);
     let t = vec2<i32>(clamp(floor(uv * size), vec2<f32>(0.0), size - 1.0));
-    let d = textureLoad(chunk_depth, t, 0);
+    let d = textureLoad(chunk_depth, t, 0).r;
     if (!(texel.a * d > 0.0)) {
         discard;
     }
