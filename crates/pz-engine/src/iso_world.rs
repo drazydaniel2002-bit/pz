@@ -1117,6 +1117,12 @@ impl IsoWorld {
         if let (Some(streamer), Some(files)) = (&mut self.streamer, &self.files) {
             streamer.write_with(files.clone());
         }
+        // The dedicated tests load everything where it is asked for.
+        if let (Some(streamer), true) = (&mut self.streamer, self.streamer_time.is_some()) {
+            if let Err(error) = streamer.look_ahead() {
+                self.log_error(format!("the map is not read ahead: {error}"));
+            }
+        }
         set_cell(Some(IsoCell::default()));
         with_world(|w| {
             if let Some(items) = &self.items {

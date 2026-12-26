@@ -608,9 +608,9 @@ impl WorldRender {
                 }
             }
         }
+        self.infos.forget_chunks(&events.removed);
         for (wx, wy) in events.removed.drain(..) {
             self.world.remove_chunk(wx, wy);
-            self.infos.forget_chunk(wx, wy);
             self.lighting.remove_chunk(wx, wy);
             self.extras.on_chunk_removed(wx, wy);
             self.splashes.on_chunk_removed(wx, wy);

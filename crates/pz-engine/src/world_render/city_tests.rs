@@ -594,12 +594,21 @@ fn city_measure() {
         world.save_in_background();
         world.streamer.as_mut().unwrap().write_with(world.files.clone().unwrap());
     }
+    // `CITY_AHEAD=no` builds each row of the map once it is asked for.
+    if std::env::var_os("CITY_AHEAD").is_none() {
+        city.horde.world.streamer.as_mut().unwrap().look_ahead().unwrap();
+    }
     city.start_stuff();
     for _ in 0..60 {
         city.frame(0.0, 0.0);
     }
     for (name, speed, frames) in [("standing", 0.0, 120), ("running", 0.09, 300), ("driving", 0.4, 300)] {
         let mut times: Vec<FrameTime> = (0..frames).map(|_| city.frame(speed, 0.0)).collect();
+        if std::env::var_os("CITY_TRACE").is_some() {
+            for (i, t) in times.iter().enumerate() {
+                println!("trace {name} {i} {:?} {:?} {:?} {:?}", t.stuff, t.stream, t.update, t.render);
+            }
+        }
         report(name, &mut times);
     }
 }

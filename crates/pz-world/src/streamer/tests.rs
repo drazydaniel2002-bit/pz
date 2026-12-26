@@ -1094,3 +1094,53 @@ fn a_map_in_pieces_and_saves_in_background() {
     s.stop(&mut cell, &mut f.ctx());
     assert!(!s.is_busy() && cell.chunks.is_empty());
 }
+
+/// A player who walks or drives finds what comes next built, a step in each
+/// frame, and the same map as without that. Where they do not go nothing is
+/// built, nor what is in the disk.
+#[test]
+fn what_comes_next_is_built_before_it_is_asked_for() {
+    let mut f = Fixture::new();
+    let mut s = ChunkStreamer::new(1, 5);
+    s.look_ahead().unwrap();
+    let mut cell = IsoCell::default();
+    s.load_world(12, 12, &mut cell, &mut f.ctx());
+    let made = |f: &Fixture, what: &str| f.gen.0.iter().filter(|g| g.starts_with(what)).count();
+    let serve = Serve::JobsWithin(4, std::time::Duration::from_millis(3));
+    let settle = |s: &mut ChunkStreamer, p: PlayerPos, cell: &mut IsoCell, f: &mut Fixture| {
+        for i in 0.. {
+            s.update(&[Some(if i == 0 { p } else { PlayerPos::at(p.x, p.y) })], serve, cell, &mut f.ctx());
+            let quiet = !s.is_busy() && s.block.is_none() && !s.ahead.as_ref().unwrap().to_build;
+            if quiet {
+                return;
+            }
+            assert!(i < 100_000, "it never ends");
+            std::thread::yield_now();
+        }
+    };
+    // Standing still, nothing: nobody knows where they will go.
+    f.gen.0.clear();
+    settle(&mut s, PlayerPos::at(100.0, 100.0), &mut cell, &mut f);
+    assert_eq!(made(&f, "generate"), 0);
+    // A step to the east: columns 15 and 16 come next. 15 was made with 14,
+    // so there are three blocks to build, that nobody has asked for.
+    f.write_chunk(16, 10, 3);
+    f.write_chunk(16, 11, 3);
+    settle(&mut s, PlayerPos::moved(100.0, 100.0, 101.0, 100.0), &mut cell, &mut f);
+    assert_eq!((made(&f, "generate"), made(&f, "basements")), (2, 0), "{:?}", f.gen.0);
+    assert!(s.spare.iter().all(|c| c.wx <= 17));
+    assert_eq!(cell.chunks.len(), 25);
+    // Going there builds none of them again, and the disk is still first.
+    s.take_events();
+    for x in 102..=120 {
+        s.update(&[Some(PlayerPos::moved(x as f32 - 1.0, 100.0, x as f32, 100.0))], serve, &mut cell, &mut f.ctx());
+    }
+    settle(&mut s, PlayerPos::moved(119.0, 100.0, 120.0, 100.0), &mut cell, &mut f);
+    while s.is_busy() || s.pending_hand_offs() > 0 {
+        s.update(&[Some(PlayerPos::at(120.0, 100.0))], serve, &mut cell, &mut f.ctx());
+    }
+    assert_eq!(s.chunk_map(0).world_x, 15);
+    let hour = |x: i32, y: i32| cell.chunks[&(x, y)].saved.loot_respawn_hour;
+    assert_eq!((hour(16, 10), hour(16, 11), hour(16, 12), hour(17, 10)), (3, 3, 7, 7));
+    assert!(grid(&s, 0).iter().flatten().all(|c| cell.chunks.contains_key(&c.unwrap())));
+}

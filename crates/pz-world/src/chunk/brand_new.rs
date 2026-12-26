@@ -264,21 +264,37 @@ impl BrandNewBlock {
         env: &mut ChunkLoadEnv<'_>,
         mut gen: Option<&mut dyn BrandNewHook>,
     ) -> (IsoChunk, Vec<IsoChunk>) {
-        let BrandNewBlock { wanted, mut chunks } = self;
-        if let Some(g) = gen.as_deref_mut() {
+        let wanted = self.wanted;
+        let again: Option<&mut dyn BrandNewHook> = match &mut gen {
+            Some(g) => Some(&mut **g),
+            None => None,
+        };
+        let mut chunks = self.finish_unwanted(meta, env, again);
+        let i = chunks.iter().position(|c| (c.wx, c.wy) == wanted).expect("requested chunk");
+        let mut this = chunks.remove(i);
+        finish_brand_new(&mut this, meta, env, gen);
+        (this, chunks)
+    }
+
+    /// [`Self::finish`] when no chunk of it is wanted yet: the four of them,
+    /// without [`finish_brand_new`].
+    pub fn finish_unwanted(
+        self,
+        meta: &IsoMetaGrid,
+        env: &mut ChunkLoadEnv<'_>,
+        gen: Option<&mut dyn BrandNewHook>,
+    ) -> Vec<IsoChunk> {
+        let mut chunks = self.chunks;
+        if let Some(g) = gen {
             if g.do_worldgen() {
                 g.generate_chunks(&mut chunks, meta, env);
             }
         }
-        let mut this = chunks.chunks.remove(&wanted).expect("requested chunk");
-        finish_brand_new(&mut this, meta, env, gen);
-        let others = chunks
+        chunks
             .order
             .iter()
-            .filter(|&&k| k != wanted)
             .map(|k| chunks.chunks.remove(k).expect("cached chunk"))
-            .collect();
-        (this, others)
+            .collect()
     }
 
     /// The chunks loaded so far, of a block nobody wants any more.

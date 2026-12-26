@@ -162,12 +162,16 @@ impl RenderInfos {
             .insert((wx, wy, min), xy);
     }
 
-    /// Forgets every object of chunk `(wx, wy)` (the chunk was unloaded).
-    pub fn forget_chunk(&self, wx: i32, wy: i32) {
+    /// Forgets every object of `chunks` (they were unloaded).
+    pub fn forget_chunks(&self, chunks: &[(i32, i32)]) {
+        if chunks.is_empty() {
+            return;
+        }
+        let gone: rustc_hash::FxHashSet<_> = chunks.iter().copied().collect();
         for p in &self.players {
             p.borrow_mut()
                 .squares
-                .retain(|[x, y, _], _| x.div_euclid(8) != wx || y.div_euclid(8) != wy);
+                .retain(|[x, y, _], _| !gone.contains(&(x.div_euclid(8), y.div_euclid(8))));
         }
     }
 }
@@ -202,7 +206,7 @@ mod tests {
         assert_eq!(infos.get(0, [3, 4, 0], 2, 8), ObjectRenderInfo::new(8));
         assert_eq!(infos.get(1, [3, 4, 0], 2, 7).layer, Layer::None);
         assert_eq!(infos.get(0, [3, 4, 0], 0, u32::MAX).render_width, 0.0);
-        infos.forget_chunk(0, 0);
+        infos.forget_chunks(&[(0, 0), (5, 5)]);
         assert_eq!(infos.get(0, [3, 4, 0], 2, 7), ObjectRenderInfo::new(7));
     }
 

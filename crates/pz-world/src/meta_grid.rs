@@ -97,13 +97,9 @@ impl IsoMetaChunk {
         for &idx in &self.rooms {
             let room = &rooms[idx.0 as usize];
             let b = room.building.ok_or("NullPointerException")?;
-            if buildings[b.0 as usize].max_level(rooms) < 0 {
-                continue;
-            }
-            for rr in &room.rects {
-                if rr.x - 1 > x || rr.y - 1 > y || x > rr.get_x2() || y > rr.get_y2() {
-                    continue;
-                }
+            let here = room.rects.iter().any(|rr| rr.x - 1 <= x && rr.y - 1 <= y && x <= rr.get_x2() && y <= rr.get_y2());
+            // The level is asked last: it looks at every room of the building.
+            if here && buildings[b.0 as usize].max_level(rooms) >= 0 {
                 return Ok(Some(b));
             }
         }

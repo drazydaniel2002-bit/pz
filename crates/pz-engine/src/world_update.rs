@@ -890,11 +890,9 @@ impl IsoWorld {
     /// `WorldStreamer` thread.
     pub fn process_chunk_pos(&mut self, lua: &mut LuaManager) {
         let players = player_positions();
-        let serve = match self.streamer_time {
-            Some(time) => Serve::JobsWithin(STREAMER_JOBS_PER_FRAME, time),
-            None => Serve::Jobs(STREAMER_JOBS_PER_FRAME),
-        };
+        let time = self.streamer_time;
         self.with_stream(|s, cell, ctx| {
+            let start = std::time::Instant::now();
             for (n, p) in players.iter().enumerate().take(s.num_players()) {
                 if let Some(p) = p {
                     if !s.chunk_map(n).ignore {
@@ -902,6 +900,11 @@ impl IsoWorld {
                     }
                 }
             }
+            // Taking a row out of the map is part of the frame's share.
+            let serve = match time {
+                Some(time) => Serve::JobsWithin(STREAMER_JOBS_PER_FRAME, time.saturating_sub(start.elapsed())),
+                None => Serve::Jobs(STREAMER_JOBS_PER_FRAME),
+            };
             s.serve(&players, serve, ctx);
         });
         if let Err(error) = self.activate_streamed_chunks(lua) {

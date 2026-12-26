@@ -240,7 +240,7 @@ pub enum StreamEvent {
 }
 
 /// How many rows of the map the spare chunks may fill.
-const SPARE_ROWS: usize = 4;
+const SPARE_ROWS: usize = 6;
 
 /// How many streamer loop iterations one [`ChunkStreamer::update`] runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -420,10 +420,10 @@ fn brand_new_env<'r, 'a: 'r>(
     (ctx.meta, env, brand_new_hook(&mut ctx.brand_new))
 }
 
-/// A brand new chunk being built.
+/// Brand new chunks being built.
 struct Block {
-    id: ChunkId,
-    source: ChunkSource,
+    /// The one asked for. `None` if they are for later.
+    wanted: Option<(ChunkId, ChunkSource)>,
     chunks: BrandNewBlock,
 }
 
@@ -480,10 +480,14 @@ pub struct ChunkStreamer {
     block: Option<Block>,
     /// Whether a job may do so ([`Serve::JobsWithin`]).
     by_pieces: bool,
+    /// Whether the last call was one of those: a frame that is short of time.
+    in_a_hurry: bool,
     /// The open map files.
     lots: LotCache,
     /// The thread that writes the chunks, if the game does not wait for it.
     files: Option<Arc<pz_jobs::files::Files>>,
+    /// What is done before it is asked for ([`Self::look_ahead`]).
+    ahead: Option<ahead::LookAhead>,
     events: Vec<StreamEvent>,
 }
 
@@ -514,8 +518,10 @@ impl ChunkStreamer {
             spare: VecDeque::new(),
             block: None,
             by_pieces: false,
+            in_a_hurry: false,
             lots: LotCache::default(),
             files: None,
+            ahead: None,
             events: Vec::new(),
         }
     }
@@ -526,6 +532,15 @@ impl ChunkStreamer {
     /// what fails is in `files` alone.
     pub fn write_with(&mut self, files: Arc<pz_jobs::files::Files>) {
         self.files = Some(files);
+    }
+
+    /// From now on, what [`Serve::JobsWithin`] loads is prepared before the
+    /// players get there: its files are read by another thread, and its brand
+    /// new chunks are built when there is nothing else to do, a step in each
+    /// call.
+    pub fn look_ahead(&mut self) -> std::io::Result<()> {
+        self.ahead = Some(ahead::LookAhead::new()?);
+        Ok(())
     }
 
     /// Enable before loading a world. Ordinary callers retain the historical
@@ -632,7 +647,8 @@ impl ChunkStreamer {
 
     /// `WorldStreamer.isBusy()` (single player): jobs are waiting.
     pub fn is_busy(&self) -> bool {
-        !self.job_queue.is_empty() || !self.job_list.is_empty() || self.block.is_some()
+        let building = self.block.as_ref().is_some_and(|b| b.wanted.is_some());
+        !self.job_queue.is_empty() || !self.job_list.is_empty() || building
     }
 
     /// Chunks waiting in `ChunkSaveWorker.toSaveQueue`.
@@ -1013,7 +1029,8 @@ impl ChunkStreamer {
     /// One `WorldStreamer.threadLoop()` iteration (single player). Returns
     /// whether it had a job or a save to do.
     fn thread_loop(&mut self, players: &[Option<PlayerPos>], ctx: &mut StreamCtx<'_>) -> bool {
-        if self.block.is_some() {
+        // One that is for later can wait ([`Self::build_ahead`]).
+        if self.block.is_some() && (!self.by_pieces || self.is_busy()) {
             self.build_block(ctx);
             return true;
         }
@@ -1045,7 +1062,15 @@ impl ChunkStreamer {
                 let (ra, rb) = (&records[a], &records[b]);
                 compare_chunks(&targets, (ra.wx, ra.wy), (rb.wx, rb.wy))
             });
-            self.job_list.pop()
+            // Not one whose file is on its way, if there is another: the
+            // game would wait for the disk.
+            let ready = |id: &ChunkId| {
+                let r = &records[id];
+                self.ahead.as_ref().is_none_or(|a| !a.is_reading(&chunk_path(ctx.save_dir, r.wx, r.wy)))
+            };
+            let i = if self.by_pieces { self.job_list.iter().rposition(ready) } else { self.job_list.len().checked_sub(1) };
+            let Some(i) = i else { return false };
+            Some(self.job_list.remove(i))
         };
         let about = next.map(|id| (self.records[&id].wx, self.records[&id].wy));
         let saved = self.save_worker_update(about, ctx);
@@ -1201,7 +1226,7 @@ impl ChunkStreamer {
             Some(c) => c,
             None => {
                 let Some(i) = self.spare.iter().position(|c| (c.wx, c.wy) == (wx, wy)) else {
-                    self.block = Some(Block { id, source, chunks: BrandNewBlock::new(wx, wy) });
+                    self.block = Some(Block { wanted: Some((id, source)), chunks: BrandNewBlock::new(wx, wy) });
                     self.build_block(ctx);
                     return;
                 };
@@ -1225,7 +1250,13 @@ impl ChunkStreamer {
                 return;
             }
         }
-        let (chunk, others) = block.chunks.finish(meta, &mut env, hook);
+        let (wanted, others) = match block.wanted {
+            Some((id, source)) => {
+                let (chunk, others) = block.chunks.finish(meta, &mut env, hook);
+                (Some((id, source, chunk)), others)
+            }
+            None => (None, block.chunks.finish_unwanted(meta, &mut env, hook)),
+        };
         for other in others {
             let at = (other.wx, other.wy);
             let known = self.spare.iter().any(|c| (c.wx, c.wy) == at)
@@ -1240,7 +1271,45 @@ impl ChunkStreamer {
         while self.spare.len() > keep {
             self.retired_chunks.extend(self.spare.pop_front());
         }
-        self.serve_chunk(block.id, block.source, chunk, ctx);
+        if let Some((id, source, chunk)) = wanted {
+            self.serve_chunk(id, source, chunk, ctx);
+        }
+    }
+
+    /// A step of the brand new chunks that the players will want next, if
+    /// there is nothing else to do. Whether there was one.
+    fn build_ahead(&mut self, ctx: &mut StreamCtx<'_>) -> bool {
+        if self.is_busy() || !self.save_queue.is_empty() {
+            return false;
+        }
+        if self.block.is_some() {
+            self.build_block(ctx);
+            return true;
+        }
+        let Some(ahead) = self.ahead.as_mut().filter(|a| a.to_build) else { return false };
+        // Those the players left behind make room.
+        let half = self.width / 2;
+        let maps = &self.maps;
+        let far = |c: &IsoChunk| {
+            let reach = half + 4;
+            !maps.iter().any(|m| (c.wx - m.world_x).abs() <= reach && (c.wy - m.world_y).abs() <= reach)
+        };
+        while let Some(i) = self.spare.iter().position(far) {
+            self.retired_chunks.extend(self.spare.remove(i));
+        }
+        if self.spare.len() + 4 > SPARE_ROWS * self.width as usize {
+            return false;
+        }
+        let (spare, records, files) = (&self.spare, &self.records, &self.files);
+        let known: std::collections::HashSet<_> =
+            spare.iter().map(|c| (c.wx, c.wy)).chain(records.values().map(|r| (r.wx, r.wy))).collect();
+        let next = ahead.next(half, ctx.meta, ctx.save_dir, |at, path| {
+            known.contains(&at) || files.as_ref().is_some_and(|f| f.unwritten(path).is_some()) || path.exists()
+        });
+        let Some((wx, wy)) = next else { return false };
+        self.block = Some(Block { wanted: None, chunks: BrandNewBlock::new(wx, wy) });
+        self.build_block(ctx);
+        true
     }
 
     /// The end of `DoChunkAlways`: the chunk's vehicles, and it waits for
@@ -1368,16 +1437,14 @@ impl ChunkStreamer {
             }
             let count = self.load_grid_square.len() + self.initial_load_grid_square.len();
             if count != 0 {
-                self.deferred_handoff_budget = Some(1 + count * 3 / self.width as usize);
+                self.deferred_handoff_budget = Some(self.hand_offs(count));
                 self.process_next_pending_load_grid_square(cell, ctx);
             }
             return;
         }
         let mut changed = false;
-        let mut count = (self.load_grid_square.len() + self.initial_load_grid_square.len()) as i32;
-        if count != 0 {
-            count = 1 + count * 3 / self.width;
-        }
+        let waiting = self.load_grid_square.len() + self.initial_load_grid_square.len();
+        let mut count = if waiting == 0 { 0 } else { self.hand_offs(waiting) };
         while count > 0 {
             changed |= self.activate_next(cell, ctx);
             count -= 1;
@@ -1404,6 +1471,7 @@ impl ChunkStreamer {
 
     /// Run the streamer thread: see [`Serve`].
     pub fn serve(&mut self, players: &[Option<PlayerPos>], serve: Serve, ctx: &mut StreamCtx<'_>) {
+        self.in_a_hurry = matches!(serve, Serve::JobsWithin(..));
         match serve {
             Serve::Jobs(n) => {
                 for _ in 0..n {
@@ -1415,18 +1483,35 @@ impl ChunkStreamer {
             Serve::JobsWithin(n, time) => {
                 let start = std::time::Instant::now();
                 self.by_pieces = true;
+                if let Some(ahead) = &mut self.ahead {
+                    ahead.follow(players, self.width / 2, ctx.meta, ctx.save_dir);
+                }
                 let mut done = 0;
                 while done < n && self.thread_loop(players, ctx) {
                     done += usize::from(self.block.is_none());
                     let waiting = self.job_list.len() + self.job_queue.len();
-                    if waiting <= 3 * self.width as usize && start.elapsed() >= time {
+                    let rows = |n: usize| n * self.width as usize;
+                    // The chunks that left the map are written little by
+                    // little: nobody waits for them.
+                    let hurry = self.is_busy() || self.save_queue.len() > rows(3);
+                    let time = if hurry { time } else { time / 3 };
+                    if waiting <= rows(3) && start.elapsed() >= time {
                         break;
                     }
                 }
+                while start.elapsed() < time / 3 && self.build_ahead(ctx) {}
                 self.by_pieces = false;
             }
             Serve::UntilIdle => while self.thread_loop(players, ctx) {},
         }
+    }
+
+    /// How many of the chunks `waiting` for the main thread it takes in this
+    /// frame. The original takes four of them if a row waits, and that shows
+    /// as a jerk: here it is one, and one more for each row that waits.
+    fn hand_offs(&self, waiting: usize) -> usize {
+        let width = self.width as usize;
+        1 + if self.in_a_hurry { waiting / width } else { waiting * 3 / width }
     }
 
     /// Loading a game (`CellLoader.LoadCellBinaryChunk` and the rest of
@@ -1736,6 +1821,8 @@ fn backup_blam(save_dir: &Path, wx: i32, wy: i32, error: &str) {
         let _ = std::fs::copy(&src, dir.join(format!("{wy}.bin")));
     }
 }
+
+mod ahead;
 
 #[cfg(test)]
 mod activation_tests;

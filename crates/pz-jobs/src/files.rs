@@ -4,10 +4,11 @@
 //! wait for the disk, nor for the antivirus that looks at each new file.
 
 use super::lock;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 /// Files that may wait: past this many, [`Files::write`] waits too, so a
 /// disk that cannot keep up does not fill the memory.
@@ -129,9 +130,86 @@ impl Drop for Files {
     }
 }
 
+/// Reads files before the game asks for them, in a thread of its own, so
+/// that the system has them in memory by then: in a hard disk each file is
+/// a wait of several milliseconds.
+pub struct Ahead {
+    /// `None` once it has to stop.
+    asked: Option<mpsc::Sender<PathBuf>>,
+    /// Those asked for and not read yet.
+    reading: Arc<Mutex<HashSet<PathBuf>>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Ahead {
+    pub fn new() -> io::Result<Ahead> {
+        let (asked, files) = mpsc::channel::<PathBuf>();
+        let reading = Arc::new(Mutex::new(HashSet::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (left, end) = (reading.clone(), stop.clone());
+        let work = move || {
+            let mut piece = vec![0; 256 << 10];
+            for path in files {
+                if let Ok(mut file) = std::fs::File::open(&path) {
+                    while !end.load(Ordering::Relaxed) && matches!(io::Read::read(&mut file, &mut piece), Ok(n) if n > 0) {}
+                }
+                lock(&left).remove(&path);
+            }
+        };
+        let thread = std::thread::Builder::new().name("read ahead".into()).spawn(work)?;
+        Ok(Ahead { asked: Some(asked), reading, stop, thread: Some(thread) })
+    }
+
+    /// Reads `path` soon. Nothing happens if it is not there.
+    pub fn read(&self, path: PathBuf) {
+        if !lock(&self.reading).insert(path.clone()) {
+            return;
+        }
+        let sent = self.asked.as_ref().is_some_and(|a| a.send(path.clone()).is_ok());
+        if !sent {
+            lock(&self.reading).remove(&path);
+        }
+    }
+
+    /// Whether `path` was asked for and is not read yet.
+    pub fn is_reading(&self, path: &Path) -> bool {
+        lock(&self.reading).contains(path)
+    }
+}
+
+impl Drop for Ahead {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.asked = None;
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_is_read_ahead_once_and_a_missing_one_is_no_trouble() {
+        let dir = std::env::temp_dir().join(format!("pz-ahead-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (there, missing) = (dir.join("there"), dir.join("missing"));
+        std::fs::write(&there, vec![1; 700_000]).unwrap();
+        let ahead = Ahead::new().unwrap();
+        for path in [&there, &missing, &there] {
+            ahead.read(path.clone());
+        }
+        let since = std::time::Instant::now();
+        while ahead.is_reading(&there) || ahead.is_reading(&missing) {
+            assert!(since.elapsed().as_secs() < 20, "never read");
+            std::thread::yield_now();
+        }
+        drop(ahead);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     fn dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("pz-jobs-files-{}-{name}", std::process::id()));
