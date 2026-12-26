@@ -1,5 +1,5 @@
 //! La ventana: jugar, partidas, gráficos y consola.
-use crate::ajustes::{mapas, Ajustes, Inicio, IMAGENES_MAX, LIMITES, RESOLUCIONES, TAMANOS};
+use crate::ajustes::{mapas, Ajustes, Inicio, DLSS, IMAGENES_MAX, LIMITES, RESOLUCIONES, TAMANOS};
 use crate::estilo::*;
 use crate::motor::{self, Aviso};
 use crate::novedades::{self, Novedad};
@@ -163,6 +163,8 @@ pub struct Launcher {
     error: Option<String>,
     /// La tarjeta gráfica y el ritmo de la última partida, dichos por el motor.
     grafica: Option<String>,
+    /// Cómo le fue a DLSS en la última partida.
+    dlss: Option<String>,
     ritmo: Option<String>,
     nombre: Campo,
     semilla: Campo,
@@ -191,6 +193,7 @@ impl Launcher {
             consola_scroll: ScrollHandle::new(),
             error: None,
             grafica: None,
+            dlss: None,
             ritmo: None,
             nombre: Campo::nuevo(60, cx),
             semilla: Campo::nuevo(32, cx),
@@ -328,6 +331,9 @@ impl Launcher {
                     Aviso::Linea(l) => {
                         if let Some(g) = l.strip_prefix("graphics: ") {
                             self.grafica = Some(motor::grafica(g));
+                        }
+                        if let Some(d) = l.strip_prefix("DLSS: ") {
+                            self.dlss = Some(motor::dlss(d));
                         }
                         if let Some(r) = l.strip_prefix("frame rate: ") {
                             self.ritmo = Some(motor::ritmo(r));
@@ -771,6 +777,20 @@ impl Launcher {
             100 => "El mundo se dibuja con todos los píxeles de la pantalla. Si tu tarjeta gráfica no llega, baja un punto.".to_string(),
             n => format!("El mundo se dibuja con el {} % de los píxeles y se amplía: menos trabajo para la gráfica, algo menos nítido. Los menús y el texto no cambian.", n * n / 100),
         };
+        let con_dlss = opciones().children(DLSS.iter().enumerate().map(|(i, &(clave, nombre, _))| {
+            opcion(("dlss", i), nombre, a.dlss == clave)
+                .on_click(cx.listener(move |yo, _, _, cx| yo.cambiar(cx, |a| a.dlss = clave.into())))
+        }));
+        let parte = DLSS.iter().find(|(clave, ..)| *clave == a.dlss).map_or("", |d| d.2);
+        let que_hace = match a.dlss.as_str() {
+            "off" => "Solo para tarjetas NVIDIA RTX: dibuja el mundo con menos píxeles y los demás los pone la tarjeta. Libera la gráfica, no el procesador.".to_string(),
+            "native" => "Dibuja todos los píxeles y DLSS solo alisa los bordes: se ve mejor, pero no va más rápido.".to_string(),
+            _ => format!("Dibuja {parte} de los píxeles y DLSS pone los demás. Si tu tarjeta no es una RTX, se usa la resolución del mundo de arriba."),
+        };
+        let que_hace = match &self.dlss {
+            Some(d) if a.dlss != "off" => format!("{que_hace} {d}"),
+            _ => que_hace,
+        };
         let limite = opciones().children(LIMITES.iter().map(|&n| {
             let nombre = if n == 0 { "Sin límite".to_string() } else { n.to_string() };
             opcion(("limite", n as usize), nombre, a.limite == n)
@@ -796,6 +816,7 @@ impl Launcher {
             .flex_col()
             .child(fila("Generación de fotogramas", explica, generacion))
             .child(fila("Resolución del mundo", nitidez, resolucion))
+            .child(fila("NVIDIA DLSS", que_hace, con_dlss))
             .child(fila(
                 "Fotogramas dibujados por segundo",
                 "El máximo que dibuja el motor. Si tu equipo no llega, bájalo: un ritmo parejo se ve mejor que uno alto con tirones.",

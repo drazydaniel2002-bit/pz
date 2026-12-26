@@ -1,6 +1,7 @@
 """Junta las licencias de todo lo que va dentro de Cuarentena.exe (motor y launcher).
 Uso: python launcher/herramientas/licencias.py salida.txt [plataforma]"""
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -49,5 +50,11 @@ partes = ["Cuarentena\n\n" + (RAIZ / "LICENSE").read_text("utf-8").strip(),
 partes += ["\n".join(quienes) + "\n\n" + t for t, quienes in sorted(de_quien.items(), key=lambda x: x[1][0].lower())]
 if sin_texto:
     partes.append("Estas bibliotecas indican su licencia pero no traen el texto:\n\n" + "\n".join(sin_texto))
+if os.environ.get("DLSS_SDK"):
+    # La DLL de NVIDIA va dentro del programa, pero no es software libre: su licencia es la de NVIDIA.
+    partes.append("NVIDIA DLSS (nvngx_dlss.dll y nvsdk_ngx)\n\nEs de NVIDIA Corporation y no está bajo la licencia MIT de este proyecto. "
+                  "Solo puede usarse dentro de Cuarentena, en equipos con una tarjeta de NVIDIA, y no se puede extraer ni repartir aparte.\n\n"
+                  + Path(os.environ["DLSS_SDK"], "LICENSE.txt").read_text("utf-8", "replace").strip()
+                  + "\n\n" + (RAIZ / "launcher/assets/dlss-avisos.txt").read_text("utf-8").strip())
 Path(sys.argv[1]).write_text(("\n\n" + "=" * 78 + "\n\n").join(partes) + "\n", "utf-8")
 print(f"{len(todos)} bibliotecas, {len(de_quien)} textos, {len(sin_texto)} sin texto")

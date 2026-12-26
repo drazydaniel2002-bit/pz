@@ -3,26 +3,14 @@
 //! `CUARENTENA_MOTOR=ruta/pz-client.exe cargo build --release` guarda el motor comprimido dentro del
 //! launcher: un solo archivo para descargar. Sin la variable, el launcher usa el motor que tenga al lado.
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn main() {
-    println!("cargo:rerun-if-env-changed=CUARENTENA_MOTOR");
     println!("cargo:rerun-if-changed=assets/icono.ico");
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
-    let (comprimido, huella) = match std::env::var_os("CUARENTENA_MOTOR") {
-        Some(ruta) => {
-            println!("cargo:rerun-if-changed={}", ruta.to_string_lossy());
-            let motor = std::fs::read(&ruta).unwrap_or_else(|e| panic!("CUARENTENA_MOTOR {ruta:?}: {e}"));
-            let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
-            gz.write_all(&motor).expect("comprimir el motor");
-            let huella = <sha2::Sha256 as sha2::Digest>::digest(&motor);
-            let huella: String = huella.iter().map(|b| format!("{b:02x}")).collect();
-            (gz.finish().expect("comprimir el motor"), huella)
-        }
-        None => (Vec::new(), String::new()),
-    };
-    std::fs::write(out.join("motor.gz"), comprimido).expect("motor.gz");
-    println!("cargo:rustc-env=CUARENTENA_MOTOR_HUELLA={huella}");
+    meter("CUARENTENA_MOTOR", &out.join("motor.gz"));
+    // La DLL de NVIDIA, si el motor se compiló con DLSS. Nunca está en el repositorio.
+    meter("CUARENTENA_DLSS", &out.join("dlss.gz"));
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
         && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
@@ -38,4 +26,24 @@ fn main() {
         recurso.set("ProductName", "Cuarentena");
         recurso.compile().expect("el icono del .exe");
     }
+}
+
+/// Comprime en `destino` el archivo que diga `variable` (nada, si no dice ninguno) y pone su SHA-256
+/// en `<variable>_HUELLA`.
+fn meter(variable: &str, destino: &Path) {
+    println!("cargo:rerun-if-env-changed={variable}");
+    let (comprimido, huella) = match std::env::var_os(variable) {
+        Some(ruta) => {
+            println!("cargo:rerun-if-changed={}", ruta.to_string_lossy());
+            let entero = std::fs::read(&ruta).unwrap_or_else(|e| panic!("{variable} {ruta:?}: {e}"));
+            let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+            gz.write_all(&entero).expect("comprimir");
+            let huella = <sha2::Sha256 as sha2::Digest>::digest(&entero);
+            let huella: String = huella.iter().map(|b| format!("{b:02x}")).collect();
+            (gz.finish().expect("comprimir"), huella)
+        }
+        None => (Vec::new(), String::new()),
+    };
+    std::fs::write(destino, comprimido).expect("guardar lo comprimido");
+    println!("cargo:rustc-env={variable}_HUELLA={huella}");
 }

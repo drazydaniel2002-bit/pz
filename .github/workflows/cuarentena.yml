@@ -49,8 +49,29 @@ jobs:
             launcher
           cache-on-failure: true
 
+      # NVIDIA no deja repartir su SDK suelto: se baja aquí, y solo su DLL acaba dentro del programa.
+      - name: SDK de DLSS y cabeceras de Vulkan
+        env:
+          MSYS_NO_PATHCONV: 1 # que Git Bash no tome «/include/» por una ruta del disco
+        run: |
+          sdk="$RUNNER_TEMP/dlss" vulkan="$RUNNER_TEMP/vulkan"
+          git clone -q --depth 1 --branch v310.9.1 --filter=blob:none --sparse https://github.com/NVIDIA/DLSS.git "$sdk"
+          git -C "$sdk" sparse-checkout set --no-cone /LICENSE.txt /include/ \
+            /lib/Windows_x86_64/x64/nvsdk_ngx_s.lib /lib/Windows_x86_64/rel/nvngx_dlss.dll
+          test "$(git -C "$sdk" rev-parse HEAD)" = 374959484e79a640feaba44c93ac8cfb0a03f5b5
+          git clone -q --depth 1 --branch v1.4.330 --filter=blob:none --sparse https://github.com/KhronosGroup/Vulkan-Headers.git "$vulkan"
+          git -C "$vulkan" sparse-checkout set --no-cone /include/
+          test "$(git -C "$vulkan" rev-parse HEAD)" = ee3b5caaa7e372715873c7b9c390ee1c3ca5db25
+          test -s "$sdk/lib/Windows_x86_64/rel/nvngx_dlss.dll"
+          test -s "$sdk/lib/Windows_x86_64/x64/nvsdk_ngx_s.lib"
+          {
+            echo "DLSS_SDK=$(cygpath -m "$sdk")"
+            echo "VULKAN_SDK=$(cygpath -m "$vulkan")"
+            echo "LIBCLANG_PATH=C:/Program Files/LLVM/bin"
+          } >> "$GITHUB_ENV"
+
       - name: Motor (perfil dist, el más rápido)
-        run: cargo build --locked --profile dist -p pz-client
+        run: cargo build --locked --profile dist -p pz-client --features dlss
 
       - name: Launcher, con el motor dentro
         working-directory: launcher
@@ -59,6 +80,7 @@ jobs:
           CUARENTENA_NUMERO: ${{ github.run_number }}
         run: |
           export CUARENTENA_MOTOR="$GITHUB_WORKSPACE/target/dist/pz-client.exe"
+          export CUARENTENA_DLSS="$DLSS_SDK/lib/Windows_x86_64/rel/nvngx_dlss.dll"
           test -s "$CUARENTENA_MOTOR"
           cargo build --locked --release
 
@@ -71,6 +93,7 @@ jobs:
           # Un .exe con ventana no siempre enseña su salida: lo que cuenta es que el motor esté y arranque.
           motor=$(find "$RUNNER_TEMP/casa/motor" -name pz-client.exe)
           cmp "$motor" target/dist/pz-client.exe
+          cmp "$(dirname "$motor")/nvngx_dlss.dll" "$DLSS_SDK/lib/Windows_x86_64/rel/nvngx_dlss.dll"
           "$motor" --help
 
       # Lo abre de verdad en Windows: se tiene que quedar abierto. La captura va con la compilación.

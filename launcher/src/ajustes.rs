@@ -9,6 +9,15 @@ pub const TAMANOS: [(u32, u32); 5] = [(1280, 720), (1600, 900), (1920, 1080), (2
 pub const IMAGENES_MAX: u32 = 4;
 /// A qué tamaño se dibuja el mundo antes de ampliarlo, en tantos por ciento de la pantalla.
 pub const RESOLUCIONES: [(u32, &str); 4] = [(100, "Completa"), (83, "Alta"), (67, "Media"), (50, "Baja")];
+/// Cómo lo llama el motor, el jugador, y qué parte de los píxeles se dibuja.
+pub const DLSS: [(&str, &str, &str); 6] = [
+    ("off", "Apagado", ""),
+    ("quality", "Calidad", "el 44 %"),
+    ("balanced", "Equilibrado", "el 34 %"),
+    ("performance", "Rendimiento", "el 25 %"),
+    ("ultra", "Ultra", "el 11 %"),
+    ("native", "Solo bordes", "todos"),
+];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -19,6 +28,8 @@ pub struct Ajustes {
     pub imagenes: u32,
     /// Tamaño al que se dibuja el mundo, en tantos por ciento ([`RESOLUCIONES`]).
     pub resolucion: u32,
+    /// Superresolución de NVIDIA ([`DLSS`]); donde la hay, en lugar de `resolucion`.
+    pub dlss: String,
     /// Fotogramas dibujados por segundo como mucho (0 = sin límite).
     pub limite: u32,
     pub vsync: bool,
@@ -35,6 +46,7 @@ impl Default for Ajustes {
             juego: None,
             imagenes: 2,
             resolucion: 100,
+            dlss: "off".into(),
             limite: 60,
             vsync: false,
             ver_fps: false,
@@ -77,6 +89,9 @@ impl Ajustes {
         if !RESOLUCIONES.iter().any(|(n, _)| *n == self.resolucion) {
             self.resolucion = 100;
         }
+        if !DLSS.iter().any(|(n, ..)| *n == self.dlss) {
+            self.dlss = "off".into();
+        }
         if !LIMITES.contains(&self.limite) {
             self.limite = 60;
         }
@@ -91,6 +106,7 @@ impl Ajustes {
         let mut par = |nombre: &str, valor: String| a.extend([OsString::from(nombre), valor.into()]);
         par("--frame-gen", self.imagenes.to_string());
         par("--world-scale", self.resolucion.to_string());
+        par("--dlss", self.dlss.clone());
         par("--max-fps", self.limite.to_string());
         par("--vsync", if self.vsync { "on" } else { "off" }.into());
         if !self.completa {
@@ -153,12 +169,12 @@ mod tests {
         let mut a = Ajustes::default();
         assert_eq!(
             texto(&a, &Inicio::Menu),
-            "--game-dir /juego --cache-dir /datos --frame-gen 2 --world-scale 100 --max-fps 60 --vsync off --fullscreen"
+            "--game-dir /juego --cache-dir /datos --frame-gen 2 --world-scale 100 --dlss off --max-fps 60 --vsync off --fullscreen"
         );
-        a = Ajustes { completa: false, ver_fps: true, vsync: true, limite: 0, imagenes: 1, resolucion: 67, ..a };
+        a = Ajustes { completa: false, ver_fps: true, vsync: true, limite: 0, imagenes: 1, resolucion: 67, dlss: "quality".into(), ..a };
         assert_eq!(
             texto(&a, &Inicio::Cargar("Sandbox/Casa".into())),
-            "--game-dir /juego --cache-dir /datos --frame-gen 1 --world-scale 67 --max-fps 0 --vsync on --size 1600x900 --load-game Sandbox/Casa --show-fps"
+            "--game-dir /juego --cache-dir /datos --frame-gen 1 --world-scale 67 --dlss quality --max-fps 0 --vsync on --size 1600x900 --load-game Sandbox/Casa --show-fps"
         );
         let nueva = Inicio::Nueva { nombre: "Uno".into(), mapa: "Riverside, KY".into(), semilla: String::new() };
         assert!(texto(&a, &nueva).contains("--new-game Uno --map Riverside, KY --show-fps"));
@@ -166,9 +182,10 @@ mod tests {
 
     #[test]
     fn un_archivo_roto_o_raro_no_impide_jugar() {
-        let raro: Ajustes = serde_json::from_str(r#"{"imagenes": 99, "resolucion": 3, "limite": 7, "tamano": [1, 1], "otro": true}"#).unwrap();
+        let raro: Ajustes = serde_json::from_str(r#"{"imagenes": 99, "resolucion": 3, "dlss": "mucho", "limite": 7, "tamano": [1, 1], "otro": true}"#).unwrap();
         let bien = raro.en_orden();
         assert_eq!((bien.imagenes, bien.resolucion, bien.limite, bien.tamano), (4, 100, 60, (1600, 900)));
+        assert_eq!(bien.dlss, "off");
         assert_eq!(bien.en_pantalla(), Some(240));
         assert_eq!(Ajustes { limite: 0, ..bien }.en_pantalla(), None);
     }

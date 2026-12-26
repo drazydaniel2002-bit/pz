@@ -7,6 +7,10 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 
 /// El motor comprimido que mete `build.rs` (vacío si se compiló sin él).
 static MOTOR: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/motor.gz"));
+/// La DLL de DLSS, que el motor busca a su lado (vacía si se compiló sin ella).
+static DLSS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dlss.gz"));
+const HUELLA_DLSS: &str = env!("CUARENTENA_DLSS_HUELLA");
+const NOMBRE_DLSS: &str = "nvngx_dlss.dll";
 /// El SHA-256 del motor sin comprimir.
 const HUELLA: &str = env!("CUARENTENA_MOTOR_HUELLA");
 const NOMBRE: &str = if cfg!(windows) { "pz-client.exe" } else { "pz-client" };
@@ -21,7 +25,11 @@ pub fn preparar() -> Result<PathBuf, String> {
         return Ok(PathBuf::from(p));
     }
     if !MOTOR.is_empty() {
-        return sacar(MOTOR, HUELLA, &crate::rutas::launcher().join("motor"));
+        let motor = sacar(MOTOR, HUELLA, &crate::rutas::launcher().join("motor"))?;
+        if !DLSS.is_empty() {
+            poner(DLSS, HUELLA_DLSS, &motor.with_file_name(NOMBRE_DLSS))?;
+        }
+        return Ok(motor);
     }
     let al_lado = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join(NOMBRE)));
     al_lado.filter(|p| p.is_file()).ok_or_else(|| format!("Falta el motor: pon {NOMBRE} al lado del launcher."))
@@ -30,17 +38,9 @@ pub fn preparar() -> Result<PathBuf, String> {
 /// Deja el motor en `carpeta/<huella>/`. Si ya está y es el mismo, no toca nada.
 fn sacar(comprimido: &[u8], esperada: &str, carpeta: &Path) -> Result<PathBuf, String> {
     let destino = carpeta.join(&esperada[..12]).join(NOMBRE);
-    if std::fs::read(&destino).is_ok_and(|b| huella(&b) == esperada) {
+    if !poner(comprimido, esperada, &destino)? {
         return Ok(destino);
     }
-    let mut motor = Vec::new();
-    flate2::read::GzDecoder::new(comprimido)
-        .read_to_end(&mut motor)
-        .map_err(|e| format!("El motor que trae el launcher está dañado: {e}"))?;
-    if huella(&motor) != esperada {
-        return Err("El motor que trae el launcher está dañado: vuelve a descargarlo.".into());
-    }
-    crate::rutas::escribir(&destino, &motor).map_err(|e| format!("No se pudo guardar el motor en {}: {e}", destino.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -53,6 +53,22 @@ fn sacar(comprimido: &[u8], esperada: &str, carpeta: &Path) -> Result<PathBuf, S
         }
     }
     Ok(destino)
+}
+
+/// Descomprime en `destino` lo que tenga la huella `esperada`; `false` si ya estaba.
+fn poner(comprimido: &[u8], esperada: &str, destino: &Path) -> Result<bool, String> {
+    if std::fs::read(destino).is_ok_and(|b| huella(&b) == esperada) {
+        return Ok(false);
+    }
+    let mut entero = Vec::new();
+    flate2::read::GzDecoder::new(comprimido)
+        .read_to_end(&mut entero)
+        .map_err(|e| format!("El motor que trae el launcher está dañado: {e}"))?;
+    if huella(&entero) != esperada {
+        return Err("El motor que trae el launcher está dañado: vuelve a descargarlo.".into());
+    }
+    crate::rutas::escribir(destino, &entero).map_err(|e| format!("No se pudo guardar el motor en {}: {e}", destino.display()))?;
+    Ok(true)
 }
 
 /// Lo que cuenta una partida en marcha.
@@ -163,6 +179,15 @@ pub fn ritmo(resumen: &str) -> String {
     }
 }
 
+/// Cómo le fue a DLSS («on», o «off, it needs an NVIDIA RTX card…») en español.
+pub fn dlss(estado: &str) -> String {
+    match estado.strip_prefix("off, ") {
+        None => "En la última partida estuvo encendido.".into(),
+        Some(p) if p.starts_with("it needs an NVIDIA RTX card") => "En la última partida no se usó: hace falta una tarjeta NVIDIA RTX.".into(),
+        Some(p) => format!("En la última partida no se pudo encender ({p}). Prueba con el controlador de NVIDIA al día."),
+    }
+}
+
 /// Lo que se enseña cuando el juego se cierra mal: la línea que lo explica, sin rodeos.
 pub fn motivo(consola: &[String], codigo: Option<i32>) -> String {
     let busca = |f: &dyn Fn(&str) -> bool| consola.iter().rev().take(200).find(|l| f(l)).cloned();
@@ -173,7 +198,7 @@ pub fn motivo(consola: &[String], codigo: Option<i32>) -> String {
             consola.get(i + 1).cloned().or(Some(l))
         })
         .or_else(|| busca(&|l| l.starts_with("graphics: ") && l.contains("rror")))
-        .or_else(|| busca(&|l| !l.trim().is_empty() && !l.starts_with("frame rate:") && !l.starts_with("graphics:")))
+        .or_else(|| busca(&|l| !l.trim().is_empty() && !["frame rate:", "graphics:", "DLSS:"].iter().any(|p| l.starts_with(p))))
         .unwrap_or_else(|| match codigo {
             Some(c) => format!("El motor se cerró con el código {c}."),
             None => "El sistema cerró el motor.".into(),
@@ -202,6 +227,13 @@ mod tests {
         // Un archivo a medias se vuelve a sacar.
         std::fs::write(&ruta, b"mot").unwrap();
         assert_eq!(std::fs::read(sacar(&uno, &h, &base).unwrap()).unwrap(), b"motor uno");
+        // Lo que va a su lado, igual: solo se escribe si falta o no es el mismo.
+        let (dll, hd) = (comprimir(b"dll"), huella(b"dll"));
+        let al_lado = ruta.with_file_name(NOMBRE_DLSS);
+        assert_eq!((poner(&dll, &hd, &al_lado), poner(&dll, &hd, &al_lado)), (Ok(true), Ok(false)));
+        assert_eq!(std::fs::read(&al_lado).unwrap(), b"dll");
+        assert_eq!(sacar(&uno, &h, &base).unwrap(), ruta);
+        assert!(al_lado.exists());
         // Lo que no cuadra con su huella nunca se instala.
         assert!(sacar(&comprimir(b"otro"), &h.replace(|c: char| c.is_ascii_digit(), "a"), &base).is_err());
         assert!(sacar(&uno[..uno.len() / 2], &huella(b"x"), &base).is_err());
@@ -235,6 +267,9 @@ mod tests {
         );
         assert_eq!(ritmo("9000 frames, 59.8 drawn per second, 1% low 54.2"), "60 dibujados por segundo, 54 en los peores momentos");
         assert_eq!(ritmo("otra cosa"), "otra cosa");
+        assert!(dlss("on").contains("encendido"));
+        assert!(dlss("off, it needs an NVIDIA RTX card, and this is a llvmpipe").contains("hace falta"));
+        assert!(dlss("off, the driver lacks a Vulkan extension it needs").contains("Vulkan extension"));
     }
 
     #[test]
