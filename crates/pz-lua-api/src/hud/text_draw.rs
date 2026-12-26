@@ -497,6 +497,10 @@ impl TextDrawObject {
     pub fn get_horizontal_align(&self) -> TextDrawHorizontal {
         self.default_horz
     }
+    /// The colour of text without a colour tag.
+    pub fn default_color(&self) -> Rgba {
+        self.default_color
+    }
     pub fn get_original(&self) -> &str {
         &self.original
     }

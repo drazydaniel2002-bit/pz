@@ -54,3 +54,54 @@ fn the_erosion_season_answers_beside_the_climate_one() {
     assert_eq!(r[0].as_num(), Some(50.0));
     assert!(matches!(r[1], Value::Bool(true)));
 }
+
+/// Writes everything Lua can reach to the file named by `PZ_API_DUMP`:
+/// `global NAME`, `class FQN SUPER`, `method FQN NAME`, `static FQN NAME`.
+/// Compared by hand with a public listing of the game's API to find what
+/// is still missing.
+#[test]
+#[ignore = "a listing, not a check"]
+fn list_the_exposed_api() {
+    let Ok(path) = std::env::var("PZ_API_DUMP") else { return };
+    let lua = all_bindings();
+    let mut out = String::new();
+    let keys = |t: &pz_kahlua::TableRef| {
+        let mut names: Vec<(String, Value)> =
+            t.keys().iter().filter_map(|k| Some((k.as_str()?.to_string(), t.get_own(k)))).collect();
+        names.sort_by(|a, b| a.0.cmp(&b.0));
+        names
+    };
+    let is_function = |v: &Value| matches!(v, Value::Native(_) | Value::Closure(_));
+    for (name, v) in keys(lua.thread.globals()) {
+        if is_function(&v) {
+            out += &format!("global {name}\n");
+        }
+    }
+    for (fqn, meta) in keys(&lua.thread.class_metatables) {
+        let Value::Table(meta) = meta else { continue };
+        let Value::Table(methods) = meta.get_str("__index") else { continue };
+        let superclass = methods
+            .metatable()
+            .and_then(|s| keys(&lua.thread.class_metatables).into_iter().find(|(_, m)| matches!(m, Value::Table(m) if m.ptr_eq(&s))))
+            .map_or(String::from("-"), |(n, _)| n);
+        out += &format!("class {fqn} {superclass}\n");
+        for (name, v) in keys(&methods) {
+            if is_function(&v) {
+                out += &format!("method {fqn} {name}\n");
+            }
+        }
+        let mut statics = lua.thread.globals().clone();
+        for part in fqn.replace('$', ".").split('.') {
+            match statics.get_own(&Value::str(part)) {
+                Value::Table(t) => statics = t,
+                _ => break,
+            }
+        }
+        for (name, v) in keys(&statics) {
+            if !matches!(v, Value::Table(_)) {
+                out += &format!("static {fqn} {name}\n");
+            }
+        }
+    }
+    std::fs::write(path, out).unwrap();
+}

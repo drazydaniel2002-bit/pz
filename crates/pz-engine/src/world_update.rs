@@ -1912,6 +1912,33 @@ impl IsoWorld {
                         }
                     }
                 }
+                // `addBlood`, `addHole`, `addHoleFromZombieAttacks`: the
+                // stains and tears of a wound on the clothes.
+                SimEvent::AddBlood { part, scratched, bitten, all_layers } => {
+                    if let Some(actor) = chr {
+                        let sm = pz_lua_api::bind_registry::shared_script_manager();
+                        let part = usize::try_from(part).ok();
+                        actor.borrow_mut().add_blood_part(&sm, sim, part, scratched, bitten, all_layers);
+                    }
+                }
+                SimEvent::AddHole { part, all_layers } => {
+                    if let (Some(actor), Ok(part)) = (chr, usize::try_from(part)) {
+                        let sm = pz_lua_api::bind_registry::shared_script_manager();
+                        actor.borrow_mut().add_hole_at(&sm, sim, part, all_layers);
+                    }
+                }
+                SimEvent::AddHoleFromZombieAttacks { part, scratch_or_bite } => {
+                    if let (Some(actor), Ok(part)) = (chr, usize::try_from(part)) {
+                        let sm = pz_lua_api::bind_registry::shared_script_manager();
+                        actor.borrow_mut().items.add_hole_from_zombie_attacks(&sm, sim, part, scratch_or_bite);
+                    }
+                }
+                // `HaloTextHelper.addGoodText` / `addTextWithArrow`.
+                SimEvent::Halo(note) => {
+                    if let Some(actor) = chr {
+                        pz_lua_api::bind_halo_text::simulation_note(actor, &note);
+                    }
+                }
                 SimEvent::AddBloodSplat { kind } => {
                     if let Some(actor) = chr {
                         let (current, x, y, zz) = {
@@ -2105,7 +2132,7 @@ impl IsoWorld {
                             );
                     }
                 }
-                // TODO(port): remaining visual/network `SimEvent`s (HaloTextHelper,
+                // TODO(port): remaining visual/network `SimEvent`s (
                 // Giblet, MuzzleFlash, BulletTracer, WeaponHitCharacter/Xp,
                 // ReticleMode).
                 _ => {}

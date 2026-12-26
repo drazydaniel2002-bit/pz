@@ -322,6 +322,7 @@ pub fn render_last(chr: &LuaGameCharacterRef, x: i32, y: i32, invisible: bool, c
     if invisible && !camera_is_self {
         return;
     }
+    let y = super::halo::render_last(chr, x, y);
     let player = bind_players::player_index().max(0) as usize;
     ChatElement::render_batched(&el, player, x, y, false);
 }

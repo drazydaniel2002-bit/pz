@@ -73,8 +73,26 @@ fn location_value(l: Option<&AttachedLocationRef>) -> Value {
     }
 }
 
-/// An `AttachedItems`.
-pub struct AttachedItemsObject(pub RefCell<AttachedItems<LuaItem>>);
+/// An `AttachedItems`: a list of its own, or the one of a character.
+pub enum AttachedItemsObject {
+    Own(RefCell<AttachedItems<LuaItem>>),
+    Of(crate::bind_character_sim::LuaGameCharacterRef),
+}
+
+impl AttachedItemsObject {
+    /// Runs `f` on the items; a character keeps the changes.
+    fn with<R>(&self, f: impl FnOnce(&mut AttachedItems<LuaItem>) -> R) -> LuaResult<R> {
+        match self {
+            Self::Own(items) => Ok(f(&mut items.borrow_mut())),
+            Self::Of(chr) => {
+                let mut view = crate::bind_character_sim::everyday::attached_view(chr)?;
+                let r = f(&mut view);
+                crate::bind_character_sim::everyday::store_attached(chr, &view)?;
+                Ok(r)
+            }
+        }
+    }
+}
 
 impl LuaObject for AttachedItemsObject {
     fn class_name(&self) -> &str {
@@ -131,7 +149,7 @@ fn location(c: &NativeCall<'_>) -> LuaResult<AttachedLocationRef> {
 }
 
 fn attached<R>(c: &NativeCall<'_>, f: impl FnOnce(&mut AttachedItems<LuaItem>) -> R) -> LuaResult<R> {
-    with_this::<AttachedItemsObject, _>(c, |o| f(&mut o.0.borrow_mut()))
+    with_this::<AttachedItemsObject, _>(c, |o| o.with(f))?
 }
 
 /// Register the `AttachedItems` package classes, bound to `chars`.
@@ -209,16 +227,16 @@ pub fn register(thread: &mut Thread, chars: Rc<RefCell<Characters>>) {
     b.ctor(|c| {
         let items = match c.arg(0) {
             Value::Object(o) if o.as_any().is::<AttachedItemsObject>() => {
-                o.as_any().downcast_ref::<AttachedItemsObject>().unwrap().0.borrow().clone()
+                o.as_any().downcast_ref::<AttachedItemsObject>().unwrap().with(|a| a.clone())?
             }
             _ => AttachedItems::new(group_arg(c, 0)?),
         };
-        Ok(c.push(Value::Object(Rc::new(AttachedItemsObject(RefCell::new(items))))))
+        Ok(c.push(Value::Object(Rc::new(AttachedItemsObject::Own(RefCell::new(items))))))
     });
     b.method("copyFrom", |c| {
         let other = match c.arg(1) {
             Value::Object(o) => match o.as_any().downcast_ref::<AttachedItemsObject>() {
-                Some(a) => a.0.borrow().clone(),
+                Some(a) => a.with(|a| a.clone())?,
                 None => return Err(LuaError::runtime(format!("Expected AttachedItems but got {}", o.class_name()))),
             },
             _ => return Err(npe()),

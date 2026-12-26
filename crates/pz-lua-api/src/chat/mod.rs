@@ -22,6 +22,7 @@
 pub mod base;
 pub mod characters;
 pub mod element;
+pub mod halo;
 pub mod lua;
 pub mod manager;
 pub mod message;

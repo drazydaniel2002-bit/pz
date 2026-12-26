@@ -727,6 +727,11 @@ fn id_arg(c: &NativeCall<'_>, i: usize) -> Option<String> {
     }
 }
 
+/// An `ItemTag` argument (or its id).
+pub(crate) fn tag_id_arg(c: &NativeCall<'_>, i: usize) -> Option<String> {
+    id_arg(c, i)
+}
+
 /// A `BloodBodyPartType` (enum object) or its index.
 fn part_arg(c: &NativeCall<'_>, i: usize) -> usize {
     if let Value::Object(o) = c.arg(i) {

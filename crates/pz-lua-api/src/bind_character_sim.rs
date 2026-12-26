@@ -79,6 +79,7 @@ mod grapple_tests;
 mod climb;
 mod control;
 mod crafting_surface;
+pub(crate) mod everyday;
 mod sleeping;
 pub(crate) use sleeping::update_asleep_player;
 pub use sleeping::wake_up_ui as sleeping_event_wake_up_ui;
@@ -756,6 +757,7 @@ enum Handle {
     Xp,
     PerkInfo,
     WornItems,
+    AttachedItems,
     HumanVisual,
     Safety,
     Traits,
@@ -1005,13 +1007,6 @@ fn register_inventory(thread: &mut Thread, sm: &Rc<ScriptManager>) {
             Ok(c.push(v))
         });
     }
-    // `getAttachedItems().contains(item)`: characters hold no
-    // `AttachedItems` yet, so no item is attached.
-    b.method("isAttachedItem", |c| {
-        opt_item_id(c, 1)?;
-        chr_of(c)?;
-        Ok(c.push(false))
-    });
     let s = sm.clone();
     b.method("removeFromHands", move |c| {
         let chr = chr_of(c)?;
@@ -1461,6 +1456,7 @@ pub fn register(thread: &mut Thread, sm: Rc<ScriptManager>, chars: Rc<RefCell<Ch
     register_inventory(thread, &sm);
     register_clothing(thread, &sm);
     register_vision(thread, &sm);
+    everyday::register(thread);
 }
 
 /// `register` on the shared ScriptManager and Characters.

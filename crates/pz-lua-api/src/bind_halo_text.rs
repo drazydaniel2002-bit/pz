@@ -100,22 +100,57 @@ pub fn push_entry(player_index: usize, entry: HaloEntry) {
     });
 }
 
-/// `HaloTextHelper.update()`: advance queued halo text notes for each local
-/// player and feed active notes into `IsoPlayer::add_line_chat_element` when
-/// available.
+/// A queued entry as `TextDrawObject` markup.
+fn markup(e: &HaloEntry) -> String {
+    let HaloColorRgb { r, g, b } = e.color;
+    let arrow = match e.arrow {
+        Some(true) => " [img=media/ui/ArrowUp.png]",
+        Some(false) => " [img=media/ui/ArrowDown.png]",
+        None => "",
+    };
+    format!("[col={r},{g},{b}]{}[/]{arrow}", e.text)
+}
+
+/// `HaloTextHelper.update()`: everything queued for a local player this
+/// frame becomes one note over its head, each entry after its separator.
+/// The notes on show age here too.
 pub fn update() {
-    let popped: [Option<HaloEntry>; MAX_PLAYERS] = QUEUES.with(|q| {
+    let queued: [Vec<HaloEntry>; MAX_PLAYERS] = QUEUES.with(|q| {
         let mut q = q.borrow_mut();
-        std::array::from_fn(|i| q[i].pop_front())
+        std::array::from_fn(|i| q[i].drain(..).collect())
     });
-    LAST_DISPLAYED.with(|last| {
-        let mut last = last.borrow_mut();
-        for (i, entry) in popped.into_iter().enumerate() {
-            if let Some(e) = entry {
-                last[i] = Some(e);
-            }
+    for (i, entries) in queued.into_iter().enumerate() {
+        let player = crate::bind_players::player(i);
+        if let Some(p) = &player {
+            crate::chat::halo::tick(p);
         }
-    });
+        let Some(last) = entries.last().cloned() else { continue };
+        LAST_DISPLAYED.with(|l| l.borrow_mut()[i] = Some(last));
+        let Some(p) = player else { continue };
+        let mut line = String::new();
+        for e in &entries {
+            if !line.is_empty() {
+                line.push_str(&e.separator);
+            }
+            line.push_str(&markup(e));
+        }
+        if !crate::chat::halo::says(&p, &line) {
+            crate::chat::halo::set_note(&p, &line, (0, 255, 0), None);
+        }
+    }
+}
+
+/// `HaloTextHelper` calls made inside the simulation, for `actor`.
+pub fn simulation_note(actor: &crate::bind_character_sim::LuaGameCharacterRef, note: &pz_characters::character::HaloText) {
+    use pz_characters::character::HaloText;
+    let Some(i) = (0..MAX_PLAYERS).find(|&i| crate::bind_players::player(i).is_some_and(|p| Rc::ptr_eq(&p, actor))) else {
+        return;
+    };
+    let (text, arrow) = match note {
+        HaloText::Good(t) => (t.clone(), None),
+        HaloText::GoodWithArrowUp(t) => (t.clone(), Some(true)),
+    };
+    push_entry(i, HaloEntry { text, separator: "[br/]".into(), color: good_color(), arrow });
 }
 
 /// Snapshot the latest displayed halo entry for player `index` (for UI/tests).
@@ -373,12 +408,7 @@ mod tests {
         assert_eq!(res[1].as_num(), Some(255.0));
         assert_eq!(queued_len(0), 3);
 
-        update();
-        assert_eq!(last_displayed(0).unwrap().text, "Learned Recipe");
-        update();
-        let second = last_displayed(0).unwrap();
-        assert_eq!(second.text, "Woodwork +5");
-        assert_eq!(second.arrow, Some(true));
+        // One frame shows all of it, as one note.
         update();
         assert_eq!(last_displayed(0).unwrap().text, "Too dark");
         assert_eq!(queued_len(0), 0);

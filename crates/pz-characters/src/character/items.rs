@@ -302,6 +302,10 @@ pub struct CharacterItems {
     /// `initWornItems` (the constructors' [`GameCharacter::init_worn_items`])
     /// or a player load.
     pub worn_items: Option<WornItems<i32>>,
+    /// `attachedItems`: the ids of the items hanging from the body (the
+    /// hotbar) with their location, in the group's location order. `None`
+    /// until `initAttachedItems` (Lua makes them on first use).
+    pub attached_items: Option<crate::attached_items::AttachedItems<i32>>,
 }
 
 impl Default for CharacterItems {
@@ -313,6 +317,7 @@ impl Default for CharacterItems {
             primary_hand_item: None,
             secondary_hand_item: None,
             worn_items: None,
+            attached_items: None,
         }
     }
 }
@@ -348,12 +353,19 @@ impl CharacterItems {
 
     /// `IsoPlayer.getActiveLightItem()`: the right hand (secondary), then
     /// the left (primary), then attached items, the first emitting light.
-    /// Characters hold no `AttachedItems` yet, so only the hands count.
     pub fn active_light_item(&self) -> Option<ItemRef> {
         [self.secondary_hand_item(), self.primary_hand_item()]
             .into_iter()
             .flatten()
+            .chain(self.attached().into_iter().map(|(_, i)| i))
             .find(|item| item.borrow().is_emitting_light())
+    }
+
+    /// `getAttachedItems()`: each location and its item, in order (an item
+    /// that left the inventory no longer hangs from the body).
+    pub fn attached(&self) -> Vec<(String, ItemRef)> {
+        let Some(a) = self.attached_items.as_ref().filter(|a| !a.is_empty()) else { return Vec::new() };
+        a.items().iter().filter_map(|a| Some((a.location().to_string(), self.item(*a.item())?))).collect()
     }
 
     /// `wornItems.getLocation(item)` for the worn item `id`.
@@ -822,6 +834,71 @@ fn set_visual_hole(item: &mut InventoryItem, part: usize) {
 /// `InventoryItem.setCondition(c)` (clamped; the sounds are the item's).
 fn set_condition(item: &mut InventoryItem, c: i32) {
     item.condition = c.max(0).min(item.condition_max);
+}
+
+impl<I: 'static> GameCharacter<I> {
+    /// Runs `f` on the human visual and the visuals of the worn items, and
+    /// keeps what it did to them.
+    fn with_worn_visuals<R>(
+        &mut self,
+        f: impl FnOnce(&mut pz_inventory::visual::HumanVisual, &mut [pz_inventory::visual::ItemVisual]) -> R,
+    ) -> Option<R> {
+        let mut human = self.human_visual.take()?;
+        let items = self.items.item_visuals();
+        let mut visuals: Vec<_> = items.iter().filter_map(|i| i.borrow().visual.clone()).collect();
+        let r = f(&mut human, &mut visuals);
+        if visuals.len() == items.len() {
+            for (item, visual) in items.iter().zip(visuals) {
+                item.borrow_mut().visual = Some(visual);
+            }
+        }
+        self.human_visual = Some(human);
+        Some(r)
+    }
+
+    /// `addBlood(part, scratched, bitten, allLayers)` on a character that
+    /// wears its items (`None`: a random part per stain).
+    pub fn add_blood_part(
+        &mut self,
+        sm: &ScriptManager,
+        ctx: &dyn SimContext,
+        part: Option<usize>,
+        scratched: bool,
+        bitten: bool,
+        all_layers: bool,
+    ) {
+        use crate::population::blood_visuals;
+        use pz_core::random::outfit_rng;
+        let mut n = if scratched { 5 } else if bitten { 20 } else { 1 };
+        if self.is_zombie() {
+            n += 8;
+        }
+        let degradation = ctx.clothing_degradation();
+        self.with_worn_visuals(|human, visuals| {
+            for _ in 0..n {
+                let p = part.unwrap_or_else(|| outfit_rng::next_range(0, blood_part::MAX as i32) as usize);
+                blood_visuals::add_blood(sm, p, blood_visuals::degradation_intensity(degradation), human, visuals, all_layers);
+            }
+        });
+    }
+
+    /// `addHole(part, allLayers)` on a character that wears its items:
+    /// whether a garment got a hole.
+    pub fn add_hole_at(&mut self, sm: &ScriptManager, ctx: &dyn SimContext, part: usize, all_layers: bool) -> bool {
+        self.items.add_hole(sm, ctx, part, all_layers)
+    }
+
+    /// Muscle strain on the named body parts (`addNeckMuscleStrain`,
+    /// `addRightLegMuscleStrain`).
+    pub fn add_muscle_strain_to(&mut self, chars: &crate::Characters, ctx: &dyn SimContext, f: f32, parts: &[&str]) {
+        if ctx.muscle_strain_factor() <= 0.0 {
+            return;
+        }
+        let f = (f64::from(f * 2.5) * ctx.muscle_strain_factor()) as f32;
+        for part in parts {
+            let _ = self.add_stiffness_to(chars, part, f);
+        }
+    }
 }
 
 impl CharacterItems {

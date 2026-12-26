@@ -87,6 +87,8 @@ pub struct CharacterChat {
     /// when the character is created (its owner is a `Weak` of the
     /// character).
     pub element: Option<Rc<dyn Any>>,
+    /// `haloNote`: `pz-lua-api`'s note over the head, made on first use.
+    pub halo: Option<Rc<dyn Any>>,
     /// Chat calls made inside the simulation, oldest first.
     pub requests: Vec<ChatRequest>,
 }
@@ -105,6 +107,7 @@ impl Default for CharacterChat {
             draw_user_name: false,
             can_see_current: false,
             element: None,
+            halo: None,
             requests: Vec::new(),
         }
     }
