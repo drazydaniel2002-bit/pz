@@ -1,19 +1,22 @@
 //! `Texture.getSharedTexture` and the tables behind it: the shared texture
 //! table, `nullTextures`, the texture packs mounted by
 //! `GameWindow.LoadTexturePack` and the asset tables of `TextureAssetManager`
-//! / `TextureIDAssetManager`. Loading is synchronous here; the original
-//! queues file tasks but callers only ever see a ready or failed texture.
+//! / `TextureIDAssetManager`. Callers only ever see a ready or failed
+//! texture: the original queues file tasks and shows nothing until they are
+//! done; here the pack pages and the models' textures are decoded by other
+//! threads too ([`crate::page`]), and whoever needs one first waits for it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::BufReader;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use pz_fs::pack::{SubTexture, TexturePackDevice};
 use pz_fs::GameFs;
 
 use crate::flags;
-use crate::image::{BooleanGrid, ImageData, Mask, MipLevel};
+use crate::image::{pow2, BooleanGrid, ImageData, Mask, MipLevel};
+use crate::page::{png_size, Finish, Page, Upload};
 use crate::{Texture, TextureLoader};
 
 /// `TextureID`: one decoded image, shared by every texture cut from it.
@@ -31,6 +34,11 @@ pub struct TextureData {
     /// failed.
     pub image: Option<ImageData>,
     pub mask: Option<Rc<BooleanGrid>>,
+    /// The image, if another thread loads it: `image` and `mask` stay
+    /// empty.
+    page: Option<Rc<Page>>,
+    /// `page` has pixels nobody has uploaded.
+    pending: bool,
     pub ready: bool,
     /// Bumped when the pixels are respecified after creation
     /// ([`TextureManager::tex_image`]); a backend re-uploads on change.
@@ -55,14 +63,20 @@ impl TextureData {
         self.flags & flags::CLAMP_TO_EDGE != 0
     }
 
-    /// The levels `TextureID.generateHwId` uploads: every premultiplied mip
-    /// level for `MIPMAPS` textures, else the base image as decoded.
-    pub fn upload_levels(&self) -> Vec<MipLevel> {
-        match &self.image {
-            None => Vec::new(),
-            Some(img) if self.mipmaps() => img.mip_maps(),
-            Some(img) => vec![img.data.clone()],
+    /// There are pixels to upload.
+    pub fn has_upload(&self) -> bool {
+        self.image.is_some() || self.pending
+    }
+
+    /// What `TextureID.generateHwId` uploads: every premultiplied mip level
+    /// for `MIPMAPS` textures, else the base image as decoded. Taken: as in
+    /// the original, the pixels are only on the card from then on.
+    pub fn take_upload(&mut self) -> Option<Upload> {
+        if std::mem::take(&mut self.pending) {
+            return self.page.as_ref().and_then(|p| p.take_upload());
         }
+        let image = self.image.take()?;
+        Upload::plain(if self.mipmaps() { image.into_mip_maps() } else { vec![image.data] })
     }
 }
 
@@ -78,7 +92,12 @@ pub struct TexturePack {
 pub struct TextureManager {
     /// `TextureID.useCompression`: adds `COMPRESS` to loose textures.
     pub use_compression: bool,
+    /// The card reads compressed textures: pages with `COMPRESS` arrive as
+    /// such.
+    pub card_compression: bool,
     data: Vec<TextureData>,
+    /// The images other threads load, in the order they were asked for.
+    loading: VecDeque<(u32, Weak<Page>)>,
     data_by_path: HashMap<String, u32>,
     /// `TextureAssetManager`'s table: asset path -> texture.
     assets: HashMap<String, Texture>,
@@ -108,7 +127,9 @@ impl TextureManager {
     pub fn new() -> Self {
         TextureManager {
             use_compression: true,
+            card_compression: false,
             data: Vec::new(),
+            loading: VecDeque::new(),
             data_by_path: HashMap::new(),
             assets: HashMap::new(),
             shared: HashMap::new(),
@@ -338,6 +359,8 @@ impl TextureManager {
         d.width_hw = width;
         d.height_hw = height;
         d.image = Some(img);
+        d.page = None;
+        d.pending = false;
         d.ready = true;
         d.version = d.version.wrapping_add(1);
     }
@@ -347,6 +370,8 @@ impl TextureManager {
     pub fn destroy_data(&mut self, id: u32) {
         if let Some(d) = self.data.get_mut(id as usize) {
             d.image = None;
+            d.page = None;
+            d.pending = false;
             d.ready = false;
             d.version = d.version.wrapping_add(1);
         }
@@ -445,6 +470,8 @@ impl TextureManager {
                 solid: img.solid,
                 mask: img.mask.take().map(Rc::new),
                 image: Some(img),
+                page: None,
+                pending: false,
                 ready: true,
                 version: 0,
             },
@@ -457,11 +484,53 @@ impl TextureManager {
                 height_hw: 0,
                 solid: true,
                 image: None,
+                page: None,
+                pending: false,
                 mask: None,
                 ready: false,
                 version: 0,
             },
         }
+    }
+
+    /// [`Self::data_from_image`] of a PNG that another thread decodes from
+    /// what `open` gives. Its size is read now.
+    fn load_page(&mut self, path: &str, open: impl Fn() -> std::io::Result<BufReader<File>>, mask: bool, flags: i32) -> u32 {
+        let opened = open().and_then(png_size).and_then(|size| Ok((size, open()?)));
+        let ((width, height), input) = match opened {
+            Ok(opened) => opened,
+            Err(e) => {
+                eprintln!("{path}: {e}");
+                return self.add_data(Self::data_from_image(path, None, flags));
+            }
+        };
+        let mut d = Self::data_from_image(path, None, flags);
+        (d.width, d.height, d.width_hw, d.height_hw, d.ready) = (width, height, pow2(width), pow2(height), true);
+        let compress = self.card_compression && flags & flags::COMPRESS != 0;
+        let page = Rc::new(Page::load(path.to_string(), input, Finish { mask, mipmaps: d.mipmaps(), compress }));
+        d.page = Some(page.clone());
+        d.pending = true;
+        let id = self.add_data(d);
+        self.loading.push_back((id, Rc::downgrade(&page)));
+        id
+    }
+
+    /// An image that another thread has finished and nobody has uploaded:
+    /// a backend that takes one now and then finds them there when they are
+    /// first drawn.
+    pub fn next_arrived(&mut self) -> Option<u32> {
+        let mut found = None;
+        self.loading.retain(|(id, page)| {
+            let Some(page) = page.upgrade() else { return false };
+            let d = &self.data[*id as usize];
+            let waiting = d.pending && d.page.as_ref().is_some_and(|p| Rc::ptr_eq(p, &page));
+            if waiting && found.is_none() && page.is_here() {
+                found = Some(*id);
+                return false;
+            }
+            waiting
+        });
+        found
     }
 
     /// `new Texture(TextureID, name)` for an in-memory image.
@@ -499,6 +568,12 @@ impl TextureManager {
         }
         let id = match self.data_by_path.get(path) {
             Some(&id) => id,
+            // What characters wear, a texture a piece.
+            None if flags & flags::LIMIT_TEXTURE_SIZE_1 != 0 => {
+                let file = fs.resolve(path).map(|p| p.to_path_buf());
+                let open = || File::open(file.as_ref().ok_or(std::io::ErrorKind::NotFound)?).map(BufReader::new);
+                self.load_page(path, open, false, flags)
+            }
             None => {
                 let img = fs
                     .resolve(path)
@@ -523,19 +598,17 @@ impl TextureManager {
         let id = match self.data_by_path.get(&page_key) {
             Some(&id) => id,
             None => {
-                let (img, flags) = match self.devices.get(&st.pack_name) {
+                // Out for a moment: loading changes the rest of the manager.
+                match self.devices.remove(&st.pack_name) {
                     Some((dev, pack_flags)) => {
                         let alpha = dev.is_alpha(&st.page_name);
-                        let img = dev
-                            .open_page(&st.page_name)
-                            .and_then(|r| ImageData::from_png(r, alpha))
-                            .map_err(|e| eprintln!("{page_key}: {e}"))
-                            .ok();
-                        (img, pack_flags | if alpha { flags::CREATE_MASK } else { 0 })
+                        let flags = pack_flags | if alpha { flags::CREATE_MASK } else { 0 };
+                        let id = self.load_page(&page_key, || dev.open_page(&st.page_name), alpha, flags);
+                        self.devices.insert(st.pack_name.clone(), (dev, pack_flags));
+                        id
                     }
-                    None => (None, 0),
-                };
-                self.add_data(Self::data_from_image(&page_key, img, flags))
+                    None => self.add_data(Self::data_from_image(&page_key, None, 0)),
+                }
             }
         };
         let d = &self.data[id as usize];
@@ -555,8 +628,8 @@ impl TextureManager {
         if d.ready {
             t.solid = d.solid;
             t.set_region(i.x, i.y, i.w, i.h);
-            if let Some(g) = &d.mask {
-                t.mask = Some(Rc::new(Mask::sub_mask(g.clone(), i.x, i.y, i.w, i.h)));
+            if d.flags & flags::CREATE_MASK != 0 {
+                t.mask = d.page.as_ref().map(|p| Rc::new(Mask::of_page(p.clone(), i.x, i.y, i.w, i.h)));
             }
         }
         self.assets.insert(key, t.clone());

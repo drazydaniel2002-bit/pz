@@ -731,6 +731,7 @@ impl ApplicationHandler for App {
                 g.set_world_scale(self.display.world_scale);
                 // Those of the other times are built while the menu loads.
                 g.remember_pipelines(self.launch.cache_dir.join("pipelines.txt"));
+                pz_lua_api::bind_render::textures().borrow_mut().card_compression = g.has_compression();
                 self.gpu = Some(g);
             }
             Err(e) => eprintln!("graphics: {e}"),

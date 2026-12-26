@@ -43,7 +43,7 @@ use rustc_hash::FxHashMap;
 use std::sync::{Arc, Mutex};
 
 use bytemuck::{Pod, Zeroable};
-use pz_render::{DrawCmd, DrawList, TextureManager, WorldShader};
+use pz_render::{DrawCmd, DrawList, TextureData, TextureManager, Upload, WorldShader};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
 pub use temporal::UpscaleQuality;
@@ -760,7 +760,7 @@ impl Gpu {
             frame_buffers: Default::default(),
             scratch: Scratch::default(),
         };
-        let (white, view) = gpu.create_texture(1, 1, &[vec![0xFF; 4]], (true, true, false, false));
+        let (white, view) = gpu.create_texture(&one_pixel([0xFF; 4]), (true, true, false, false));
         gpu.white = Some(white);
         if let Some(textures) = crowd::textures(gpu.device.features(), &gpu.device.limits()) {
             // A driver that says it can and then does not draws one by one.
@@ -1181,6 +1181,10 @@ impl Gpu {
             }
         }
         self.take_warmed();
+        // One of the pages that are ready and not drawn yet.
+        if let Some(id) = textures.next_arrived() {
+            self.ensure_texture(id, textures);
+        }
         for i in 0..f.batches.len() {
             if let Some(id) = f.batches[i].texture {
                 self.ensure_texture(id, textures);
@@ -2762,7 +2766,7 @@ impl Gpu {
         if self.textures.contains_key(&id) {
             // A respecified image (`glTexImage2D` on a live texture, e.g. a
             // video frame) replaces the upload.
-            if self.versions.get(&id) == Some(&d.version) || (d.ready && d.image.is_none()) {
+            if self.versions.get(&id) == Some(&d.version) || (d.ready && !d.has_upload()) {
                 return;
             }
             // glTexImage2D can keep the existing allocation and sampler
@@ -2794,21 +2798,19 @@ impl Gpu {
         if !d.ready {
             return;
         }
-        let levels = d.upload_levels();
-        if levels.is_empty() {
-            return;
-        }
-        let (width, height) = (levels[0].width as u32, levels[0].height as u32);
-        let pixels: Vec<Vec<u8>> = levels.into_iter().map(|level| level.pixels).collect();
-        let (bind_group, view) = self.create_texture(width, height, &pixels, filter);
+        let version = d.version;
+        let Some(image) = textures.data_mut(id).and_then(TextureData::take_upload) else { return };
+        let (bind_group, view) = self.create_texture(&image, filter);
         self.textures.insert(id, bind_group);
-        self.versions.insert(id, d.version);
+        self.versions.insert(id, version);
         self.filters.insert(id, filter);
         self.views.insert(id, view);
-        // The original frees the CPU copy once uploaded.
-        if let Some(d) = textures.data_mut(id) {
-            d.image = None;
-        }
+    }
+
+    /// Whether the card reads compressed textures
+    /// ([`TextureManager::card_compression`]).
+    pub fn has_compression(&self) -> bool {
+        self.device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC)
     }
 
     /// The vehicle shaders' texture bind group for texture ids `ids`
@@ -2818,7 +2820,7 @@ impl Gpu {
             return;
         }
         if !self.views.contains_key(&NO_TEXTURE) {
-            let (_, view) = self.create_texture(1, 1, &[vec![0; 4]], (true, true, false, false));
+            let (_, view) = self.create_texture(&one_pixel([0; 4]), (true, true, false, false));
             self.views.insert(NO_TEXTURE, view);
         }
         let mut views = Vec::new();
@@ -2902,22 +2904,28 @@ impl Gpu {
     }
 
     fn upload_level(&self, texture: &wgpu::Texture, level: u32, w: u32, h: u32, pixels: &[u8]) {
+        // Compressed: whole blocks of 4 x 4, 16 bytes each.
+        let (w, h, row, rows) = match texture.format() {
+            wgpu::TextureFormat::Bc3RgbaUnorm => (w.next_multiple_of(4), h.next_multiple_of(4), w.div_ceil(4) * 16, h.div_ceil(4)),
+            _ => (w, h, w * 4, h),
+        };
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo { texture, mip_level: level, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
             pixels,
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(rows) },
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
     }
 
-    fn create_texture(&mut self, width: u32, height: u32, levels: &[Vec<u8>], filter: Filter) -> (wgpu::BindGroup, wgpu::TextureView) {
+    fn create_texture(&mut self, image: &Upload, filter: Filter) -> (wgpu::BindGroup, wgpu::TextureView) {
+        let Upload { width, height, compressed, ref levels } = *image;
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: None,
             size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
             mip_level_count: levels.len() as u32,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
+            format: if compressed { wgpu::TextureFormat::Bc3RgbaUnorm } else { wgpu::TextureFormat::Rgba8Unorm },
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
@@ -3389,10 +3397,15 @@ fn split_passes(mut passes: Vec<PassDesc>, at: usize) -> (Vec<PassDesc>, Vec<Pas
     (passes, rest)
 }
 
+/// A texture of one pixel.
+fn one_pixel(rgba: [u8; 4]) -> Upload {
+    Upload { width: 1, height: 1, compressed: false, levels: vec![rgba.to_vec()] }
+}
+
 /// What the renderer asks of a card.
 fn device_descriptor(adapter: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'static> {
     let has = adapter.limits();
-    let mut required_features = wgpu::Features::empty();
+    let mut required_features = adapter.features() & wgpu::Features::TEXTURE_COMPRESSION_BC;
     let mut required_limits = wgpu::Limits::downlevel_defaults().using_resolution(has.clone());
     if let Some(textures) = crowd::textures(adapter.features(), &has) {
         required_features |= crowd::features();
@@ -3472,6 +3485,9 @@ mod tests;
 
 #[cfg(test)]
 mod model_tests;
+
+#[cfg(test)]
+mod texture_tests;
 
 #[cfg(test)]
 mod sampled_sprite_tests;

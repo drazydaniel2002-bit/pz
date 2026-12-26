@@ -5,6 +5,7 @@
 use std::io::{self, Read};
 use std::rc::Rc;
 
+use crate::page::Page;
 use crate::png::PngDecoder;
 
 /// `PZMath.smallestEncompassingPowerOfTwo`.
@@ -70,8 +71,25 @@ pub struct Mask {
     pub width: i32,
     pub height: i32,
     pub full: bool,
-    grid: Rc<BooleanGrid>,
+    grid: Grid,
     sub: Option<(i32, i32)>,
+}
+
+/// Where a mask's bits are.
+#[derive(Clone, Debug)]
+enum Grid {
+    Whole(Rc<BooleanGrid>),
+    /// In an image that may still be loading.
+    Page(Rc<Page>),
+}
+
+impl Grid {
+    fn value(&self, x: i32, y: i32) -> bool {
+        match self {
+            Grid::Whole(g) => g.value(x, y),
+            Grid::Page(p) => p.mask_value(x, y),
+        }
+    }
 }
 
 impl Mask {
@@ -84,12 +102,17 @@ impl Mask {
                 g.set_value(x, y, grid.value(x, y));
             }
         }
-        Mask { width, height, full: false, grid: Rc::new(g), sub: None }
+        Mask { width, height, full: false, grid: Grid::Whole(Rc::new(g)), sub: None }
     }
 
     /// `new Mask(BooleanGrid, x, y, w, h)`: a view into a shared grid.
     pub fn sub_mask(grid: Rc<BooleanGrid>, x: i32, y: i32, width: i32, height: i32) -> Self {
-        Mask { width, height, full: false, grid, sub: Some((x, y)) }
+        Mask { width, height, full: false, grid: Grid::Whole(grid), sub: Some((x, y)) }
+    }
+
+    /// [`Self::sub_mask`] into the mask of a page.
+    pub(crate) fn of_page(page: Rc<Page>, x: i32, y: i32, width: i32, height: i32) -> Self {
+        Mask { width, height, full: false, grid: Grid::Page(page), sub: Some((x, y)) }
     }
 
     /// `Mask.get(x, y)`.
@@ -142,6 +165,15 @@ impl MipLevel {
     }
 }
 
+/// What the decoder takes.
+pub(crate) fn check_size(width: i32, height: i32) -> io::Result<()> {
+    if (0..=16384).contains(&width) && (0..=16384).contains(&height) {
+        Ok(())
+    } else {
+        Err(io::Error::new(io::ErrorKind::InvalidData, "image too large"))
+    }
+}
+
 /// `ImageData`: the image padded to power-of-two dimensions.
 #[derive(Clone, Debug)]
 pub struct ImageData {
@@ -174,9 +206,7 @@ impl ImageData {
     /// original's decoder into the top-left of a power-of-two buffer.
     pub fn from_png(input: impl Read, do_mask: bool) -> io::Result<Self> {
         let mut png = PngDecoder::new(input, do_mask)?;
-        if png.width < 0 || png.height < 0 || png.width > 16384 || png.height > 16384 {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "image too large"));
-        }
+        check_size(png.width, png.height)?;
         let mut img = ImageData::new(png.width, png.height);
         let stride = 4 * img.width_hw as usize;
         png.decode_rgba(&mut img.data.pixels, stride)?;
@@ -203,13 +233,27 @@ impl ImageData {
     /// level, premultiplied by alpha. Levels 1 and 2 average only the
     /// non-transparent texels; deeper levels average all four.
     pub fn mip_maps(&self) -> Vec<MipLevel> {
+        self.clone().into_mip_maps()
+    }
+
+    /// [`Self::mip_maps`] of an image nobody needs any more.
+    pub fn into_mip_maps(mut self) -> Vec<MipLevel> {
         let count = self.mip_count();
-        let mut levels = vec![self.data.clone()];
+        let mut levels = vec![std::mem::replace(&mut self.data, MipLevel::new(0, 0))];
         let next = |d: i32| if d > 1 { d >> 1 } else { d };
         let (mut w, mut h) = (next(self.width_hw), next(self.height_hw));
         for i in 0..count - 1 {
             let parent = levels.last().unwrap();
             let mut sub = MipLevel::new(w, h);
+            // Every texel has its four: nothing to look out for.
+            if parent.width == w * 2 && parent.height == h * 2 {
+                let keep = i >= 2 || self.preserve_transparent_color;
+                halve(parent, &mut sub, i < 2, keep);
+                levels.push(sub);
+                w = next(w);
+                h = next(h);
+                continue;
+            }
             for y in 0..h {
                 for x in 0..w {
                     let p = if i < 2 { self.sample_max_alpha(parent, x, y) } else { sample_average(parent, x, y) };
@@ -252,6 +296,36 @@ impl ImageData {
     }
 }
 
+/// Halves both sides: `scaleMipLevelMaxAlpha` for every texel if `solid`
+/// (transparent ones do not count, but the first with `keep_first`), else
+/// `scaleMipLevelAverage`.
+fn halve(parent: &MipLevel, sub: &mut MipLevel, solid: bool, keep_first: bool) {
+    let row = parent.width as usize * 4;
+    let rows = parent.pixels.chunks_exact(row * 2);
+    for (above, out) in rows.zip(sub.pixels.chunks_exact_mut(row / 2)) {
+        let (top, bottom) = above.split_at(row);
+        for ((t, b), out) in top.as_chunks::<8>().0.iter().zip(bottom.as_chunks::<8>().0).zip(out.as_chunks_mut::<4>().0) {
+            let four = [&t[..4], &t[4..], &b[..4], &b[4..]];
+            if !solid || four.iter().all(|p| p[3] > 0) {
+                for (k, v) in out.iter_mut().enumerate() {
+                    *v = (four.iter().map(|p| u32::from(p[k])).sum::<u32>() / 4) as u8;
+                }
+                continue;
+            }
+            let (mut sum, mut n) = ([0u32; 4], 0);
+            for (i, p) in four.iter().enumerate() {
+                if p[3] > 0 || i == 0 && keep_first {
+                    sum.iter_mut().zip(*p).for_each(|(s, v)| *s += u32::from(*v));
+                    n += 1;
+                }
+            }
+            if n > 0 {
+                *out = sum.map(|v| (v / n) as u8);
+            }
+        }
+    }
+}
+
 /// `scaleMipLevelAverage` for one texel.
 fn sample_average(parent: &MipLevel, x: i32, y: i32) -> [i32; 4] {
     let mut r = parent.pixel_clamped(x * 2, y * 2);
@@ -275,9 +349,10 @@ fn sample_average(parent: &MipLevel, x: i32, y: i32) -> [i32; 4] {
 /// `performPreMultipliedAlpha`: `(int)((float)(c * a) / 255f)`.
 fn premultiply(level: &mut MipLevel) {
     for px in level.pixels.as_chunks_mut::<4>().0 {
-        let a = i32::from(px[3]);
+        // The same as in the original's floats, for every pair.
+        let a = u32::from(px[3]);
         for c in &mut px[..3] {
-            *c = ((i32::from(*c) * a) as f32 / 255.0) as i32 as u8;
+            *c = (u32::from(*c) * a / 255) as u8;
         }
     }
 }
@@ -302,6 +377,42 @@ mod tests {
         let m = Mask::sub_mask(Rc::new(g), 30, 0, 10, 2);
         assert!(m.get(9, 1));
         assert!(!m.get(10, 1));
+    }
+
+    #[test]
+    fn premultiplying_with_integers_is_exact() {
+        for c in 0..=255i32 {
+            for a in 0..=255i32 {
+                assert_eq!(c * a / 255, ((c * a) as f32 / 255.0) as i32, "{c} {a}");
+            }
+        }
+    }
+
+    /// Whole rows at once give what one texel after another does.
+    #[test]
+    fn halving_rows_is_scaling_each_texel() {
+        let mut seed = 77u32;
+        let mut byte = || {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 16) as u8
+        };
+        for keep in [false, true] {
+            let mut img = ImageData::new(64, 32);
+            img.preserve_transparent_color = keep;
+            for px in img.data.pixels.as_chunks_mut::<4>().0 {
+                *px = [byte(), byte(), byte(), if byte() < 100 { 0 } else { byte() }];
+            }
+            for solid in [true, false] {
+                let mut sub = MipLevel::new(32, 16);
+                halve(&img.data, &mut sub, solid, keep);
+                for y in 0..16 {
+                    for x in 0..32 {
+                        let one = if solid { img.sample_max_alpha(&img.data, x, y) } else { sample_average(&img.data, x, y) };
+                        assert_eq!(sub.pixel_clamped(x, y), one, "{x},{y} solid {solid} keep {keep}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

@@ -39,6 +39,7 @@ pz-audio = { path = "crates/pz-audio" }
 pz-world-sound = { path = "crates/pz-world-sound" }
 pz-popman = { path = "crates/pz-popman" }
 pz-lighting = { path = "crates/pz-lighting" }
+pz-jobs = { path = "crates/pz-jobs" }
 pz-world-popman = { path = "crates/pz-world-popman" }
 pz-vehicles = { path = "crates/pz-vehicles" }
 pz-characters = { path = "crates/pz-characters" }

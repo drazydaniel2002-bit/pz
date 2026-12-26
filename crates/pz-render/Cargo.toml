@@ -9,6 +9,7 @@ pz-fs.workspace = true
 pz-script-parser.workspace = true
 pz-kahlua.workspace = true
 miniz_oxide.workspace = true
+pz-jobs.workspace = true
 
 [dev-dependencies]
 png.workspace = true
