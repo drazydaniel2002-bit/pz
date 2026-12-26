@@ -202,6 +202,15 @@ struct ChunkLights {
     room_switches: Vec<(i64, (i32, i32, i32))>,
 }
 
+/// A room of `IsoCell.roomLights`.
+struct LitRoom {
+    id: i64,
+    /// Where its switches are.
+    switches: Vec<(i32, i32, i32)>,
+    /// The keys of its rects, as they were needed.
+    keys: Vec<u64>,
+}
+
 #[derive(Clone, Debug)]
 struct ChunkState {
     min_level: i32,
@@ -361,6 +370,8 @@ pub struct WorldLighting {
     removed_lamps: Vec<LightSource>,
     /// The cell's own lights, in `lamppostPositions` order.
     lampposts: Vec<Lamppost>,
+    /// The rooms in `lights`, by id. `None` when those changed.
+    lit_rooms: Option<Vec<LitRoom>>,
     room_light_keys: HashMap<(i64, usize), u64>,
     lamp_keys: HashMap<(i32, i32, i32, u32, usize), u64>,
     next_key: u64,
@@ -415,6 +426,7 @@ impl WorldLighting {
             lights: FxHashMap::default(),
             removed_lamps: Vec::new(),
             lampposts: Vec::new(),
+            lit_rooms: None,
             room_light_keys: HashMap::new(),
             lamp_keys: HashMap::new(),
             next_key: 1,
@@ -769,6 +781,13 @@ impl WorldLighting {
                 }
             }
         }
+        let same = match self.lights.get(&(wx, wy)) {
+            Some(old) => old.rooms == cl.rooms && old.room_switches == cl.room_switches,
+            None => cl.rooms.is_empty() && cl.room_switches.is_empty(),
+        };
+        if !same {
+            self.lit_rooms = None;
+        }
         if let Some(old) = self.lights.insert((wx, wy), cl) {
             let new: BTreeSet<u64> = self.lights[&(wx, wy)]
                 .lamps
@@ -793,9 +812,13 @@ impl WorldLighting {
     pub fn remove_chunk(&mut self, wx: i32, wy: i32) {
         self.chunks.remove(&(wx, wy));
         self.squares.0.remove_chunk(wx, wy);
-        self.levels
-            .retain(|&(_, cx, cy, _), _| (cx, cy) != (wx, wy));
+        for (player, z) in (0..4).flat_map(|p| (-32..32).map(move |z| (p, z))) {
+            self.levels.remove(&(player, wx, wy, z));
+        }
         if let Some(cl) = self.lights.remove(&(wx, wy)) {
+            if !cl.rooms.is_empty() || !cl.room_switches.is_empty() {
+                self.lit_rooms = None;
+            }
             self.removed_lamps
                 .extend(cl.lamps.into_iter().map(|l| LightSource {
                     alive: false,
@@ -1037,34 +1060,26 @@ impl WorldLighting {
         w: &WorldView<'_>,
         hooks: &dyn WorldHooks,
     ) -> Vec<RoomLightSource> {
-        let rooms: BTreeSet<i64> = self
-            .lights
-            .values()
-            .flat_map(|c| c.rooms.iter().copied())
-            .collect();
-        let mut out = Vec::new();
-        for rid in rooms {
+        let mut rooms = self.lit_rooms.take().unwrap_or_else(|| self.list_lit_rooms());
+        let power_off = hooks.hydro_power_off();
+        let mut out = Vec::with_capacity(rooms.len());
+        for room in &mut rooms {
+            let rid = room.id;
             let Some(def) = w.meta.get_room_def_by_id(rid) else {
                 continue;
             };
             let Some(b) = def.building else { continue };
             let building_id = w.meta.building_defs[b.0 as usize].id;
-            let mut active = def.lights_active.get();
-            if hooks.hydro_power_off() {
-                let switch_has_power = self
-                    .lights
-                    .values()
-                    .flat_map(|c| &c.room_switches)
-                    .any(|&(room, (x, y, z))| room == rid && hooks.room_switch_has_power(x, y, z));
-                if !switch_has_power {
-                    active = false;
-                }
-            }
+            let active = def.lights_active.get()
+                && (!power_off || room.switches.iter().any(|&(x, y, z)| hooks.room_switch_has_power(x, y, z)));
             for (i, r) in def.rects.iter().enumerate() {
-                let key = *self.room_light_keys.entry((rid, i)).or_insert_with(|| {
-                    self.next_key += 1;
-                    self.next_key
-                });
+                if i == room.keys.len() {
+                    room.keys.push(*self.room_light_keys.entry((rid, i)).or_insert_with(|| {
+                        self.next_key += 1;
+                        self.next_key
+                    }));
+                }
+                let key = room.keys[i];
                 // `IsoRoomLight.isInBounds()`: near any local player's map.
                 let in_bounds =
                     self.chunk_maps
@@ -1090,7 +1105,23 @@ impl WorldLighting {
                 });
             }
         }
+        self.lit_rooms = Some(rooms);
         out
+    }
+
+    /// The rooms of the chunks' switches.
+    fn list_lit_rooms(&self) -> Vec<LitRoom> {
+        let mut rooms: Vec<i64> = self.lights.values().flat_map(|c| c.rooms.iter().copied()).collect();
+        rooms.sort_unstable();
+        rooms.dedup();
+        let mut rooms: Vec<_> =
+            rooms.into_iter().map(|id| LitRoom { id, switches: Vec::new(), keys: Vec::new() }).collect();
+        for &(id, at) in self.lights.values().flat_map(|c| &c.room_switches) {
+            if let Ok(i) = rooms.binary_search_by_key(&id, |r| r.id) {
+                rooms[i].switches.push(at);
+            }
+        }
+        rooms
     }
 
     /// Sets local player `player`'s chunk map, `(getWorldXMin(),
@@ -1399,5 +1430,27 @@ impl WorldLighting {
                 rs.cut.dark_multi = l.dark_multi;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rooms_switches_are_found_in_any_chunk() {
+        let mut lighting = WorldLighting::new();
+        let chunk = |rooms: &[i64], switches: &[(i64, i32)]| ChunkLights {
+            rooms: rooms.iter().copied().collect(),
+            room_switches: switches.iter().map(|&(room, x)| (room, (x, 0, 0))).collect(),
+            ..Default::default()
+        };
+        lighting.lights.insert((0, 0), chunk(&[7, 3], &[(7, 1), (9, 2)]));
+        lighting.lights.insert((1, 0), chunk(&[3], &[(7, 9), (3, 8)]));
+        lighting.lights.insert((2, 0), chunk(&[5], &[]));
+        let mut rooms = lighting.list_lit_rooms();
+        rooms.iter_mut().for_each(|r| r.switches.sort_unstable());
+        let rooms: Vec<_> = rooms.iter().map(|r| (r.id, r.switches.iter().map(|s| s.0).collect::<Vec<_>>())).collect();
+        assert_eq!(rooms, [(3, vec![8]), (5, vec![]), (7, vec![1, 9])]);
     }
 }

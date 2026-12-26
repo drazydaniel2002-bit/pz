@@ -1,6 +1,11 @@
 //! Game loop and state machine: `GameWindow`, `GameStateMachine` and game
 //! states (`MainScreenState`, `GameLoadingState`, `IngameState`).
 
+/// The client's: what is measured here is what the game does.
+#[cfg(test)]
+#[global_allocator]
+static MEMORY: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 pub mod boot;
 pub mod failure;
 mod designation;

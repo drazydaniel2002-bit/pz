@@ -58,3 +58,4 @@ sha2 = "0.10.9"
 
 [dev-dependencies]
 pz-world = { workspace = true, features = ["test-util"] }
+mimalloc.workspace = true

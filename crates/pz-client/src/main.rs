@@ -29,6 +29,11 @@ mod main_screen;
 
 use std::path::{Path, PathBuf};
 
+/// The game asks for memory many thousands of times a second, from many
+/// threads; the system's allocator, above all the one of Windows, is slower.
+#[global_allocator]
+static MEMORY: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), png::EncodingError> {
     let file = std::fs::File::create(path)?;
     let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width, height);

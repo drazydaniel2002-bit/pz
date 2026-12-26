@@ -12,6 +12,7 @@ publish = false
 
 [workspace.dependencies]
 rustc-hash = "2"
+mimalloc = "3.7"
 pz-kahlua = { path = "crates/pz-kahlua" }
 pz-fs = { path = "crates/pz-fs" }
 pz-scripts = { path = "crates/pz-scripts" }

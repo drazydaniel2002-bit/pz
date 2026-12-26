@@ -38,7 +38,9 @@ todos = {(p["name"], p["version"]): p
          for p in paquetes(RAIZ / "Cargo.toml", "pz-client") + paquetes(RAIZ / "launcher/Cargo.toml", "cuarentena")}
 de_quien, sin_texto = {}, []
 for (nombre, version), p in sorted(todos.items()):
-    encontrados = textos(Path(p["manifest_path"]).parent)
+    carpeta = Path(p["manifest_path"]).parent
+    # Si no está a la vista, la del código de otro que trae dentro (mimalloc).
+    encontrados = textos(carpeta) or [t for d in sorted(carpeta.iterdir()) if d.is_dir() and p["source"] for t in textos(d)]
     quien = f"{nombre} {version} ({p['license'] or 'ver texto'})"
     if not encontrados and p["source"]:
         sin_texto.append(f"{quien}  {p['repository'] or ''}")
