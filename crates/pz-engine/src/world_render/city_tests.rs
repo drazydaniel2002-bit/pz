@@ -614,15 +614,17 @@ fn city_load() {
 }
 
 /// Driving alone, for a profiler to collect in [`City::frame`]: it is much
-/// slower there, and so is given longer to load.
+/// slower there, and so is given longer to load. `CITY_SPEED=0` stands
+/// still.
 #[test]
 #[ignore = "a measurement"]
 fn city_drive() {
+    let speed = std::env::var("CITY_SPEED").map_or(0.4, |s| s.parse().unwrap());
     let mut city = City::new(180.0, 130.0);
     city.horde.world.streamer_time = Some(Duration::from_millis(150));
     pz_lua_api::bind_core::shared_core().borrow_mut().set_no_save(true);
     city.start_stuff();
-    let mut times: Vec<FrameTime> = (0..160).map(|_| city.frame(0.4, 0.0)).skip(40).collect();
+    let mut times: Vec<FrameTime> = (0..160).map(|_| city.frame(speed, 0.0)).skip(40).collect();
     report("driving", &mut times);
 }
 

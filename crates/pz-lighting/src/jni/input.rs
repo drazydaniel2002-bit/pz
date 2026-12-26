@@ -242,7 +242,7 @@ pub fn seam(dx: i32, dy: i32) -> u64 {
         1 => 0xff,
         _ => 0,
     };
-    column * 0x0101_0101_0101_0101 & rows
+    (column * 0x0101_0101_0101_0101) & rows
 }
 
 /// `IsoLightSource` as `checkLights` sees it.

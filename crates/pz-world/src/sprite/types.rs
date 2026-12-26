@@ -156,6 +156,8 @@ pub struct SpriteTables {
     pub ty: ObjectTypes,
     /// `WallN`, `WallW` and `WallNW`, if the game has them.
     pub walls: [Option<IsoFlagType>; 3],
+    /// `DoorWallN` and `DoorWallW`, if the game has them.
+    pub door_walls: [Option<IsoFlagType>; 2],
 }
 
 fn index_map<T>(names: &[String], mk: impl Fn(u8) -> T) -> FxHashMap<String, T> {
@@ -187,6 +189,7 @@ impl SpriteTables {
         Ok(SpriteTables {
             flag: Flags::resolve(&flag_by_name)?,
             walls: ["WallN", "WallW", "WallNW"].map(|n| flag_by_name.get(n).copied()),
+            door_walls: ["DoorWallN", "DoorWallW"].map(|n| flag_by_name.get(n).copied()),
             ty: ObjectTypes::resolve(&object_type_by_name)?,
             flag_names,
             object_type_names,

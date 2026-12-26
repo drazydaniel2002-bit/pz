@@ -86,6 +86,11 @@ pub trait CutawayWorld {
     fn max_height(&self) -> i32 {
         32
     }
+    /// A level that no square is at or above, if the world knows one: there
+    /// is nothing to find from there up to [`Self::max_height`].
+    fn top(&self) -> i32 {
+        self.max_height()
+    }
     /// `BuildingDef.getRoofRoomID(level)`: the synthetic room id of a
     /// building's roof at `level`. The original numbers these per cell; any
     /// id distinct from real rooms works.
@@ -332,11 +337,11 @@ fn room_or_roof(world: &dyn CutawayWorld, sq: &RenderSquare, level: i32) -> Opti
 /// `IsoGridOcclusionData.GetBuildingFloorsProjectedOnSquare`: the
 /// buildings whose floors (at any level above) project onto `(x, y, z)`,
 /// and whether an orphan structure could be in the way.
-fn floors_projected_on_square(world: &dyn CutawayWorld, out: &mut Vec<BuildingId>, x: i32, y: i32, z: i32) -> bool {
+fn floors_projected_on_square(world: &dyn CutawayWorld, top: i32, out: &mut Vec<BuildingId>, x: i32, y: i32, z: i32) -> bool {
     let mut orphan = false;
     let (mut x, mut y, mut z) = (x, y, z);
     let empty_outside = |b: BuildingId| world.building(b).is_some_and(|d| d.entirely_empty_outside);
-    while z < world.max_height() {
+    while z < top {
         if let Some(test) = world.square(x, y, z) {
             let mut building = test.cut.building;
             if building.is_none() {
@@ -398,20 +403,25 @@ pub struct OcclusionData {
 
 impl OcclusionData {
     pub fn compute(world: &dyn CutawayWorld, x: i32, y: i32, z: i32) -> Self {
+        Self::below(world, world.top().min(world.max_height()), x, y, z)
+    }
+
+    /// [`Self::compute`] with no square at `top` or above.
+    fn below(world: &dyn CutawayWorld, top: i32, x: i32, y: i32, z: i32) -> Self {
         let mut all = Vec::new();
         let mut left = Vec::new();
         let mut right = Vec::new();
         let mut orphan = false;
         for d in 0..4 {
-            orphan |= floors_projected_on_square(world, &mut all, x + d, y + d, z);
+            orphan |= floors_projected_on_square(world, top, &mut all, x + d, y + d, z);
         }
         let mut left_orphan = false;
         for d in 0..3 {
-            left_orphan |= floors_projected_on_square(world, &mut left, x + d, y + 1 + d, z);
+            left_orphan |= floors_projected_on_square(world, top, &mut left, x + d, y + 1 + d, z);
         }
         let mut right_orphan = false;
         for d in 0..3 {
-            right_orphan |= floors_projected_on_square(world, &mut right, x + 1 + d, y + d, z);
+            right_orphan |= floors_projected_on_square(world, top, &mut right, x + 1 + d, y + d, z);
         }
         left_orphan |= orphan;
         right_orphan |= orphan;
@@ -450,7 +460,8 @@ pub fn buildings_in_front_of_character(world: &dyn CutawayWorld, square: Option<
     let mut orphan = false;
     let Some(sq) = square else { return (out, orphan) };
     let (x, y, z) = (sq.x, sq.y, sq.z);
-    let mut visit = |x: i32, y: i32, z: i32, right: bool| buildings_in_front_of_square(world, x, y, z, right, &mut out, &mut orphan);
+    let top = world.top().min(world.max_height());
+    let mut visit = |x: i32, y: i32, z: i32, right: bool| buildings_in_front_of_square(world, top, (x, y, z), right, &mut out, &mut orphan);
     visit(x, y, z, right_of_square);
     if z < world.max_height() {
         visit(x - 1 + 3, y - 1 + 3, z + 1, right_of_square);
@@ -467,14 +478,14 @@ pub fn buildings_in_front_of_character(world: &dyn CutawayWorld, square: Option<
 }
 
 /// `GetBuildingsInFrontOfCharacterSquare`.
-fn buildings_in_front_of_square(world: &dyn CutawayWorld, x: i32, y: i32, z: i32, right: bool, out: &mut Vec<BuildingId>, orphan: &mut bool) {
+fn buildings_in_front_of_square(world: &dyn CutawayWorld, top: i32, (x, y, z): (i32, i32, i32), right: bool, out: &mut Vec<BuildingId>, orphan: &mut bool) {
     if world.square(x, y, z).is_none() {
-        if z < world.max_height() {
-            buildings_in_front_of_square(world, x + 3, y + 3, z + 1, right, out, orphan);
+        if z < top {
+            buildings_in_front_of_square(world, top, (x + 3, y + 3, z + 1), right, out, orphan);
         }
         return;
     }
-    let data = OcclusionData::compute(world, x, y, z);
+    let data = OcclusionData::below(world, top, x, y, z);
     let filter = if right { OcclusionFilter::Right } else { OcclusionFilter::Left };
     *orphan |= data.orphan(filter);
     for b in data.buildings(filter) {

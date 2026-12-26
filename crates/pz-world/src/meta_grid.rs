@@ -6,6 +6,7 @@ use std::io;
 
 use pz_core::debug::{self, DebugType, FmtArg, StackElement};
 use pz_fs::GameFs;
+use rustc_hash::FxHashMap;
 
 use crate::bra::BufferedRandomAccessFile;
 use crate::defs::{
@@ -166,7 +167,7 @@ pub struct IsoMetaCell {
     pub(crate) chunk_map: Vec<Option<IsoMetaChunk>>,
     /// Header name of `info` within the highest-priority `MapFiles` that has it.
     pub info: Option<(usize, String)>,
-    pub rooms: HashMap<i64, RoomIdx>,
+    pub rooms: FxHashMap<i64, RoomIdx>,
     pub room_by_meta_id: HashMap<i64, RoomIdx>,
     pub room_list: Vec<RoomIdx>,
     pub buildings: Vec<BuildingIdx>,
@@ -194,7 +195,7 @@ impl IsoMetaCell {
             wy,
             chunk_map: vec![None; 1024],
             info: None,
-            rooms: HashMap::new(),
+            rooms: FxHashMap::default(),
             room_by_meta_id: HashMap::new(),
             room_list: Vec::new(),
             buildings: Vec::new(),

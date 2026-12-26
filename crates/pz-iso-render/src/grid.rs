@@ -378,6 +378,11 @@ impl<T> SquareGrid<T> {
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
+
+    /// A level that no square is at or above.
+    pub fn top(&self) -> i32 {
+        self.chunks.values().map(|c| c.min + c.levels.len() as i32).max().unwrap_or(0)
+    }
 }
 
 impl<T> std::ops::Index<&(i32, i32, i32)> for SquareGrid<T> {

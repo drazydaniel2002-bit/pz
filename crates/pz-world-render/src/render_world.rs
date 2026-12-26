@@ -2,6 +2,7 @@
 //! sprites, seam neighbours, cutaway and occlusion inputs, plus a
 //! [`CutawayWorld`] over the result.
 
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 
 use pz_iso_render::cell::LevelSquares;
@@ -16,6 +17,7 @@ use pz_iso_render::blood::{ChunkBlood, FloorBloodSplat};
 use pz_iso_render::{CutawayWorld, ObjectKind, RenderObject, RenderSquare};
 use pz_world::isoregion::IsoRegions;
 use pz_world::sprite::IsoFlagType;
+use rustc_hash::FxHashMap;
 use pz_world::square::IsoDirections;
 use pz_world::{BuildingIdx, GetSquare, IsoCell, IsoGridSquare, IsoMetaGrid, IsoSpriteManager};
 
@@ -187,7 +189,8 @@ pub fn puddle_square(
     sq: &IsoGridSquare,
 ) -> HostResult<PuddleSquare> {
     let f = &w.sprites.tables.flag;
-    let mut names = Vec::new();
+    let in_room = sq.is_in_a_room(w.meta, regions);
+    let mut dir = puddles_dir(in_room, None);
     for object in &sq.objects {
         let object = object
             .try_borrow()
@@ -196,8 +199,12 @@ pub fn puddle_square(
             let sprite = w.sprites.sprites.get(attached.sprite).ok_or(
                 RuntimeHostError::InvalidHostState("puddle attached sprite index"),
             )?;
-            if let Some(name) = sprite.name.as_deref() {
-                names.push(name);
+            // The last one that says a way.
+            if let Some(name) = sprite.name.as_deref().filter(|_| !in_room) {
+                let way = puddles_dir(false, [name]);
+                if way != puddles_dir(false, None) {
+                    dir = way;
+                }
             }
         }
     }
@@ -207,15 +214,38 @@ pub fn puddle_square(
         collide_w: sq.has(f.collideW),
         collide_n: sq.has(f.collideN),
         sloped: sq.has_sloped_surface(),
-        puddles_dir: puddles_dir(sq.is_in_a_room(w.meta, regions), names.into_iter()),
+        puddles_dir: dir,
     })
+}
+
+/// [`puddle_square`] of the squares read so far: each is read for its own
+/// puddles and for those of the eight around it.
+#[derive(Default)]
+pub struct PuddleSquares(RefCell<FxHashMap<(i32, i32, i32), PuddleSquare>>);
+
+impl PuddleSquares {
+    fn get(&self, w: &WorldView<'_>, regions: &IsoRegions, sq: &IsoGridSquare) -> HostResult<PuddleSquare> {
+        let p = puddle_square(w, regions, sq)?;
+        self.0.borrow_mut().insert((sq.x, sq.y, sq.z), p);
+        Ok(p)
+    }
 }
 
 /// The same loaded-square corner masks used by drawing and ground interaction.
 pub fn puddle_geometry(w: &WorldView<'_>, regions: &IsoRegions, sq: &IsoGridSquare, perf_puddles: i32)
     -> HostResult<PuddlesGeometry> {
+    puddle_geometry_with(w, regions, sq, perf_puddles, &PuddleSquares::default())
+}
+
+/// [`puddle_geometry`], reading no square that `read` has.
+fn puddle_geometry_with(w: &WorldView<'_>, regions: &IsoRegions, sq: &IsoGridSquare, perf_puddles: i32, read: &PuddleSquares)
+    -> HostResult<PuddlesGeometry> {
     let (x, y, z) = (sq.x, sq.y, sq.z);
-    let input = puddle_square(w, regions, &sq)?;
+    let known = |p: (i32, i32, i32)| read.0.borrow().get(&p).copied();
+    let input = match known((x, y, z)) {
+        Some(p) => p,
+        None => read.get(w, regions, sq)?,
+    };
     // The pure geometry callback is infallible. Record the first host
     // fault and reject the whole uncommitted geometry after it returns.
     // No false-absence geometry is published and no later body is read.
@@ -224,6 +254,9 @@ pub fn puddle_geometry(w: &WorldView<'_>, regions: &IsoRegions, sq: &IsoGridSqua
         if fault.borrow().is_some() {
             return None;
         }
+        if let Some(p) = known((x + dx, y + dy, z)) {
+            return Some(p);
+        }
         let Some(n) = w.cell.get_grid_square(x + dx, y + dy, z) else {
             return None;
         };
@@ -231,7 +264,7 @@ pub fn puddle_geometry(w: &WorldView<'_>, regions: &IsoRegions, sq: &IsoGridSqua
             let n = n
                 .try_borrow()
                 .map_err(|_| RuntimeHostError::Borrowed("puddle neighbour square"))?;
-            puddle_square(w, regions, &n)
+            read.get(w, regions, &n)
         })();
         match value {
             Ok(value) => Some(value),
@@ -251,24 +284,23 @@ pub fn puddle_geometry(w: &WorldView<'_>, regions: &IsoRegions, sq: &IsoGridSqua
 /// `getWallType()`: 1 north wall, 4 west wall (5 for `WallNW`), 8 the east
 /// neighbour has a west wall, 2 the south neighbour has a north wall.
 pub fn wall_type(w: &WorldView<'_>, sq: &IsoGridSquare) -> HostResult<i32> {
-    let t = &w.sprites.tables;
-    let flag =
-        |s: &IsoGridSquare, n: &str| t.flag_from_string(n).is_some_and(|f: IsoFlagType| s.has(f));
+    let [n, west, nw] = w.sprites.tables.walls;
+    let flag = |s: &IsoGridSquare, f: Option<IsoFlagType>| f.is_some_and(|f| s.has(f));
     let mut ty = 0;
-    if flag(sq, "WallN") {
+    if flag(sq, n) {
         ty |= 1;
     }
-    if flag(sq, "WallW") {
+    if flag(sq, west) {
         ty |= 4;
     }
-    if flag(sq, "WallNW") {
+    if flag(sq, nw) {
         ty |= 5;
     }
     if let Some(e) = sq.get_adjacent_square(IsoDirections::E, w.cell) {
         let e = e
             .try_borrow()
             .map_err(|_| RuntimeHostError::Borrowed("wall east square"))?;
-        if flag(&e, "WallW") || flag(&e, "WallNW") {
+        if flag(&e, west) || flag(&e, nw) {
             ty |= 8;
         }
     }
@@ -276,7 +308,7 @@ pub fn wall_type(w: &WorldView<'_>, sq: &IsoGridSquare) -> HostResult<i32> {
         let s = s
             .try_borrow()
             .map_err(|_| RuntimeHostError::Borrowed("wall south square"))?;
-        if flag(&s, "WallN") || flag(&s, "WallNW") {
+        if flag(&s, n) || flag(&s, nw) {
             ty |= 2;
         }
     }
@@ -300,8 +332,8 @@ pub fn has_window_frame(sq: &IsoGridSquare, north: bool) -> HostResult<bool> {
 /// The live seam reads retain faults from actual neighbour/sprite bodies.
 pub fn seam_neighbours(w: &WorldView<'_>, sq: &IsoGridSquare) -> HostResult<SeamNeighbours> {
     let t = &w.sprites.tables;
-    let flag =
-        |s: &IsoGridSquare, n: &str| t.flag_from_string(n).is_some_and(|f: IsoFlagType| s.has(f));
+    let [door_n, door_w] = t.door_walls;
+    let flag = |s: &IsoGridSquare, f: Option<IsoFlagType>| f.is_some_and(|f| s.has(f));
     let s_owner = sq.get_adjacent_square(IsoDirections::S, w.cell);
     let e_owner = sq.get_adjacent_square(IsoDirections::E, w.cell);
     let s_guard = s_owner
@@ -333,13 +365,13 @@ pub fn seam_neighbours(w: &WorldView<'_>, sq: &IsoGridSquare) -> HostResult<Seam
         e_water: e.is_some_and(|e| e.has(t.flag.water)),
         s_wall_w: match s {
             Some(s) => {
-                wall_type(w, s)? & 4 != 0 || has_window_frame(s, false)? || flag(s, "DoorWallW")
+                wall_type(w, s)? & 4 != 0 || has_window_frame(s, false)? || flag(s, door_w)
             }
             None => false,
         },
         e_wall_n: match e {
             Some(e) => {
-                wall_type(w, e)? & 1 != 0 || has_window_frame(e, true)? || flag(e, "DoorWallN")
+                wall_type(w, e)? & 1 != 0 || has_window_frame(e, true)? || flag(e, door_n)
             }
             None => false,
         },
@@ -495,13 +527,15 @@ impl RenderWorld {
     /// `(x, y, z)`: its puddle geometry re-initialised from the world
     /// square and its eight neighbours on the level (`init`, then
     /// `shouldRender`'s puddles leaking into rooms). `perf_puddles` is
-    /// `Core.getPerfPuddles()`. Does nothing without both squares.
+    /// `Core.getPerfPuddles()`. Does nothing without both squares. `read`
+    /// goes from square to square while the world stays the same.
     pub fn init_puddles(
         &mut self,
         w: &WorldView<'_>,
         regions: &IsoRegions,
         (x, y, z): (i32, i32, i32),
         perf_puddles: i32,
+        read: &PuddleSquares,
     ) -> HostResult<()> {
         let (Some(sq), Some(rs)) = (
             w.cell.get_grid_square(x, y, z),
@@ -512,7 +546,7 @@ impl RenderWorld {
         let sq = sq
             .try_borrow()
             .map_err(|_| RuntimeHostError::Borrowed("puddle square"))?;
-        rs.puddles = Some(puddle_geometry(w, regions, &sq, perf_puddles)?);
+        rs.puddles = Some(puddle_geometry_with(w, regions, &sq, perf_puddles, read)?);
         Ok(())
     }
 
@@ -636,6 +670,10 @@ impl pz_iso_render::weather::SurfaceWorld for RenderWorld {
 impl CutawayWorld for RenderWorld {
     fn square(&self, x: i32, y: i32, z: i32) -> Option<&RenderSquare> {
         self.squares.get(&(x, y, z))
+    }
+
+    fn top(&self) -> i32 {
+        self.squares.top()
     }
 
     fn building(&self, id: BuildingId) -> Option<BuildingDef> {

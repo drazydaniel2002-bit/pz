@@ -161,8 +161,9 @@ impl PendingRender {
         }
         let mut recalc = self.puddles.clone();
         recalc.extend(render.puddles_recalc.iter().copied());
+        let read = Default::default();
         for p in recalc {
-            render.init_puddles(w, puddles.regions, p, puddles.perf_puddles)?;
+            render.init_puddles(w, puddles.regions, p, puddles.perf_puddles, &read)?;
         }
         self.chunks.clear();
         self.squares.clear();
