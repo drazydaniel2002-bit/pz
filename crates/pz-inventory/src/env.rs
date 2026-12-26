@@ -80,10 +80,9 @@ pub trait ItemEnv {
     }
 
     /// Whether items of this script are decoded into fields; others stay
-    /// raw records. `AnimalInventoryItem` (a whole `IsoAnimal`) is not
-    /// ported.
+    /// raw records.
     fn decodes(&self, t: &ItemTemplate) -> bool {
-        t.class != ItemClass::Animal && self.components().knows_factory_components(t)
+        self.components().knows_factory_components(t)
     }
 
     /// `extraItems` load and save: id to full type and back through the

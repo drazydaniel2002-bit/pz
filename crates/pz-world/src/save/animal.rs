@@ -474,6 +474,12 @@ impl IsoAnimal {
             w.i8(1);
             w.i8(ctx.class_id("Animal")?);
         }
+        self.save_body(w, ctx.settings.calendar_millis);
+        Ok(())
+    }
+
+    /// `save(output, debug, false)`: no more than the animal itself.
+    pub fn save_body(&self, w: &mut Writer, calendar_millis: i64) {
         let (msb, lsb) = self.animal_zone.unwrap_or((0, 0));
         w.i64(msb);
         w.i64(lsb);
@@ -504,7 +510,7 @@ impl IsoAnimal {
         w.i32(self.age);
         w.f64(self.hours_survived);
         // GameTime.getCalender().getTimeInMillis().
-        w.i64(ctx.settings.calendar_millis);
+        w.i64(calendar_millis);
         w.f32(self.size);
         w.i32(self.attach_back_to_mother);
         match self.mother {

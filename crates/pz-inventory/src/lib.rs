@@ -4,6 +4,7 @@
 //! `ItemContainer` with `CompressIdenticalItems`, and the item ids of
 //! `WorldDictionary`.
 
+pub mod carried_animal;
 pub mod alarm;
 pub mod api;
 pub mod archive;

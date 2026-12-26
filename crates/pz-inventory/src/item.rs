@@ -437,6 +437,8 @@ pub enum ItemKind {
         map_id: String,
         symbols: Vec<u8>,
     },
+    /// `AnimalInventoryItem`: an animal in someone's hands.
+    Animal(crate::carried_animal::CarriedAnimal),
 }
 
 /// `InventoryItem` state that saving and loading touch.
@@ -619,7 +621,7 @@ impl InventoryItem {
                 map_id: String::new(),
                 symbols: Vec::new(),
             },
-            ItemClass::Animal => ItemKind::Plain,
+            ItemClass::Animal => ItemKind::Animal(Default::default()),
         };
         InventoryItem {
             world_item: crate::world_item::WorldItemSlot::default(),
@@ -1003,6 +1005,7 @@ impl InventoryItem {
                 w.string(map_id);
                 w.bytes(symbols);
             }
+            ItemKind::Animal(a) => w.bytes(&a.bytes()),
             ItemKind::Container(c) => {
                 let saved = c
                     .container
@@ -1433,6 +1436,9 @@ impl InventoryItem {
                     return Err(SaveError("map symbols version is not 2".into()));
                 }
                 *symbols = rest.to_vec();
+            }
+            ItemKind::Animal(a) => {
+                *a = crate::carried_animal::CarriedAnimal::saved(r.bytes(r.remaining())?.to_vec());
             }
             ItemKind::Container(c) => {
                 // The bag keeps its container object: `clear()`, then the
