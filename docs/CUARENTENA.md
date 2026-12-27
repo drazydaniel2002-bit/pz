@@ -502,6 +502,30 @@ El registro de la 16 en un equipo con el juego instalado explicaba casi todo con
 - **El registro** pone los segundos delante de cada línea, dice qué fotogramas pasan de 200 ms y en qué se fueron
   (`a frame took`), y qué evento suena, por dónde va y con qué volumen (`audio:`).
 
+## Los sonidos de la partida, los golpes y el zoom (versión 19)
+
+El registro de la 18 decía que la música del menú seguía en el mundo, que no sonaba nada más, que no se podía empujar ni
+golpear y que la rueda no movía la cámara.
+
+- **La música.** Los bancos del juego llevan toda la música en un solo evento y eligen con el parámetro `MusicState`.
+  Nadie lo cambiaba. Ahora sigue al juego: menú, carga y partida (`pz-sound`).
+- **Los zombis** no tenían voz, ni pasos, ni golpes en las puertas. `pz-engine/src/zombie_sounds.rs` reparte 20 voces
+  entre los más cercanos (12 en equipos de 4 hilos o menos), con preferencia para el que persigue a alguien, y como mucho
+  12 pasos, 10 golpes y 12 ruidos más a la vez. Con 18 000 zombis cuesta lo mismo que con 50.
+- **Las cosas del mundo** tampoco sonaban. `pz-engine/src/object_sounds.rs` hace lo que `ObjectAmbientEmitters`: neveras,
+  farolas, letreros, máquinas, relojes, goteras, árboles, tiendas de campaña, y puertas y ventanas entre dentro y fuera. Se mira un trozo del mapa por
+  fotograma y suenan como mucho 10 a la vez (6 con 4 hilos o menos).
+- **Golpear y empujar.** Faltaban el arma de las manos vacías (`Base.BareHands`), el silbido del arma, el golpe en la
+  cabeza o el cuerpo, el de las armaduras, y el tiempo que un zombi tarda en reponerse.
+- **Correr.** Las medias vueltas daban vuelta y media: al esqueleto de las personas le faltaban los huesos que giran el
+  tronco y los que cambian de padre. Un paso dicho a la vez por dos animaciones mezcladas sonaba dos veces.
+- **El zoom** iba a su destino de golpe o no iba. Ahora la rueda pide un nivel y la cámara llega en una quinta de segundo.
+- **Mezclar cuesta la mitad.** Lo que nadie oye, por lejos o a volumen cero, no se mezcla, y los filtros llevan los dos
+  oídos y varias bandas a la vez: 40 sonidos con sus cuatro capas, de 4,5 a 2,3 ms por bloque de 21 ms.
+- **OpenGL 4.0** (Intel HD 2500 y 4000 en Windows). El mundo salía casi negro, porque allí las texturas
+  comprimidas se quedaban vacías (`pz-gpu/src/old_gl.rs`). Y preguntar a la gráfica cuánto tardó paraba al procesador hasta que terminaba, en cada fotograma; ahora
+  se le pregunta cuatro fotogramas después (`pz-gpu/src/dynamic.rs`).
+
 ### Probarlo sin el juego
 
 El servidor dedicado oficial de Project Zomboid se baja gratis y trae los mapas, los guiones y el Lua, pero no el arte ni
@@ -516,6 +540,10 @@ el tamaño correcto. No es bonito, pero se juega entero.
   ventana de verdad lo apunta siempre al cerrar: en `registros\ultimo.log` se ve qué le cuesta a cada equipo.
 - Con `Xvfb` y `xdotool` se prueba la ventana de verdad, desde el menú hasta el mundo.
 - El sonido real no se puede oír así: faltan los bancos. Sus reglas se prueban con bancos inventados (`pz-audio`).
+  `PZ_SOUND_TRACE=archivo.txt` escribe qué sonaría: qué evento empieza, a qué distancia, con qué parámetros y cuándo para
+  (`pz-sound/src/trace_backend.rs`).
+- En `PZ_HEADLESS_INPUT`, cada línea es un fotograma y una acción: `40 mouse 640 100`, `60 button 1 down`, `90 57 down`
+  (una tecla por su número), `208 wheel -1` o `300 png x.png`.
 
 ## El launcher
 
