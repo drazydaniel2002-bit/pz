@@ -62,6 +62,10 @@ impl<I: 'static> StateMachine<I> {
     fn is_substate_id(&self, id: StateId) -> bool {
         self.sub_states.iter().any(|slot| slot.state.is_some_and(|s| s.id() == id))
     }
+    /// Whether `id` is the root or a sub state.
+    pub fn is_in(&self, id: StateId) -> bool {
+        self.is_substate_id(id) || self.current.is_some_and(|s| s.id() == id)
+    }
     fn existing_slot(&self, s: StateRef<I>) -> Option<usize> {
         self.sub_states.iter().position(|slot| same_state(slot.state, Some(s)))
     }
@@ -284,7 +288,7 @@ impl<I: 'static> GameCharacter<I> {
 
     /// `isCurrentState` by class.
     pub fn is_current_state_id(&self, id: StateId) -> bool {
-        self.state.machine.is_substate_id(id) || self.current_state_id() == Some(id)
+        self.state.machine.is_in(id)
     }
 
     /// `getCurrentStateName()`.

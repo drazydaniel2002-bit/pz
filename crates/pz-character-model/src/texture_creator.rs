@@ -10,7 +10,8 @@
 //! [`TexRef::Job`]. Each job's result size is the largest input texture's
 //! size rounded up to a power of two (`TextureCombiner.getResultingWidth`).
 
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::data::{
@@ -32,7 +33,7 @@ pub const GL_DST_COLOR: u32 = 774;
 #[derive(Clone, Debug, PartialEq)]
 pub enum TexRef {
     /// A file under the game directory (`media/textures/...png`).
-    File(String),
+    File(Rc<str>),
     /// The result of an earlier job.
     Job(usize),
 }
@@ -71,15 +72,15 @@ impl SmartShader {
 /// `TextureCombinerShaderParam` (a float, or a min/max pair).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShaderParam {
-    pub name: String,
+    pub name: &'static str,
     pub min: f32,
     pub max: f32,
 }
 
 impl ShaderParam {
-    fn f(name: &str, v: f32) -> Self {
+    fn f(name: &'static str, v: f32) -> Self {
         ShaderParam {
-            name: name.into(),
+            name,
             min: v,
             max: v,
         }
@@ -112,8 +113,20 @@ pub(crate) struct SmartTexture {
     category: HashMap<i32, Vec<usize>>,
 }
 
-fn tex(path: &str) -> TexRef {
-    TexRef::File(path.to_string())
+/// The file at `path`. There are some hundreds of them, and tens in the
+/// textures of each character: each name is kept once.
+pub fn tex(path: &str) -> TexRef {
+    thread_local! {
+        static NAMES: RefCell<HashSet<Rc<str>>> = RefCell::default();
+    }
+    TexRef::File(NAMES.with_borrow_mut(|names| match names.get(path) {
+        Some(name) => name.clone(),
+        None => {
+            let name: Rc<str> = path.into();
+            names.insert(name.clone());
+            name
+        }
+    }))
 }
 
 fn mask_file(dir: &str, file: &str) -> String {

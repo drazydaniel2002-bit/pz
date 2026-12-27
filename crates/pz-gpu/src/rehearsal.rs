@@ -85,7 +85,7 @@ impl Plain {
             cache: None,
         });
         let params = g.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 16, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        Plain { ratio, pipeline, kept: Vec::new(), params, wrong, queue: g.queue.clone() }
+        Plain { ratio, pipeline, kept: Vec::new(), params, wrong, queue: wgpu::Queue::clone(&g.queue) }
     }
 }
 

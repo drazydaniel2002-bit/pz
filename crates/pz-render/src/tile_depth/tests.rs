@@ -39,7 +39,10 @@ fn write_png(path: &Path, w: u32, h: u32, data: &[u8]) {
 /// The red channel of every texel of a texture's backing image.
 fn red(tm: &TextureManager, t: &Texture) -> Vec<u8> {
     let d = tm.data(t.id.unwrap()).unwrap();
-    d.image.as_ref().unwrap().data.pixels.chunks(4).map(|p| p[0]).collect()
+    match &d.red {
+        Some(red) => red.values(),
+        None => d.image.as_ref().unwrap().data.pixels.chunks(4).map(|p| p[0]).collect(),
+    }
 }
 
 #[test]

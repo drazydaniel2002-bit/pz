@@ -44,6 +44,14 @@ pub const STREAMER_JOBS_PER_FRAME: usize = 4;
 pub(crate) const STREAMER_TIME_PER_FRAME: Option<std::time::Duration> =
     if cfg!(test) { None } else { Some(std::time::Duration::from_millis(3)) };
 
+/// The least time between two savings of the world's other files while
+/// chunks are written: the time and the players, and the rooms and zones of
+/// the whole map, that take long enough to show as a jerk. The original saves
+/// them all each time it runs out of chunks to write, and on the move that is
+/// several times a second. Leaving the game saves them all anyway.
+const HOT_SAVE_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+const HOT_SAVE_MAP_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// `IsoPlayer.MAX`.
 const MAX_PLAYERS: usize = 4;
 
@@ -623,6 +631,14 @@ impl StatesEngine for EngineStates<'_> {
         pz_lua_api::bind_world::square_queries::square_vis(player_index, sq.0, sq.1, sq.2) & 4 != 0
     }
 
+    fn sight(&self, player_index: i32) -> Option<Rc<pz_world::sight::Sight>> {
+        pz_lua_api::bind_world::square_queries::sight(player_index)
+    }
+
+    fn in_sight(&self) -> Option<Rc<Vec<i32>>> {
+        self.sim?.in_sight.borrow().clone()
+    }
+
     fn sees(&self, sq: (i32, i32, i32), player_index: i32) -> (bool, bool) {
         let vis = pz_lua_api::bind_world::square_queries::square_vis(player_index, sq.0, sq.1, sq.2);
         (vis & 2 != 0, vis & 4 != 0)
@@ -781,12 +797,6 @@ fn player_squares() -> Vec<(i32, i32, i32)> {
         .flatten()
         .filter_map(|p| p.try_borrow().ok().and_then(|c| c.path.current_square))
         .collect()
-}
-
-/// The zombies that update this frame, in list order, and how many frames
-/// each one advances ([`IsoWorld::share_out_turns`]).
-fn zombie_turns(zombies: &pz_characters::CharacterList<LuaItem>) -> Vec<(i32, f32)> {
-    pz_jobs::boxes(zombies, LuaGameCharacter::TURN).filter(|z| z.turn.share > 0.0).map(|z| (z.id, z.turn.share)).collect()
 }
 
 /// Those whose turn comes after the `i`th are brought closer meanwhile.
@@ -1293,6 +1303,7 @@ impl IsoWorld {
         if let Err(error) = self.activate_streamed_chunks(lua) {
             self.log_update_error(error);
         }
+        self.fill_new_chunks_in_time(lua);
         self.hand_off_events();
         self.process_remove_items();
         for error in pz_lua_api::bind_process_items::process_items(&mut lua.thread, sim.multiplier) {
@@ -1587,6 +1598,9 @@ impl IsoWorld {
         let sm = pz_lua_api::bind_registry::shared_script_manager();
         let chars = shared_characters();
         let player_sim = sim.player_context();
+        if self.sprites.is_some() {
+            self.share_out_turns(sim);
+        }
         for (i, p) in local_players().into_iter().enumerate() {
             let Some(p) = p else { continue };
             // A dead player updates (`updateWhileDead`, the death states)
@@ -1757,8 +1771,8 @@ impl IsoWorld {
         }
         // Each zombie is out of the list while it updates; the others and
         // the lent players stay reachable by id.
-        self.share_out_turns(sim);
-        let turns = zombie_turns(&self.zombies);
+        let turns = std::mem::take(&mut self.horde.turns_now);
+        let mut go_on = Vec::with_capacity(turns.len());
         let players: Vec<LuaGameCharacterRef> = local_players().into_iter().flatten().collect();
         let lent = self.lend_players(&players);
         let IsoWorld {
@@ -1811,9 +1825,13 @@ impl IsoWorld {
                             let mut cx = StateCx::new(&sm, &chars, sim, &mut *w);
                             let result = z.update_zombie(reg, action_groups, &mut cx);
                             cx.state_result()?;
+                            crate::zombie_turns::only_thought(&mut z);
                             Ok::<_, pz_characters::character::state::StateFailure>(result)
                         });
                         let zombie_id = z.id;
+                        if z.turn.share > 0.0 {
+                            go_on.push((id, z.turn.share));
+                        }
                         StateWorld::<LuaItem>::put_character(w, z);
                         let Some(result) = ran.transpose()? else { continue };
                         if died_since(sim, from) {
@@ -1830,6 +1848,7 @@ impl IsoWorld {
         ));
         sim.set_share(1.0);
         self.return_players(&players, lent);
+        self.horde.turns_now = go_on;
         match errors {
             Some(Ok(errors)) => {
                 for e in errors {
@@ -1851,8 +1870,7 @@ impl IsoWorld {
         use crate::contacts::{push_apart, Body, Touch};
         use pz_characters::character::context::SimContext;
         use pz_characters::character::states::ids;
-        /// Farther than this from every player nobody can tell.
-        const NEAR: f32 = 32.0;
+        use crate::zombie_turns::NEAR;
         let players: Vec<LuaGameCharacterRef> = local_players().into_iter().flatten().collect();
         let mut bodies = Vec::new();
         let mut who = Vec::new();
@@ -1867,10 +1885,14 @@ impl IsoWorld {
             who.push(-1 - n as i32);
         }
         let standing = bodies.len();
-        for (i, z) in pz_jobs::boxes(&self.zombies, LuaGameCharacter::BODY).enumerate() {
-            let v = &z.vars;
-            if !eyes.iter().any(|e| (e.0 - v.x).abs() < NEAR && (e.1 - v.y).abs() < NEAR)
-                || !z.is_zombie()
+        // SAFETY: plain values of each are read.
+        let body = |_, z: *const LuaGameCharacter| unsafe {
+            let v = &(*z).vars;
+            if !eyes.iter().any(|e| (e.0 - v.x).abs() < NEAR && (e.1 - v.y).abs() < NEAR) {
+                return None;
+            }
+            let z = &*z;
+            if !z.is_zombie()
                 || v.on_floor
                 || v.crawling
                 || z.is_dead()
@@ -1880,11 +1902,18 @@ impl IsoWorld {
                     .iter()
                     .any(|s| z.is_current_state_id(*s))
             {
-                continue;
+                return None;
             }
             // One that waits is in the way, but it moves when its turn comes.
             let (x, y) = if z.turn.share > 0.0 { (v.next_x, v.next_y) } else { (v.x, v.y) };
-            bodies.push(Body { x, y, level: v.z.floor() as i32, radius: z.zombie.width, weight: 1.0, turn: z.turn.share });
+            Some(Body { x, y, level: v.z.floor() as i32, radius: z.zombie.width, weight: 1.0, turn: z.turn.share })
+        };
+        let near = self.horde.may_touch(&self.zombies, bodies.iter().map(|b| (b.x, b.y)));
+        let mut found = Vec::new();
+        // SAFETY: as `body` says.
+        unsafe { pz_jobs::gather_some(&self.zombies, &near, LuaGameCharacter::BODY, &mut found, body) };
+        for (i, body) in near.iter().zip(found).filter_map(|(i, b)| Some((*i, b?))) {
+            bodies.push(body);
             who.push(i as i32);
         }
         if bodies.len() < 2 {
@@ -1956,7 +1985,7 @@ impl IsoWorld {
         }
         let mut dying = Vec::new();
         // The zombies count themselves on the player they chase.
-        let turns = zombie_turns(&self.zombies);
+        let turns = self.horde.turns_of(&self.zombies);
         let players: Vec<LuaGameCharacterRef> = local_players().into_iter().flatten().collect();
         let lent = self.lend_players(&players);
         let IsoWorld { sprites, states_runtime, zombies, models, floor_world, horde, .. } = self;
@@ -3245,7 +3274,8 @@ impl IsoWorld {
         let mut host_error = None;
         // A zombie's attack events reach its target player: the players are
         // lent to the list and each zombie is out of it for its events.
-        let turns = zombie_turns(&self.zombies);
+        let turns = self.horde.turns_of(&self.zombies);
+        let everyone = self.horde.ids_of(&self.zombies);
         let players: Vec<LuaGameCharacterRef> = local_players().into_iter().flatten().collect();
         let lent = self.lend_players(&players);
         let mut dying = Vec::new();
@@ -3253,19 +3283,16 @@ impl IsoWorld {
         // time the more it is.
         let mut new = rustc_hash::FxHashSet::default();
         let (mut new_time, mut new_models) = (std::time::Duration::ZERO, 0);
-        let everyone: Vec<i32> = pz_jobs::boxes(&self.zombies, LuaGameCharacter::TURN).map(|z| z.id).collect();
-        let settled = models.knows_all(&everyone, ids.len());
-        for chr in self.zombies.iter_mut().filter(|c| !settled && !c.is_player()) {
+        for i in models.without_model(&everyone, ids.len()) {
+            let Some(chr) = self.zombies.get_mut(i).filter(|c| !c.is_player()) else { continue };
             // `ModelManager.Add`: the zombie dresses before its body model
             // is built.
-            if !models.contains_character(chr.id) {
-                new.insert(chr.id);
-                let started = std::time::Instant::now();
-                let dressed = crate::zombie_dress::dress_zombie(&lua.thread, chr);
-                new_time += started.elapsed();
-                if let Err(e) = dressed {
-                    errors.push(format!("ModelManager.dressInRandomOutfit: {e}"));
-                }
+            new.insert(chr.id);
+            let started = std::time::Instant::now();
+            let dressed = crate::zombie_dress::dress_zombie(&lua.thread, chr);
+            new_time += started.elapsed();
+            if let Err(e) = dressed {
+                errors.push(format!("ModelManager.dressInRandomOutfit: {e}"));
             }
         }
         ids.extend(everyone);
@@ -3296,13 +3323,21 @@ impl IsoWorld {
                         let state = crate::guard::one_of_many("animar a un zombi", || {
                             let updated = {
                                 let mut models = shared_models.borrow_mut();
-                                models.update_character_before_action_modifiers(&mut chr, dt, days).and_then(|()| {
+                                if models.walks_on(&chr, dt) {
+                                    return Ok(());
+                                }
+                                let owed = models.time_owed(id);
+                                let step = dt;
+                                let dt = step + owed;
+                                let done = models.update_character_before_action_modifiers(&mut chr, dt, days).and_then(|()| {
                                     let chars = chars.borrow();
                                     let ragdoll = ragdolls
                                         .as_mut()
                                         .map(|wr| (wr, StateCx::new(&sm, &chars, sim, &mut *w), sim.multiplier * share));
                                     models.finish_character_update_with_ragdoll(&mut chr, dt, None, ragdoll)
-                                })
+                                });
+                                models.take_stride(&chr, step, owed);
+                                done
                             };
                             if let Some(started) = started {
                                 new_time += started.elapsed();
@@ -3385,9 +3420,10 @@ impl IsoWorld {
     /// Runs `f` with the population manager, the population host over the
     /// real world (`pz_world_states::population_host`: the zombies' world
     /// is the `StatesWorldAdapter`, which is also the sitting checks) and
-    /// this frame's inputs. `None` without a population, streamer, sprites
-    /// or cell.
-    pub fn with_population<R>(&mut self, sim: &FrameSim, f: PopulationCall<'_, R>) -> Option<R> {
+    /// this frame's inputs, with the list of all the real zombies if `horde`
+    /// and it is time for the manager to have it. `None` without a
+    /// population, streamer, sprites or cell.
+    pub fn with_population<R>(&mut self, sim: &FrameSim, horde: bool, f: PopulationCall<'_, R>) -> Option<R> {
         let IsoWorld {
             population,
             streamer,
@@ -3462,7 +3498,7 @@ impl IsoWorld {
                 removed: Vec::new(),
                 places: std::mem::take(zombie_places),
             };
-            let infos = pop.wants_real_zombies().then(|| ops.infos());
+            let infos = (horde && pop.wants_real_zombies()).then(|| ops.infos());
             let frame = PopulationFrame {
                 multiplier: sim.multiplier,
                 world_age_hours: sim.world_age_hours,
@@ -3556,7 +3592,7 @@ impl IsoWorld {
                     sound.source_is_zombie, sound.stress_zombies, hearing);
             }
         }
-        let r = self.with_population(sim, &mut |pop, host, frame| pop.update(host, frame));
+        let r = self.with_population(sim, true, &mut |pop, host, frame| pop.update(host, frame));
         if let Some(Err(e)) = r {
             self.log_exception(e.clone());
             return Err(e);
@@ -3567,7 +3603,7 @@ impl IsoWorld {
     /// `MapCollisionData.instance.startGame()` (`IngameState.enter`, which
     /// logs what it throws).
     pub fn start_population(&mut self, sim: &FrameSim) {
-        let r = self.with_population(sim, &mut |pop, host, frame| pop.start_game(host, frame));
+        let r = self.with_population(sim, true, &mut |pop, host, frame| pop.start_game(host, frame));
         if let Some(Err(e)) = r {
             self.log_exception(e);
         }
@@ -3917,20 +3953,26 @@ impl IsoWorld {
                 StreamEvent::SaveFailed { wx, wy, error } => {
                     self.log_update_error(format!("IsoChunk.Save {wx},{wy}: {error}"));
                 }
-                StreamEvent::HotSave => {
-                    self.hot_save_ancillary();
-                }
+                StreamEvent::HotSave => self.hot_saved.wanted = true,
                 // TODO(port): the vehicle events.
                 _ => {}
             }
         }
         self.zombie_places.forget();
+        let due = |last: Option<std::time::Instant>, every| last.is_none_or(|at| at.elapsed() >= every);
+        if self.hot_saved.wanted && due(self.hot_saved.at, HOT_SAVE_EVERY) {
+            let now = Some(std::time::Instant::now());
+            let map_too = due(self.hot_saved.map_at, HOT_SAVE_MAP_EVERY);
+            let map_at = if map_too { now } else { self.hot_saved.map_at };
+            self.hot_saved = crate::iso_world::HotSaved { at: now, map_at, wanted: false };
+            self.hot_save_ancillary(map_too);
+        }
     }
 
     /// `ChunkSaveWorker.HotsaveAncilliarySystems` for `StreamEvent::HotSave`:
     /// write `map_meta.bin`, `map_zone.bin`, `map_animals.bin`, queued meta
     /// cells, `map_t.bin`, then `PlayerDB.savePlayers()` when allowed.
-    fn hot_save_ancillary(&mut self) {
+    fn hot_save_ancillary(&mut self, map_too: bool) {
         let core = pz_lua_api::bind_core::shared_core();
         let no_save = core.borrow().is_no_save();
         let gt = pz_lua_api::bind_climate::shared_game_time();
@@ -3949,6 +3991,7 @@ impl IsoWorld {
             let gt = gt.borrow();
             let core = core.borrow();
             let mut hs = pz_lua_api::world_save::HotSave {
+                map_too,
                 save_dir,
                 no_save,
                 meta,
@@ -4125,7 +4168,7 @@ impl IsoWorld {
         // TODO(port): `in_room` needs the chunk's rooms, which are gone
         // once the streamer reports the unload: every zombie counts as
         // outside.
-        self.with_population(&sim, &mut |pop, host, _| {
+        self.with_population(&sim, false, &mut |pop, host, _| {
             let cz = host.zombies.chunk_zombies(wx, wy, &|_| false);
             pop.remove_chunk_from_world(host, wx, wy, &cz);
         });
@@ -4450,6 +4493,27 @@ pub(crate) fn fill_square_environment(
         Some(square) if chr.is_player() && inside => square.room_size(cell, Some(meta), regions.as_deref())?,
         _ => -1,
     };
+    let e = &mut chr.environment;
+    e.has_current_square = sq.is_some();
+    e.on_last_square = cur.is_some() && cur == chr.vars.last_square;
+    e.square_in_room = inside;
+    e.room_size = size;
+    e.square_have_roof = sq.as_ref().is_some_and(|s| s.have_roof);
+    e.square_z = sq.as_ref().map_or(0, |s| s.z);
+    e.square_has_chunk = sq.is_some();
+    e.square_building = sq
+        .as_ref()
+        .and_then(|s| s.room_def(meta))
+        .and_then(|r| r.building)
+        .map(|b| b.0 as u64);
+    e.square_room = sq
+        .as_ref()
+        .filter(|s| s.room_id != -1)
+        .map(|s| s.room_id as u64);
+    // The rest is what frightens, warms or carries: nothing to a zombie.
+    if chr.is_zombie() {
+        return Ok(());
+    }
     let stress = cur.map_or(0.0, |(x, y, z)| {
         pz_lua_api::bind_zombie::shared_world_sounds()
             .borrow()
@@ -4462,25 +4526,9 @@ pub(crate) fn fill_square_environment(
         _ => Vec::new(),
     };
     let e = &mut chr.environment;
-    e.has_current_square = sq.is_some();
-    e.on_last_square = cur.is_some() && cur == chr.vars.last_square;
-    e.square_in_room = inside;
-    e.room_size = size;
-    e.square_have_roof = sq.as_ref().is_some_and(|s| s.have_roof);
-    e.square_z = sq.as_ref().map_or(0, |s| s.z);
-    e.square_has_chunk = sq.is_some();
     e.square_can_see = cur.is_some_and(|(x, y, z)| {
         pz_lua_api::bind_world::square_queries::square_vis(0, x, y, z) & 2 != 0
     });
-    e.square_building = sq
-        .as_ref()
-        .and_then(|s| s.room_def(meta))
-        .and_then(|r| r.building)
-        .map(|b| b.0 as u64);
-    e.square_room = sq
-        .as_ref()
-        .filter(|s| s.room_id != -1)
-        .map(|s| s.room_id as u64);
     e.stress_from_sounds = stress;
     e.heat_sources = heat;
     if let Some((x, y, z)) = cur {
@@ -4582,8 +4630,11 @@ fn global_object_at(
     y: i32,
     z: i32,
 ) -> Option<Rc<pz_lua_api::global_objects::GlobalObject>> {
-    use pz_lua_api::global_objects::{system_by_name, Side};
+    use pz_lua_api::global_objects::{none_near, system_by_name, Side};
     for side in [Side::Client, Side::Server] {
+        if none_near(side, x, y) {
+            continue;
+        }
         if let Some(sys) = system_by_name(side, name) {
             if let Ok(Some(obj)) = sys.get_object_at(x, y, z) {
                 return Some(obj);
@@ -5107,7 +5158,7 @@ impl IsoWorld {
                         Some(Err(error))=>return Err(error.into()),
                         None=>return Err(pz_inventory::floor_drop::RuntimeHostError::InvalidHostState("actual save world disappeared after OnSave").into()),
                     }
-                    let waiting = self.with_population(&sim, &mut |pop, host, _| {
+                    let waiting = self.with_population(&sim, false, &mut |pop, host, _| {
                         let made = pop.manager.create_incoming(host, None);
                         pop.save(&host.zombies.infos());
                         made
@@ -5742,7 +5793,7 @@ mod quit_save_tests {
     #[test]
     fn hot_save_ancillary_writes_meta_and_time_files() {
         let (fixture, mut world, _lua) = Fixture::new(false, "Sandbox", true);
-        world.hot_save_ancillary();
+        world.hot_save_ancillary(true);
         assert!(world.errors.is_empty(), "errors: {:?}", world.errors);
         assert!(fixture.dir.join("map_meta.bin").exists());
         assert!(fixture.dir.join("map_zone.bin").exists());

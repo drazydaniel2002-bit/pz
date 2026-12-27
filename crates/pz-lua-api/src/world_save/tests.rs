@@ -196,7 +196,7 @@ fn actual_hot_save_host_failure_escapes_before_any_buffer_is_written() {
     let registry = live_designation(&mut w);
     let held = registry.borrow_mut();
     let error = hot_save_ancillary_actual(&mut HotSave {
-        save_dir: &d.0, no_save: false, meta: &mut w.meta,
+        map_too: true, save_dir: &d.0, no_save: false, meta: &mut w.meta,
         meta_world: &w.meta_world, spawned_zones: &w.spawned,
         uuids: &mut w.uuids, game_time: &w.gt, core: &w.core, files: None,
     }).unwrap_err();
@@ -379,6 +379,7 @@ fn hot_save_writes_meta_zones_and_time_unless_saving_is_off() {
         let d = Dir::new();
         let mut w = World::new();
         let mut h = HotSave {
+            map_too: true,
             save_dir: &d.0,
             no_save,
             meta: &mut w.meta,

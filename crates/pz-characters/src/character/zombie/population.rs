@@ -354,12 +354,28 @@ impl<I: 'static, W: crate::character::state::StateWorld<I>> pz_world_popman::Zom
         self.with(z, |z, cx| z.pop_die(cx));
     }
     fn remove_zombie(&mut self, z: i32) {
-        self.with(z, |z, cx| {
-            z.zombie_remove_from_world(cx);
-            z.remove_from_square(&mut *cx.world);
+        self.remove_zombies(&[z]);
+    }
+    /// They leave the list together: with a horde in it, closing the gap of
+    /// each costs more than all the rest.
+    fn remove_zombies(&mut self, zombies: &[i32]) {
+        let mut slots = Vec::with_capacity(zombies.len());
+        for z in zombies {
+            self.with(*z, |z, cx| {
+                z.zombie_remove_from_world(cx);
+                z.remove_from_square(&mut *cx.world);
+            });
+            slots.extend(self.find(*z));
+        }
+        slots.sort_unstable();
+        slots.dedup();
+        let Some(first) = slots.first().copied() else { return };
+        let (mut leave, mut at) = (slots.into_iter().peekable(), first);
+        let gone = self.zombies.extract_if(first.., |_| {
+            at += 1;
+            leave.next_if_eq(&(at - 1)).is_some()
         });
-        if let Some(i) = self.find(z) {
-            let z = self.zombies.remove(i);
+        for z in gone {
             self.places.left(z.id);
             self.removed.push(z);
         }

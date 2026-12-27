@@ -106,25 +106,26 @@ impl TileDepthTextures {
         }
         // `LoadTask.call`: the name is derived again, slightly differently.
         tasks.sort();
+        let mut made: Vec<TilesetDepthTexture> = Vec::new();
         for file_name in tasks {
-            let tileset = file_name.replacen("DEPTH_", "", 1).replace(".png", "");
-            if !self.tilesets.contains_key(&tileset) {
-                self.create_tileset(&tileset, tm, keep_pixels, errors);
+            let name = file_name.replacen("DEPTH_", "", 1).replace(".png", "");
+            // `createTileset(name, true)`: nothing when it has no rows.
+            let rows = self.tileset_rows.get(&name).copied().unwrap_or(0);
+            if rows > 0 && !self.tilesets.contains_key(&name) && made.iter().all(|t| t.name() != name) {
+                made.push(TilesetDepthTexture::new(&media, &name, TILESET_COLUMNS, rows, true));
             }
         }
-    }
-
-    /// `createTileset(name, true)`: `None` when the tileset has no rows.
-    fn create_tileset(&mut self, name: &str, tm: &mut TextureManager, keep_pixels: bool, errors: &mut Vec<String>) -> Option<&TilesetDepthTexture> {
-        let rows = self.tileset_rows.get(name).copied().unwrap_or(0);
-        if rows == 0 {
-            return None;
+        // Reading the files is nearly all of it, and any core can.
+        let mut read: Vec<_> = made.iter().map(|t| (t.sheet(), None)).collect();
+        pz_jobs::for_each(&mut read, 1, |(sheet, read)| *read = Some(sheet.read(keep_pixels)));
+        for (mut tileset, (_, read)) in made.into_iter().zip(read) {
+            match read {
+                Some(Ok(read)) => tileset.take(read, tm),
+                Some(Err(e)) if tileset.file_exists() => errors.push(format!("{}: {e}", tileset.path().display())),
+                _ => {}
+            }
+            self.tilesets.insert(tileset.name().to_string(), tileset);
         }
-        let media = self.media_dir.clone().unwrap_or_default();
-        let mut tileset = TilesetDepthTexture::new(&media, name, TILESET_COLUMNS, rows, true);
-        load_if_exists(&mut tileset, tm, keep_pixels, errors);
-        self.tilesets.insert(name.to_string(), tileset);
-        self.tilesets.get(name)
     }
 
     /// `mergeTilesets(other)`.

@@ -1,5 +1,6 @@
 //! `zombie.characters.traits.CharacterTraits`: a character's trait flags.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use pz_scripts::objects::items::CharacterTrait;
@@ -7,6 +8,7 @@ use pz_inventory::io::{Reader, Writer};
 use pz_scripts::registry::{RegistryKey, ResourceLocation};
 use pz_scripts::{ScriptManager, ScriptResult};
 
+use crate::alike::Alike;
 use crate::character::save::io_error;
 use crate::npe;
 
@@ -15,7 +17,7 @@ use crate::npe;
 pub struct CharacterTraits {
     /// `traits`: a `LinkedHashMap` filled in `Registries.CHARACTER_TRAIT`
     /// key order.
-    traits: Vec<(Rc<RegistryKey>, bool)>,
+    traits: Alike<(Rc<RegistryKey>, bool)>,
     known_traits: Vec<Rc<RegistryKey>>,
 }
 
@@ -85,8 +87,19 @@ impl CharacterTraits {
 
     /// The constructor: every registered trait, unset.
     pub fn new(sm: &ScriptManager) -> Self {
+        thread_local! {
+            /// What the last one began with: the next one does too, until
+            /// the traits change.
+            static NEW: RefCell<Alike<(Rc<RegistryKey>, bool)>> = RefCell::default();
+        }
         let reg = sm.registries.get(CharacterTrait::REGISTRY).expect("known registry").borrow();
-        CharacterTraits { traits: reg.iter().map(|k| (k.clone(), false)).collect(), known_traits: Vec::new() }
+        let traits = NEW.with_borrow_mut(|new| {
+            if !new.iter().map(|(had, _)| Rc::as_ptr(had)).eq(reg.iter().map(Rc::as_ptr)) {
+                *new = reg.iter().map(|k| (k.clone(), false)).collect();
+            }
+            new.clone()
+        });
+        CharacterTraits { traits, known_traits: Vec::new() }
     }
 
     fn position(&self, t: Option<&Rc<RegistryKey>>) -> Option<usize> {
@@ -108,7 +121,9 @@ impl CharacterTraits {
         let old = self.get(t)?;
         let t = t.expect("present after get");
         let i = self.position(Some(t)).expect("present after get");
-        self.traits[i].1 = value;
+        if self.traits[i].1 != value {
+            self.traits[i].1 = value;
+        }
         if value {
             self.known_traits.push(t.clone());
         } else if let Some(k) = self.known_traits.iter().position(|k| k.location == t.location) {
@@ -140,8 +155,10 @@ impl CharacterTraits {
     /// `reset`.
     pub fn reset(&mut self) {
         self.known_traits.clear();
-        for e in &mut self.traits {
-            e.1 = false;
+        if self.traits.iter().any(|e| e.1) {
+            for e in &mut self.traits {
+                e.1 = false;
+            }
         }
     }
 

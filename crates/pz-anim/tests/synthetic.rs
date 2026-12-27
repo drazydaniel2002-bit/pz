@@ -181,6 +181,46 @@ fn a_crowd_poses_the_same_on_every_core() {
     }
 }
 
+/// One without bones until somebody asks for them has, once they do, the
+/// same ones, asked for before its first animation or a while after.
+#[test]
+fn bones_made_late_are_the_same_bones() {
+    let clips = [slide("a", 0, 1.0), slide("b", 1, 3.0)];
+    for first in [0, 1, 5] {
+        let (mut late, mut usual) = (player_with(&clips), player_with(&clips));
+        late.pose_when_asked();
+        usual.pose_on_demand = true;
+        for frame in 0..8 {
+            for p in [&mut late, &mut usual] {
+                if frame == 1 {
+                    p.play("a", true, false, -1.0).unwrap();
+                    let t = p.play("b", true, false, -1.0).unwrap();
+                    p.track_mut(t).unwrap().set_blend_weight(0.4);
+                }
+                p.update(0.07, None);
+                if frame >= first {
+                    p.ensure_pose();
+                }
+            }
+            if frame >= first {
+                assert_eq!(late.model_transforms(), usual.model_transforms(), "{first} {frame}");
+                assert_eq!(late.palette(), usual.palette(), "{first} {frame}");
+            }
+        }
+    }
+}
+
+#[test]
+fn values_read_as_their_text_in_any_case() {
+    use pz_anim::VariableValue as V;
+    let values = [V::String("Walk".into()), V::String(String::new()), V::Bool(true), V::Bool(false), V::Int(-3), V::Float(1.0), V::Float(1.0e10)];
+    for v in &values {
+        for text in ["walk", "WALK", "walks", "", "True", "false", "-3", "1.0", "1", "1.0e10"] {
+            assert_eq!(v.reads_as(text), v.as_string().eq_ignore_ascii_case(text), "{v:?} {text}");
+        }
+    }
+}
+
 #[test]
 fn matrix_conversions_round_trip() {
     let mut m = Matrix4f::IDENTITY;

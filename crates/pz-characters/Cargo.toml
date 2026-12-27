@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+pz-jobs = { path = "../pz-jobs" }
 rustc-hash.workspace = true
 pz-core.workspace = true
 pz-entity.workspace = true

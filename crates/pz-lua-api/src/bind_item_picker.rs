@@ -454,14 +454,18 @@ fn do_roll_item(
         next_bool(2);
     }
     let rolls = ((dist.rolls as f64 * l.rolls_multiplier) as i32).max(1);
+    let most = l.most(density, is_junk);
     for _ in 0..rolls {
         for item in &dist.items {
-            let (name, _) = find_item_or_empty(&sm, &item.item_name);
             let roll = rand(10000) as f32;
-            if roll >= actual_spawn_chance(&sm, &l, item, density, is_junk) {
+            if item.chance >= 0.0 && roll > item.chance * most.0 + most.1 {
                 continue;
             }
-            if try_add_item_to_container(t, tg, &name)?.is_none() {
+            let found = find_item_or_empty(&sm, &item.item_name);
+            if roll >= actual_spawn_chance(&sm, &l, item, &found, density, is_junk) {
+                continue;
+            }
+            if try_add_item_to_container(t, tg, &found.0)?.is_none() {
                 return Ok(());
             }
             if dist.only_one {

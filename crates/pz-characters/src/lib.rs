@@ -15,6 +15,7 @@
 
 pub use pz_animals;
 
+pub mod alike;
 pub mod attached_items;
 pub mod character;
 pub mod color;

@@ -737,6 +737,7 @@ impl<I: 'static> GameCharacter<I> {
             y: self.vars.y,
             z: self.vars.z,
             square,
+            waited: self.turn.share.ceil() as i32,
             hearing: self.zombie.hearing,
             hearing_scale: self.worn_items_hearing_multiplier() * weather,
             sound_source_target: self.zombie.sound_source_target,

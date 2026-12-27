@@ -21,6 +21,22 @@ struct Slot {
     state: Arc<AtomicU8>,
 }
 
+/// The times of a frame that is about to be sent.
+pub(crate) struct Times {
+    buffer: wgpu::Buffer,
+    state: Arc<AtomicU8>,
+}
+
+impl Times {
+    /// Once the frame is sent.
+    pub(crate) fn sent(self) {
+        let state = self.state;
+        self.buffer.map_async(wgpu::MapMode::Read, .., move |read| {
+            state.store(if read.is_ok() { HERE } else { FREE }, Ordering::Release);
+        });
+    }
+}
+
 /// How long the card takes for each frame.
 pub(crate) struct Clock {
     queries: wgpu::QuerySet,
@@ -74,14 +90,11 @@ impl Clock {
         }
     }
 
-    /// Once the frame is sent.
-    pub(crate) fn sent(&mut self) {
-        let Some(slot) = self.recording.take().map(|i| &self.slots[i]) else { return };
+    /// What there is to do with it once the frame is sent.
+    pub(crate) fn times(&mut self) -> Option<Times> {
+        let slot = &self.slots[self.recording.take()?];
         slot.state.store(SENT, Ordering::Release);
-        let state = slot.state.clone();
-        slot.buffer.map_async(wgpu::MapMode::Read, .., move |read| {
-            state.store(if read.is_ok() { HERE } else { FREE }, Ordering::Release);
-        });
+        Some(Times { buffer: slot.buffer.clone(), state: slot.state.clone() })
     }
 
     /// The time of a frame that has been drawn, if there is one not read

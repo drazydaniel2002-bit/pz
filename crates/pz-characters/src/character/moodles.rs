@@ -17,6 +17,7 @@ use pz_scripts::{ScriptManager, ScriptResult};
 
 use super::context::{SimContext, SimEvent};
 use super::GameCharacter;
+use crate::alike::Alike;
 use crate::color::Color;
 use crate::Characters;
 
@@ -532,7 +533,7 @@ pub struct Moodles {
     /// One per registered `MoodleType`, in registration order (the
     /// original's identity-hashed map has no meaningful order, and no
     /// moodle's update depends on another's).
-    moodles: Vec<Moodle>,
+    moodles: Alike<Moodle>,
 }
 
 impl Moodles {

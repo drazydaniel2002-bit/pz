@@ -5,8 +5,9 @@
 
 use pz_render::DrawCmd;
 
+use crate::drawn::Drawn;
 use crate::state::{self, Program};
-use crate::{sprite_vertices, ChunkTarget, FrameBuilder, Gpu, PassDesc, PassTarget, Tex2};
+use crate::{sprite_vertices, ChunkTarget, FrameBuilder, Gpu, PassDesc, PassTarget, Tex2, Wipe};
 
 impl Gpu {
     /// `new Texture(w, h, 16)` + `new Texture(w, h, 512)`: colour sampled
@@ -79,8 +80,10 @@ impl Gpu {
                 levels,
                 color,
                 depth,
-                composite: [bind.clone(), bind],
+                composite: std::array::from_fn(|_| bind.clone()),
                 depth_bind,
+                drawn: Drawn::nothing(width, height),
+                stale: false,
             },
         );
     }
@@ -102,8 +105,9 @@ impl Gpu {
                 f.passes.push(PassDesc {
                     target: f.target,
                     clear: *clear,
-                    mipmaps: false,
+                    mips: Vec::new(),
                     scene: None,
+                    wipe: Wipe::default(),
                     batches: f.batches.len()..f.batches.len(),
                 });
             }
@@ -142,7 +146,7 @@ impl Gpu {
                     vx.depth = *depth;
                 }
                 let key = self.key(f, Program::DepthAtlas);
-                f.push(key, None, Tex2::Chunk(*id, true), &self.state, g, v);
+                f.push(key, None, Tex2::Chunk(*id, true, false), &self.state, g, v);
             }
             _ => {}
         }

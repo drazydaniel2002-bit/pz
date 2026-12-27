@@ -84,6 +84,15 @@ impl VariableValue {
         }
     }
 
+    /// Whether `getValueString` is `text`, however it is capitalised.
+    pub fn reads_as(&self, text: &str) -> bool {
+        match self {
+            VariableValue::String(s) => equals_ignore_case(text, s),
+            VariableValue::Bool(b) => equals_ignore_case(text, if *b { "true" } else { "false" }),
+            v => equals_ignore_case(text, &v.as_string()),
+        }
+    }
+
     /// `getValueString`.
     pub fn as_string(&self) -> String {
         match self {

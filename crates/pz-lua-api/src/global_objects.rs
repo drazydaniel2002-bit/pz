@@ -528,6 +528,25 @@ pub fn reset_lookup() {
     });
 }
 
+/// Whether the chunk of square (x, y) has no global object of any system.
+/// Every zombie asks this of the square it is on.
+pub fn none_near(side: Side, x: i32, y: i32) -> bool {
+    LOOKUP.with(|l| {
+        let l = l.borrow();
+        let cells = match side {
+            Side::Server => &l.server,
+            Side::Client => &l.client,
+        };
+        let (Some(g), Some(cells)) = (l.grid, cells) else { return true };
+        let (cx, cy) = (x.div_euclid(SQUARES_PER_CELL) - g.min_x, y.div_euclid(SQUARES_PER_CELL) - g.min_y);
+        if !(0..g.width).contains(&cx) || !(0..g.height).contains(&cy) {
+            return true;
+        }
+        let Some(cell) = &cells[(cx + cy * g.width) as usize] else { return true };
+        cell.chunks[cell.chunk_index(x, y)].as_ref().is_none_or(Vec::is_empty)
+    })
+}
+
 /// Run `f` on the chunk holding square (x, y) if it exists. Errors only
 /// when the lookup was never initialised (the original's NPE).
 fn with_chunk<R>(

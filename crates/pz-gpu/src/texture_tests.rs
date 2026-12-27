@@ -161,6 +161,43 @@ fn pages_are_uploaded_before_they_are_drawn() {
     assert!(early == draw(&mut other, &mut late, &tiles, 16.0));
 }
 
+/// A car drawn before one of its textures is there has it once it is.
+#[test]
+fn a_car_gets_the_texture_that_comes_late() {
+    let (_dir, fs) = game("car", 1, 256);
+    let Ok(mut gpu) = Gpu::new_headless(64, 64) else { return eprintln!("skipping: no GPU") };
+    let mut tm = manager(&fs, gpu.has_compression());
+    let tile = tm.shared_texture(&fs, "t_0_0").unwrap();
+    let mut ids = [NO_TEXTURE; 10];
+    ids[0] = tile.id.unwrap();
+    gpu.ensure_vehicle_textures(ids);
+    gpu.ensure_vehicle_textures([NO_TEXTURE; 10]);
+    let since = Instant::now();
+    while !gpu.views.contains_key(&ids[0]) {
+        assert!(gpu.vehicles.bind_groups.contains_key(&ids));
+        draw(&mut gpu, &mut tm, std::slice::from_ref(&tile), 16.0);
+        assert!(since.elapsed() < Duration::from_secs(60));
+    }
+    assert_eq!(gpu.vehicles.bind_groups.keys().collect::<Vec<_>>(), [&[NO_TEXTURE; 10]]);
+}
+
+/// The card forgets a destroyed texture though nobody draws it again, and
+/// keeps one that has another image by then.
+#[test]
+fn a_destroyed_texture_leaves_the_card() {
+    let Ok(mut gpu) = Gpu::new_headless(64, 64) else { return eprintln!("skipping: no GPU") };
+    let mut tm = TextureManager::new();
+    let tiles: Vec<Texture> = (0..2).map(|n| tm.texture_from_pixels(&format!("map{n}"), 8, 8, vec![0x80; 256], 0)).collect();
+    let ids: Vec<u32> = tiles.iter().map(|t| t.id.unwrap()).collect();
+    draw(&mut gpu, &mut tm, &tiles, 16.0);
+    assert!(ids.iter().all(|id| gpu.textures.contains_key(id)));
+    ids.iter().for_each(|id| tm.destroy_data(*id));
+    tm.tex_image(ids[1], 8, 8, vec![0xFF; 256]);
+    draw(&mut gpu, &mut tm, &tiles[1..], 16.0);
+    assert!(!gpu.textures.contains_key(&ids[0]) && !gpu.views.contains_key(&ids[0]) && !gpu.versions.contains_key(&ids[0]));
+    assert!(gpu.textures.contains_key(&ids[1]));
+}
+
 /// How long the game stops for a page of 2048 x 2048, drawn at once and
 /// a while after asking for it.
 #[test]

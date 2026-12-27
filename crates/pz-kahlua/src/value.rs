@@ -16,6 +16,29 @@ use std::rc::Rc;
 /// UTF-16 code units (see [`crate::jstr`]).
 pub type LStr = Rc<str>;
 
+/// `text` as the one string there is of each name in the scripts and of what
+/// the engine calls its functions: looking one up in a table does not have
+/// to compare it.
+pub fn name(text: &str) -> LStr {
+    thread_local! {
+        static NAMES: std::cell::RefCell<std::collections::HashSet<LStr, foldhash::fast::FixedState>> = Default::default();
+    }
+    /// Longer ones are texts.
+    const LONGEST: usize = 64;
+    if text.len() > LONGEST {
+        return Rc::from(text);
+    }
+    NAMES.with(|names| {
+        let mut names = names.borrow_mut();
+        if let Some(name) = names.get(text) {
+            return name.clone();
+        }
+        let name: LStr = Rc::from(text);
+        names.insert(name.clone());
+        name
+    })
+}
+
 /// An engine object exposed to Lua (the equivalent of an exposed Java object).
 pub trait LuaObject: Any {
     /// Fully qualified Java class name this object stands in for, e.g.

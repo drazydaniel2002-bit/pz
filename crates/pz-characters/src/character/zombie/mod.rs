@@ -186,11 +186,18 @@ pub struct ZombieTurn {
     pub runs: bool,
     /// The last time somebody looked, a player could see its square.
     pub seen: bool,
+    /// This turn is that of one that stands there and nobody looks at.
+    pub resting: bool,
+    /// How many turns in a row it only thought.
+    pub thought: u8,
+    /// While it only walks on, for how many seconds at most it does without
+    /// going through its animation; 0 where a player may see it.
+    pub strides: f32,
 }
 
 impl Default for ZombieTurn {
     fn default() -> Self {
-        ZombieTurn { share: 1.0, owed: 0.0, left: 0.0, still: false, runs: false, seen: false }
+        ZombieTurn { share: 1.0, owed: 0.0, left: 0.0, still: false, runs: false, seen: false, resting: false, thought: 0, strides: 0.0 }
     }
 }
 
@@ -259,7 +266,7 @@ pub struct ZombieFields {
     /// dies; `wornItems` is filled from it then).
     pub item_visuals: Vec<pz_inventory::visual::ItemVisual>,
     /// `getHumanVisual().getOutfit()`: the randomized outfit it dressed in
-    /// (`human_visual.outfit` is its name).
+    /// (`human_visual.outfit` is its name), without what it was picked from.
     pub human_outfit: Option<crate::population::Outfit>,
     /// `attachedItems`: location and item, in the `Human` attached
     /// location group's order.

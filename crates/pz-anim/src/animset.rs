@@ -210,8 +210,8 @@ impl AnimCondition {
             T::AbsLess => pzmath::abs(slot.as_float()) < self.float_value,
             T::AbsGtr => pzmath::abs(slot.as_float()) > self.float_value,
             T::Bool => slot.as_bool() == self.bool_value,
-            T::String => equals_ignore_case(&self.string_value, &slot.as_string()),
-            T::StrNeq => !equals_ignore_case(&self.string_value, &slot.as_string()),
+            T::String => slot.reads_as(&self.string_value),
+            T::StrNeq => !slot.reads_as(&self.string_value),
             T::Or => false,
         }
     }

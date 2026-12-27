@@ -133,6 +133,12 @@ pub fn parse_value(value: &str, lookup: bool) -> CondValue {
     CondValue::Str(value.to_string())
 }
 
+/// Whether [`parse_value`] makes a text of it for sure: it does not begin as
+/// a number, nor is it as short as `false`.
+fn is_a_word(s: &str) -> bool {
+    s.is_empty() || s.len() > 5 && s.as_bytes()[0].is_ascii_alphabetic()
+}
+
 /// `Float.compare`.
 fn java_float_compare(a: f32, b: f32) -> Ordering {
     if a < b {
@@ -197,6 +203,8 @@ impl Condition {
             CondValue::Lookup(r) => r.get_variable(owner).map(|s| match s {
                 // What its text reads as.
                 pz_anim::vars::VariableValue::Bool(b) => Cow::Owned(CondValue::Bool(b)),
+                pz_anim::vars::VariableValue::Int(i) if i >= 0 => Cow::Owned(CondValue::Int(i)),
+                pz_anim::vars::VariableValue::String(s) if is_a_word(&s) => Cow::Owned(CondValue::Str(s)),
                 s => Cow::Owned(parse_value(&s.as_string(), false)),
             }),
             other => Some(Cow::Borrowed(other)),
@@ -317,7 +325,11 @@ impl ActionTransition {
 
     /// `passes(context, state)`.
     pub fn passes(&self, events: &ActionContextEvents, owner: &dyn AnimationVariableSource, state_name: &str) -> bool {
-        self.conditions.iter().all(|c| c.passes(events, owner, state_name))
+        // Whether something has happened is asked first: it is known at once,
+        // and nearly never has.
+        let happens = |c: &&Condition| !matches!(c, Condition::Variable { .. });
+        self.conditions.iter().filter(happens).all(|c| c.passes(events, owner, state_name))
+            && self.conditions.iter().filter(|c| !happens(c)).all(|c| c.passes(events, owner, state_name))
     }
 }
 
@@ -884,11 +896,11 @@ impl ActionContext {
             if t.as_substate {
                 continue;
             }
-            let Some(to) = self.transition_to(t) else { continue };
-            if is_null_or_whitespace(&to) {
+            if !t.passes(&self.events, owner, &cur.state().name) {
                 continue;
             }
-            if !t.passes(&self.events, owner, &cur.state().name) {
+            let Some(to) = self.transition_to(t) else { continue };
+            if is_null_or_whitespace(&to) {
                 continue;
             }
             let Some(ns) = self.find(&to) else { continue };
@@ -901,11 +913,11 @@ impl ActionContext {
             if !t.as_substate {
                 continue;
             }
-            let Some(to) = self.transition_to(t) else { continue };
-            if is_null_or_whitespace(&to) {
+            if !t.passes(&self.events, owner, &root.state().name) {
                 continue;
             }
-            if !t.passes(&self.events, owner, &root.state().name) {
+            let Some(to) = self.transition_to(t) else { continue };
+            if is_null_or_whitespace(&to) {
                 continue;
             }
             let Some(ns) = self.find(&to) else { continue };
@@ -1205,6 +1217,18 @@ mod tests {
             Some("<actiongroup><initial>Idle</initial></actiongroup>"),
             &[("Idle", idle), ("Run", run), ("hit", hit), ("ext", ext)],
         )
+    }
+
+    #[test]
+    fn a_word_is_what_would_be_read_as_a_text() {
+        let texts = ["", "walktoward", "Bob_IdleToSit", "falsey", "yes", "No", "true", "FALSE", "-1.5", "12", "3,000.5", "1abcdef", "éclairs", "'quoted'", " true  "];
+        for text in texts {
+            if is_a_word(text) {
+                assert!(matches!(parse_value(text, false), CondValue::Str(s) if s == text), "{text}");
+            }
+        }
+        assert!(is_a_word("walktoward") && is_a_word("falsey") && is_a_word(""));
+        assert!(!["true", "FALSE", "yes", "12", "-1.5"].into_iter().any(is_a_word));
     }
 
     #[test]

@@ -610,6 +610,19 @@ impl LootSettings {
         }
     }
 
+    /// A bound for the chances of [`actual_spawn_chance`]: no item of the
+    /// distributions gets more than its own chance times the first plus the
+    /// second. A roll over it is lost whatever the item is, and most are.
+    pub fn most(&self, density: f32, is_junk: bool) -> (f32, f32) {
+        let types = self.modifiers.values().copied().fold(1.0, f32::max);
+        let modifier = types.max(self.do_sandbox_settings(self.generator_spawning));
+        let junk = if is_junk { 1.4 } else { 1.0 };
+        // A little more, for the rounding.
+        let most = 100.0 * 2.0 * junk * modifier * self.loot_multiplier * 1.001;
+        let density = density.max(0.0) * self.loot_multiplier * 1.001;
+        if most >= 0.0 && density >= 0.0 { (most, density) } else { (f32::INFINITY, f32::INFINITY) }
+    }
+
     /// `lootItemRemovalListContains(name)`.
     pub fn removal_listed(&self, name: &str) -> bool {
         self.removal_list.iter().any(|s| s == name)
@@ -719,6 +732,12 @@ pub fn loot_type(sm: &ScriptManager, item: &Item) -> &'static str {
 /// `ItemPickerJava.getLootModifier(name)`.
 pub fn loot_modifier(sm: &ScriptManager, loot: &LootSettings, name: &str) -> f32 {
     let (_, item) = find_item_or_empty(sm, name);
+    let item = item.as_ref().map(|i| i.borrow());
+    loot_modifier_of(sm, loot, name, item.as_deref())
+}
+
+/// [`loot_modifier`] with the item that [`find_item_or_empty`] finds.
+fn loot_modifier_of(sm: &ScriptManager, loot: &LootSettings, name: &str, item: Option<&Item>) -> f32 {
     let Some(item) = item else {
         return loot.modifier("Other");
     };
@@ -727,13 +746,12 @@ pub fn loot_modifier(sm: &ScriptManager, loot: &LootSettings, name: &str) -> f32
     if loot.removal_listed(name) || loot.removal_listed(short) {
         return 0.0;
     }
-    let ty = loot_type(sm, &item.borrow());
-    loot.modifier_from_type(ty)
+    loot.modifier_from_type(loot_type(sm, item))
 }
 
 /// `getLootModifier(name, isJunk)`: junk of a positive modifier is 1.
-pub fn loot_modifier_junk(sm: &ScriptManager, loot: &LootSettings, name: &str, is_junk: bool) -> f32 {
-    let m = loot_modifier(sm, loot, name);
+fn loot_modifier_junk(sm: &ScriptManager, loot: &LootSettings, name: &str, item: Option<&Item>, is_junk: bool) -> f32 {
+    let m = loot_modifier_of(sm, loot, name, item);
     if is_junk && m > 0.0 {
         1.0
     } else {
@@ -771,20 +789,24 @@ pub fn adjusted_zombie_density(sm: &ScriptManager, density: f32, item: Option<&I
     }
 }
 
-/// `getActualSpawnChance(item, chr, container, density, isJunk)`.
+/// `getActualSpawnChance(item, chr, container, density, isJunk)`. `found` is
+/// what [`find_item_or_empty`] finds for the item: a container of a building
+/// rolls for hundreds of items, and finding each was most of the time.
 pub fn actual_spawn_chance(
     sm: &ScriptManager,
     loot: &LootSettings,
     item: &PickerItem,
+    found: &(String, Option<Rc<RefCell<Item>>>),
     density: f32,
     is_junk: bool,
 ) -> f32 {
-    let script = find_item(sm, &item.item_name);
-    let script = script.as_ref().map(|s| s.borrow());
-    let modifier = loot_modifier_junk(sm, loot, &item.item_name, is_junk);
+    let any = found.1.as_ref().map(|s| s.borrow());
+    let modifier = loot_modifier_junk(sm, loot, &item.item_name, any.as_deref(), is_junk);
     if modifier == 0.0 {
         return 0.0;
     }
+    // `FindItem(name)`: not the one without its `Empty`.
+    let script = any.filter(|_| found.0 == item.item_name);
     let base = item.chance * base_chance_multiplier(sm, loot, is_junk, script.as_deref());
     let density = adjusted_zombie_density(sm, density, script.as_deref(), is_junk);
     (base * 100.0 * modifier + density) * loot.loot_multiplier

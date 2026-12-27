@@ -7,6 +7,7 @@
 //!   (recursively), before any `__index` handling.
 
 use crate::value::{Key, KeyRef, NameRef, Value};
+use indexmap::map::RawEntryApiV1;
 use indexmap::IndexMap;
 use std::cell::{Ref, RefCell, RefMut};
 use std::rc::Rc;
@@ -168,6 +169,22 @@ impl crate::LuaObject for BoxedFloat {
 /// The scripts pick the keys, not strangers: a fast hash does.
 type Map = IndexMap<Key, Value, foldhash::fast::FixedState>;
 
+/// A constant of a script to look up again and again: its hash, and where it
+/// was in the last table that had it. Tables made by the same code have the
+/// same names in the same places.
+#[derive(Debug)]
+pub(crate) struct Wanted {
+    hash: u64,
+    at: std::cell::Cell<usize>,
+}
+
+impl Wanted {
+    pub(crate) fn new(key: &Value) -> Self {
+        use std::hash::BuildHasher;
+        Wanted { hash: foldhash::fast::FixedState::default().hash_one(KeyRef(key)), at: std::cell::Cell::new(0) }
+    }
+}
+
 #[derive(Default)]
 pub struct Table {
     pub(crate) map: Map,
@@ -187,6 +204,30 @@ impl Table {
             }
         }
         self.map.get_index_of(&KeyRef(key))
+    }
+
+    /// [`Table::position`] of a constant.
+    #[inline]
+    fn position_of(&self, key: &Value, wanted: &Wanted) -> Option<usize> {
+        let Value::Str(name) = key else { return self.position(key) };
+        let at = wanted.at.get();
+        if let Some((Key(Value::Str(there)), _)) = self.map.get_index(at) {
+            if Rc::ptr_eq(there, name) {
+                return Some(at);
+            }
+        }
+        let found = self.map.raw_entry_v1().index_from_hash(wanted.hash, |k| Key::same(key, &k.0));
+        if let Some(at) = found {
+            wanted.at.set(at);
+        }
+        found
+    }
+
+    /// [`Table::own`] of a constant.
+    #[inline]
+    pub(crate) fn own_constant(&self, key: &Value, wanted: &Wanted) -> Option<&Value> {
+        let at = self.position_of(key, wanted)?;
+        self.map.get_index(at).map(|(_, value)| value)
     }
 
     /// The value of own `key`, the metatable left out.
@@ -270,6 +311,30 @@ impl TableRef {
             return Ok(Value::Nil);
         }
         self.lookup(|body| body.own(key))
+    }
+
+    /// [`TableRef::try_rawget`] of a constant.
+    pub(crate) fn try_rawget_constant(&self, key: &Value, wanted: &Wanted) -> Result<Value, TableAccessError> {
+        if key.is_nil() {
+            return Ok(Value::Nil);
+        }
+        self.lookup(|body| body.own_constant(key, wanted))
+    }
+
+    /// Changes the value of a constant this very table has, and returns the
+    /// old one; gives `value` back if there is none, or something else to do.
+    pub(crate) fn replace_constant(&self, key: &Value, wanted: &Wanted, value: Value) -> Result<Value, Value> {
+        if value.is_nil() || key.is_nil() {
+            return Err(value);
+        }
+        let Ok(mut body) = self.0.try_borrow_mut() else { return Err(value) };
+        match body.position_of(key, wanted) {
+            Some(at) => {
+                let (_, slot) = body.map.get_index_mut(at).expect("position");
+                Ok(std::mem::replace(slot, value))
+            }
+            None => Err(value),
+        }
     }
 
     /// [`TableRef::try_rawget`] of a string key.
@@ -420,7 +485,10 @@ impl TableRef {
         }
     }
     pub fn set_str(&self, key: &str, value: impl Into<Value>) {
-        self.rawset(Value::str(key), value.into());
+        let value = value.into();
+        // What scripts call by its name.
+        let key = if matches!(value, Value::Native(_)) { crate::value::name(key) } else { key.into() };
+        self.rawset(Value::Str(key), value);
     }
     pub fn get_int(&self, i: i64) -> Value {
         self.rawget(&Value::Num(i as f64))

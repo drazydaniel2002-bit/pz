@@ -26,8 +26,10 @@ thread_local! {
 }
 
 /// Install (or clear) the engine's lighting for `getLightLevel`,
-/// `isSeen`, `isCanSee` and `isCouldSee`.
+/// `isSeen`, `isCanSee` and `isCouldSee`. The [`install_sight`] of the one
+/// before goes with it.
 pub fn install_square_light(source: Option<SquareLightSource>) {
+    install_sight(None);
     let retired = SQUARE_LIGHT.with(|s| s.replace(source.map(Rc::new)));
     drop(retired);
 }
@@ -35,6 +37,25 @@ pub fn install_square_light(source: Option<SquareLightSource>) {
 pub fn square_lighting(player: i32, x: i32, y: i32, z: i32) -> SquareLighting {
     let source = SQUARE_LIGHT.with(|s| s.borrow().clone());
     source.and_then(|f| f(player, x, y, z)).unwrap_or(UNDECODED)
+}
+
+pub type SightSource = Box<dyn Fn(i32) -> Option<Rc<pz_world::sight::Sight>>>;
+
+thread_local! {
+    static SIGHT: RefCell<Option<Rc<SightSource>>> = const { RefCell::new(None) };
+}
+
+/// Install (or clear) the engine's [`sight`].
+pub fn install_sight(source: Option<SightSource>) {
+    let retired = SIGHT.with(|s| s.replace(source.map(Rc::new)));
+    drop(retired);
+}
+
+/// [`square_vis`] of all the squares, for who asks for many. `None` where
+/// that has to be asked instead.
+pub fn sight(player: i32) -> Option<Rc<pz_world::sight::Sight>> {
+    let source = SIGHT.with(|s| s.borrow().clone());
+    source.and_then(|f| f(player))
 }
 
 /// `square.lighting[player]`'s visibility bits (1 seen, 2 canSee, 4

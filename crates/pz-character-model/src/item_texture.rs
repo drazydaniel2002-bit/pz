@@ -88,13 +88,13 @@ impl ItemSmartTexture {
 
     /// `add(tex)`.
     pub fn add(&mut self, tex: &str) {
-        self.st.add(TexRef::File(tex.to_string()));
+        self.st.add(crate::texture_creator::tex(tex));
         self.dirty = true;
     }
 
     /// `addTint(tex, category, r, g, b)`.
     pub fn add_tint(&mut self, tex: &str, category: i32, c: Rgb) {
-        self.st.add_tint(TexRef::File(tex.to_string()), category, c);
+        self.st.add_tint(crate::texture_creator::tex(tex), category, c);
         self.dirty = true;
     }
 

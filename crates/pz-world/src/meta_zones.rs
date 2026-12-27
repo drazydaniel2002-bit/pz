@@ -48,7 +48,7 @@ impl IsoMetaChunk {
     }
 
     pub fn clear_zones(&mut self) {
-        self.zones = Vec::new();
+        self.zones.clear();
     }
 
     /// `getZoneAt`: newest zone containing the square, except that the
@@ -243,7 +243,7 @@ impl IsoMetaGrid {
     pub(crate) fn get_cell_or_create(&mut self, gx: i32, gy: i32) -> &mut IsoMetaCell {
         let (wx, wy) = (self.min_x + gx, self.min_y + gy);
         self.cell_slot(gx, gy)
-            .get_or_insert_with(|| IsoMetaCell::new(wx, wy))
+            .get_or_insert_with(|| Box::new(IsoMetaCell::new(wx, wy)))
     }
 
     fn has_cell(&self, gx: i32, gy: i32) -> bool {

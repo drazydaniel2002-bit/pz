@@ -26,6 +26,7 @@ mod atlas;
 mod combiner;
 mod crowd;
 mod dlss;
+mod drawn;
 mod dynamic;
 mod frame_gen;
 mod gl;
@@ -34,6 +35,7 @@ mod outline;
 pub mod loading;
 mod presenter;
 mod rehearsal;
+mod sending;
 mod temporal;
 mod vehicle;
 mod vispoly;
@@ -47,13 +49,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytemuck::{Pod, Zeroable};
-use pz_render::{DrawCmd, DrawList, TextureData, TextureManager, Upload, WorldShader};
+use pz_render::{DrawCmd, DrawList, Layout, TextureData, TextureManager, Upload, WorldShader};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
 pub use temporal::UpscaleQuality;
 pub use frame_gen::{WorldView, MAX_MULTIPLIER};
 pub use state::GlState;
 pub use thumbnail::THUMBNAIL_SIZE;
+use drawn::Drawn;
 use state::{PipeKey, Program, TargetKind};
 use warm::Key;
 
@@ -230,8 +233,10 @@ enum Tex2 {
     None,
     /// A depth map, for the depth-texture shaders.
     Texture(u32),
-    /// A chunk texture: colour in group 1 and depth in group 2.
-    Chunk(u64, bool),
+    /// A chunk texture: colour in group 1 and depth in group 2; whether it
+    /// is magnified with `GL_LINEAR` and whether it needs its smaller
+    /// levels.
+    Chunk(u64, bool, bool),
     /// The offscreen buffer's colour, in group 1.
     Offscreen,
     /// The same brought to the screen's size ([`temporal`]).
@@ -305,13 +310,26 @@ impl OffscreenTarget {
 
 struct PassDesc {
     target: PassTarget,
-    /// Chunk passes: generate the mip chain afterwards (`endRenderThread`).
-    mipmaps: bool,
+    /// The chunk textures whose smaller levels are made before it: what it
+    /// draws of them is seen from afar.
+    mips: Vec<u64>,
     /// Chunk passes: clear colour to 0 and depth to 1 first.
     clear: bool,
     /// A `Scene3DBegin` pass: clears depth, and the colour if given.
     scene: Option<Option<[f32; 4]>>,
+    wipe: Wipe,
     batches: std::ops::Range<usize>,
+}
+
+/// What a pass clears of its whole target as it begins ([`FrameBuilder::wipe`]).
+/// A card does that at once, and a quad like the ones of
+/// [`FrameBuilder::clear`] writes every pixel.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Wipe {
+    color: Option<[f64; 4]>,
+    /// To 1.
+    depth: bool,
+    stencil: Option<u32>,
 }
 
 /// A run of indices drawn with one state.
@@ -344,6 +362,19 @@ struct Batch {
     indices: std::ops::Range<u32>,
 }
 
+impl Batch {
+    /// Whether it may change what `glClear(bit)` clears.
+    fn writes(&self, bit: u32) -> bool {
+        let quads = self.model.is_none() && self.vehicle.is_none() && self.outline.is_none() && self.vision.is_none() && self.world3d.is_none() && self.mark.is_none();
+        !quads
+            || match bit {
+                gl::STENCIL_BUFFER_BIT => self.key.stencil.is_some_and(|s| s[2] != 0),
+                gl::DEPTH_BUFFER_BIT => self.key.depth.is_some_and(|d| d.1),
+                _ => true,
+            }
+    }
+}
+
 /// A chunk's colour and depth textures (`FBORenderChunk.tex`/`depth`).
 struct ChunkTarget {
     width: u32,
@@ -354,11 +385,20 @@ struct ChunkTarget {
     /// Level 0, rendered into.
     color: wgpu::TextureView,
     depth: wgpu::TextureView,
-    /// Colour bind groups for compositing, with nearest and linear
-    /// magnification.
-    composite: [wgpu::BindGroup; 2],
+    /// Colour bind groups for compositing: with nearest and linear
+    /// magnification, first of the whole size alone and then with its
+    /// smaller levels.
+    composite: [wgpu::BindGroup; 4],
     depth_bind: wgpu::BindGroup,
+    /// Where it has something.
+    drawn: Drawn,
+    /// Whether the smaller levels are to be made again.
+    stale: bool,
 }
+
+/// How many levels a chunk texture has: down to an eighth of its size, much
+/// smaller than the furthest zoom shows it.
+const CHUNK_LEVELS: u32 = 4;
 
 /// The texture id the vehicle bind groups use for an unset texture unit.
 const NO_TEXTURE: u32 = u32::MAX;
@@ -376,7 +416,8 @@ fn sampled_filter(uploaded: Filter, nearest: bool, repeat: bool) -> Filter {
 
 pub struct Gpu {
     device: wgpu::Device,
-    queue: wgpu::Queue,
+    /// Reaching it waits for the frame being sent.
+    queue: sending::Queue,
     target: Target,
     /// Readable window target shared by screenshot frames and unavailable drawables.
     window_buffer: Option<wgpu::Texture>,
@@ -392,6 +433,8 @@ pub struct Gpu {
     /// Pipelines built before they are needed.
     warm: warm::Warm,
     chunks: FxHashMap<u64, ChunkTarget>,
+    /// The box around each mesh drawn into a chunk texture ([`drawn::corners`]).
+    boxes: FxHashMap<u64, [[f32; 3]; 8]>,
     models: model::ModelPipelines,
     vehicles: vehicle::VehiclePipelines,
     /// `ModelOutlines`' textures and shaders.
@@ -461,6 +504,9 @@ pub struct Gpu {
     shown_before: u64,
     /// The buffers the last frame was drawn from, written again by the next.
     frame_buffers: [Option<wgpu::Buffer>; FrameBuffer::Globals as usize + 1],
+    /// What the draws read each of them with, and the buffers it is for:
+    /// they are the last frame's nearly always.
+    frame_binds: [Option<([wgpu::Buffer; 2], wgpu::BindGroup)>; FrameBuffer::Globals as usize + 1],
     /// The last frame's vertex, index and batch storage.
     scratch: Scratch,
 }
@@ -733,7 +779,7 @@ impl Gpu {
         let image_blitter = wgpu::util::TextureBlitter::new(&device, format);
         let mut gpu = Gpu {
             device,
-            queue,
+            queue: sending::Queue::new(queue),
             target,
             window_buffer: None,
             format,
@@ -747,6 +793,7 @@ impl Gpu {
             pipelines: Default::default(),
             warm: Default::default(),
             chunks: Default::default(),
+            boxes: Default::default(),
             models,
             vehicles,
             outlines,
@@ -787,6 +834,7 @@ impl Gpu {
             image_blitter,
             shown_before: 0,
             frame_buffers: Default::default(),
+            frame_binds: Default::default(),
             scratch: Scratch::default(),
         };
         let (white, view) = gpu.create_texture(&one_pixel([0xFF; 4]), (true, true, false, false));
@@ -997,6 +1045,23 @@ impl Gpu {
         self.device.adapter_info().device_type == wgpu::DeviceType::DiscreteGpu
     }
 
+    /// The card's memory: what is in it, the largest first, and what is set
+    /// aside for it.
+    pub fn memory(&self) -> Option<String> {
+        let report = self.device.generate_allocator_report()?;
+        let mut kinds: FxHashMap<&str, (u64, usize)> = FxHashMap::default();
+        for a in &report.allocations {
+            let kind = kinds.entry(a.name.as_str()).or_default();
+            *kind = (kind.0 + a.size, kind.1 + 1);
+        }
+        let mut kinds: Vec<_> = kinds.into_iter().collect();
+        kinds.sort_unstable_by_key(|k| std::cmp::Reverse(k.1));
+        let mb = |bytes: u64| bytes as f64 / 1e6;
+        let of = |(name, (bytes, n)): &(&str, (u64, usize))| format!("{name} {:.0} ({n})", mb(*bytes));
+        let list: Vec<String> = kinds.iter().take(14).map(of).collect();
+        Some(format!("{:.0} MB in use, {:.0} set aside in {} blocks: {}", mb(report.total_allocated_bytes), mb(report.total_reserved_bytes), report.blocks.len(), list.join(", ")))
+    }
+
     /// Images shown on the window so far, the generated ones included.
     pub fn images_shown(&self) -> u64 {
         self.shown_before + self.presenter.as_ref().map_or(0, |p| p.shown())
@@ -1062,11 +1127,8 @@ impl Gpu {
             (Target::Surface(_), None) => self.window_buffer().create_view(&Default::default()),
         };
         let between: Vec<_> = self.rehearsed.iter().map(|t| t.create_view(&Default::default())).collect();
-        self.generated = self.draw(segments, textures, &view, &between);
-        if let Some(st) = frame {
-            self.queue.present(st);
-            self.shown_before += 1;
-        }
+        self.shown_before += u64::from(frame.is_some());
+        self.generated = self.draw_to(segments, textures, &view, &between, frame);
     }
 
     /// [`Gpu::render_frame`] with frame generation on a window: the images
@@ -1083,13 +1145,15 @@ impl Gpu {
             images.clear();
         }
         images.push(drawn.clone());
-        presenter.show(images);
+        presenter.show(images, self.queue.given());
         self.presenter = Some(presenter);
         Some(drawn)
     }
 
     fn acquire_window_frame(&self) -> Result<Option<wgpu::SurfaceTexture>, GpuError> {
         let Target::Surface(window) = &self.target else { return Ok(None) };
+        // The image before this one has to be back.
+        self.queue.wait();
         let config = window.config.lock().unwrap_or_else(|p| p.into_inner());
         match window.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => Ok(Some(frame)),
@@ -1219,6 +1283,11 @@ impl Gpu {
     /// in the frame that continues the last one, the images that go before
     /// it into `between`. Returns whether it filled `between`.
     fn draw(&mut self, segments: &[(FrameParams, &DrawList)], textures: &mut TextureManager, view: &wgpu::TextureView, between: &[wgpu::TextureView]) -> bool {
+        self.draw_to(segments, textures, view, between, None)
+    }
+
+    /// `window`, the image `view` is of, is shown once the frame is sent.
+    fn draw_to(&mut self, segments: &[(FrameParams, &DrawList)], textures: &mut TextureManager, view: &wgpu::TextureView, between: &[wgpu::TextureView], window: Option<wgpu::SurfaceTexture>) -> bool {
         self.send_combined();
         let Scratch { vertices, indices, batches, model_blocks } = std::mem::take(&mut self.scratch);
         let plan = self.plan_world(segments);
@@ -1250,6 +1319,9 @@ impl Gpu {
             }
         }
         self.take_warmed();
+        for id in textures.take_destroyed() {
+            self.forget_texture(id);
+        }
         // One of the pages that are ready and not drawn yet.
         if let Some(id) = textures.next_arrived() {
             self.ensure_texture(id, textures);
@@ -1356,14 +1428,7 @@ impl Gpu {
             visbytes[at..at + std::mem::size_of::<vispoly::Uniforms>()].copy_from_slice(bytemuck::bytes_of(u));
         }
         let visbuf = self.frame_buffer(FrameBuffer::Visibility, &visbytes, wgpu::BufferUsages::UNIFORM);
-        let visbind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("visibility"),
-            layout: &self.vision.uniform_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &visbuf, offset: 0, size: wgpu::BufferSize::new(std::mem::size_of::<vispoly::Uniforms>() as u64) }),
-            }],
-        });
+        let visbind = self.frame_block(FrameBuffer::Visibility, "visibility", &visbuf, std::mem::size_of::<vispoly::Uniforms>() as u64, |gpu| &gpu.vision.uniform_layout);
         if vis_vertices.is_empty() {
             vis_vertices.push([0.0; 5]);
         }
@@ -1374,28 +1439,14 @@ impl Gpu {
             obytes[at..at + std::mem::size_of::<outline::PassUniforms>()].copy_from_slice(bytemuck::bytes_of(u));
         }
         let obuf = self.frame_buffer(FrameBuffer::Outlines, &obytes, wgpu::BufferUsages::UNIFORM);
-        let obind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("outline passes"),
-            layout: &self.outlines.pass_uniform_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &obuf, offset: 0, size: wgpu::BufferSize::new(std::mem::size_of::<outline::PassUniforms>() as u64) }),
-            }],
-        });
+        let obind = self.frame_block(FrameBuffer::Outlines, "outline passes", &obuf, std::mem::size_of::<outline::PassUniforms>() as u64, |gpu| &gpu.outlines.pass_uniform_layout);
         let mut vbytes = vec![0u8; vehicle_uniforms.len().max(1) * vehicle::VEHICLE_STRIDE as usize];
         for (i, u) in vehicle_uniforms.iter().enumerate() {
             let at = i * vehicle::VEHICLE_STRIDE as usize;
             vbytes[at..at + std::mem::size_of::<vehicle::VehicleUniforms>()].copy_from_slice(bytemuck::bytes_of(u));
         }
         let vehbuf = self.frame_buffer(FrameBuffer::Vehicles, &vbytes, wgpu::BufferUsages::UNIFORM);
-        let vehbind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("vehicles"),
-            layout: &self.vehicles.uniform_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &vehbuf, offset: 0, size: wgpu::BufferSize::new(std::mem::size_of::<vehicle::VehicleUniforms>() as u64) }),
-            }],
-        });
+        let vehbind = self.frame_block(FrameBuffer::Vehicles, "vehicles", &vehbuf, std::mem::size_of::<vehicle::VehicleUniforms>() as u64, |gpu| &gpu.vehicles.uniform_layout);
         if model_blocks.uniforms.is_empty() {
             model_blocks.uniforms.push(model::ModelUniforms::zeroed());
         }
@@ -1406,17 +1457,22 @@ impl Gpu {
         let blocks_usage = if self.crowd.is_some() { wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::STORAGE } else { wgpu::BufferUsages::UNIFORM };
         let mbuf = self.frame_buffer(FrameBuffer::Models, bytemuck::cast_slice(&model_blocks.uniforms), blocks_usage);
         let pbuf = self.frame_buffer(FrameBuffer::Palettes, bytemuck::cast_slice(&model_blocks.palettes), blocks_usage);
-        let mbind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("models"),
-            layout: &self.models.uniform_layout,
-            entries: &[(0, &mbuf, model::MODEL_STRIDE), (1, &pbuf, model::PALETTE_STRIDE)].map(|(binding, buffer, size)| wgpu::BindGroupEntry {
-                binding,
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer, offset: 0, size: wgpu::BufferSize::new(size) }),
-            }),
+        let mbind = self.frame_bind(FrameBuffer::Models, [&mbuf, &pbuf], |gpu| {
+            gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("models"),
+                layout: &gpu.models.uniform_layout,
+                entries: &[(0, &mbuf, model::MODEL_STRIDE), (1, &pbuf, model::PALETTE_STRIDE)].map(|(binding, buffer, size)| wgpu::BindGroupEntry {
+                    binding,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer, offset: 0, size: wgpu::BufferSize::new(size) }),
+                }),
+            })
         });
-        let crowd_blocks = self.crowd.as_mut().filter(|_| batches.iter().any(|b| b.crowd.is_some())).map(|c| {
-            c.bind_textures(&self.device);
-            c.bind_blocks(&self.device, &mbuf, &pbuf)
+        let crowded = self.crowd.is_some() && batches.iter().any(|b| b.crowd.is_some());
+        let crowd_blocks = crowded.then(|| {
+            if let Some(c) = &mut self.crowd {
+                c.bind_textures(&self.device);
+            }
+            self.frame_bind(FrameBuffer::Palettes, [&mbuf, &pbuf], |gpu| gpu.crowd.as_ref().expect("there is one").bind_blocks(&gpu.device, &mbuf, &pbuf))
         });
         let mut w3bytes = vec![0u8; w3d_uniforms.len().max(1) * world3d::STRIDE as usize];
         for (i, u) in w3d_uniforms.iter().enumerate() {
@@ -1424,11 +1480,7 @@ impl Gpu {
             w3bytes[at..at + 64].copy_from_slice(bytemuck::bytes_of(u));
         }
         let w3buf = self.frame_buffer(FrameBuffer::World3d, &w3bytes, wgpu::BufferUsages::UNIFORM);
-        let w3bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("world3d"),
-            layout: &self.world3d.uniform_layout,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &w3buf, offset: 0, size: wgpu::BufferSize::new(64) }) }],
-        });
+        let w3bind = self.frame_block(FrameBuffer::World3d, "world3d", &w3buf, 64, |gpu| &gpu.world3d.uniform_layout);
         if w3d_vertices.is_empty() {
             w3d_vertices.push(world3d::World3dVertex::zeroed());
         }
@@ -1450,18 +1502,7 @@ impl Gpu {
             gbytes[at..at + std::mem::size_of::<Globals>()].copy_from_slice(bytemuck::bytes_of(g));
         }
         let gbuf = self.frame_buffer(FrameBuffer::Globals, &gbytes, wgpu::BufferUsages::UNIFORM);
-        let gbind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("globals"),
-            layout: &self.globals_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                    buffer: &gbuf,
-                    offset: 0,
-                    size: wgpu::BufferSize::new(std::mem::size_of::<Globals>() as u64),
-                }),
-            }],
-        });
+        let gbind = self.frame_block(FrameBuffer::Globals, "globals", &gbuf, std::mem::size_of::<Globals>() as u64, |gpu| &gpu.globals_layout);
 
         let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
         let mut dynamic = self.dynamic.take();
@@ -1472,7 +1513,7 @@ impl Gpu {
         // when that pass is empty.
         let mut passes = passes;
         if !passes.iter().any(|p| p.target == PassTarget::Main) {
-            passes.push(PassDesc { target: PassTarget::Main, clear: false, mipmaps: false, scene: None, batches: 0..0 });
+            passes.push(PassDesc { target: PassTarget::Main, clear: false, mips: Vec::new(), scene: None, wipe: Wipe::default(), batches: 0..0 });
         }
         let mut frame_gen = self.frame_gen.take();
         let temporal = std::cell::RefCell::new(self.temporal.take());
@@ -1486,6 +1527,9 @@ impl Gpu {
         for pass_desc in passes {
             if !all && pass_desc.target != PassTarget::Main {
                 continue;
+            }
+            for &id in &pass_desc.mips {
+                self.generate_mips(enc, id);
             }
             if let PassTarget::Sky(id, u) = pass_desc.target {
                 self.sky_pass(enc, id, &sky[u]);
@@ -1639,6 +1683,10 @@ impl Gpu {
                 ),
                 None => (load, depth_ops),
             };
+            let Wipe { color, depth, stencil } = pass_desc.wipe;
+            let load = color.map_or(load, |c| wgpu::LoadOp::Clear(wgpu::Color { r: c[0], g: c[1], b: c[2], a: c[3] }));
+            let depth_ops = depth_ops.map(|o| if depth { wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), ..o } } else { o });
+            let stencil_ops = stencil_ops.map(|o| stencil.map_or(o, |s| wgpu::Operations { load: wgpu::LoadOp::Clear(s), ..o }));
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("sprites"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1808,10 +1856,10 @@ impl Gpu {
                     continue;
                 }
                 let tex = match b.tex2 {
-                    Tex2::Chunk(id, linear) => match self.chunks.get(&id) {
+                    Tex2::Chunk(id, linear, small) => match self.chunks.get(&id) {
                         Some(c) => {
                             pass.set_bind_group(2, &c.depth_bind, &[]);
-                            &c.composite[usize::from(linear)]
+                            &c.composite[usize::from(linear) + 2 * usize::from(small)]
                         }
                         None => continue,
                     },
@@ -1874,9 +1922,6 @@ impl Gpu {
                 last = Some((b, tex, scissor));
             }
             drop(pass);
-            if let (true, PassTarget::Chunk(id)) = (pass_desc.mipmaps, pass_desc.target) {
-                self.generate_mips(enc, id);
-            }
         }
         };
         let mut generated = false;
@@ -1912,10 +1957,8 @@ impl Gpu {
         if let Some((clock, _)) = &mut dynamic {
             clock.stop(&mut enc);
         }
-        self.queue.submit(recorded.into_iter().chain([enc.finish()]));
-        if let Some((clock, _)) = &mut dynamic {
-            clock.sent();
-        }
+        let times = dynamic.as_mut().and_then(|(clock, _)| clock.times());
+        self.queue.send(sending::Frame { before: recorded, encoder: enc, times, window });
         self.dynamic = dynamic;
         for id in freed {
             self.chunks.remove(&id);
@@ -1928,9 +1971,24 @@ impl Gpu {
         generated
     }
 
+    /// The chunk texture being drawn is done: where it has something.
+    fn keep_drawn(&mut self, f: &mut FrameBuilder) {
+        if let Some((id, drawn)) = f.drawn.take() {
+            if let Some(c) = self.chunks.get_mut(&id) {
+                c.drawn = drawn;
+            }
+        }
+    }
+
     fn record(&mut self, f: &mut FrameBuilder, cmd: &DrawCmd) {
         match cmd {
             DrawCmd::Sprite(s) => {
+                if f.blacks_out(&self.state, s) {
+                    let black = GlState { clear_color: [0.0, 0.0, 0.0, 1.0], ..self.state.clone() };
+                    if f.wipe(&black, gl::COLOR_BUFFER_BIT, (self.width, self.height)) {
+                        return;
+                    }
+                }
                 let g = f.globals(&self.state, f.mvp_for_target(), 0.5);
                 let key = self.key(f, Program::Default);
                 f.push(key, s.texture.as_ref().and_then(|t| t.id), Tex2::None, &self.state, g, sprite_vertices(s));
@@ -2010,7 +2068,7 @@ impl Gpu {
             DrawCmd::Clear(mask) => {
                 let g = f.globals(&self.state, IDENTITY, 1.0);
                 for bit in [gl::STENCIL_BUFFER_BIT, gl::DEPTH_BUFFER_BIT, gl::COLOR_BUFFER_BIT] {
-                    if mask & bit != 0 {
+                    if mask & bit != 0 && !f.wipe(&self.state, bit, (self.width, self.height)) {
                         f.clear(&self.state, g, bit, self.state.clear_color);
                     }
                 }
@@ -2032,39 +2090,52 @@ impl Gpu {
                 }
                 // StartFrameFlipY: glViewport(0, 0, w, h).
                 f.origin = (0, 0);
+                self.keep_drawn(f);
+                let before = self.chunks.get(id).filter(|_| !clear).map(|c| c.drawn.clone());
+                f.drawn = Some((*id, before.unwrap_or_else(|| Drawn::nothing(*width, *height))));
                 f.target = PassTarget::Chunk(*id);
-                f.passes.push(PassDesc { target: f.target, clear: *clear, mipmaps: false, scene: None, batches: f.batches.len()..f.batches.len() });
+                f.passes.push(PassDesc { target: f.target, clear: *clear, mips: Vec::new(), scene: None, wipe: Wipe::default(), batches: f.batches.len()..f.batches.len() });
             }
             DrawCmd::ChunkEnd => {
-                // FBORenderChunk.endRenderThread: glGenerateMipmap.
-                let t = f.target;
-                if let Some(p) = f.passes.iter_mut().rev().find(|p| p.target == t) {
-                    p.mipmaps = true;
+                // FBORenderChunk.endRenderThread: glGenerateMipmap. Here once
+                // it is seen from far enough, which may be never.
+                if let PassTarget::Chunk(id) = f.target {
+                    if let Some(c) = self.chunks.get_mut(&id) {
+                        c.stale = true;
+                    }
                 }
+                self.keep_drawn(f);
                 f.target = f.chunk_return;
                 f.origin = f.chunk_origin;
             }
             DrawCmd::ChunkComposite { id, x, y, w, h, color, chunk_depth, mag_linear } => {
-                if !self.chunks.contains_key(id) {
-                    return;
+                let Some(chunk) = self.chunks.get(id) else { return };
+                // Its pixels for each one it is drawn on.
+                let mvp = f.mvp_for_target();
+                let across = |size: u32, side: f32, a: usize, pixels: u32| size as f32 / ((mvp[0][a] * side).hypot(mvp[1][a] * side) * 0.5 * pixels as f32 * f.pixel_scale()).max(1e-3);
+                let bias = if f.target == PassTarget::Offscreen { self.mip_bias.exp2() } else { 1.0 };
+                let turned = mvp[0][1] != 0.0 || mvp[1][0] != 0.0;
+                let small = turned || across(chunk.width, *w, 0, f.viewport.0).max(across(chunk.height, *h, 1, f.viewport.1)) * bias > 1.001;
+                // Where there is nothing nothing is drawn, whatever the last
+                // draw left the alpha test at: with it off, that would only
+                // write there the depth of what is farthest.
+                let mut st = self.state.clone();
+                if !st.discards_clear() {
+                    (st.alpha_test, st.alpha_func, st.alpha_ref) = (true, gl::GREATER, 0.0);
                 }
-                let g = f.globals(&self.state, f.mvp_for_target(), 0.5);
-                let s = pz_render::Sprite {
-                    texture: None,
-                    x: [*x, x + w, x + w, *x],
-                    y: [*y, *y, y + h, y + h],
-                    u: [0.0, 1.0, 1.0, 0.0],
-                    v: [0.0, 0.0, 1.0, 1.0],
-                    color: [*color; 4],
-                    flipped: false,
-                };
-                let mut v = sprite_vertices(&s);
-                for (vx, (u, vv)) in v.iter_mut().zip(s.u.iter().zip(s.v)) {
-                    vx.uv = [*u, vv];
-                    vx.depth = [*chunk_depth, 0.0];
-                }
+                let g = f.globals(&st, mvp, 0.5);
+                let parts: Vec<drawn::Part> = chunk.drawn.parts().collect();
                 let key = self.key(f, Program::Composite);
-                f.push(key, None, Tex2::Chunk(*id, *mag_linear), &self.state, g, v);
+                for drawn::Part { u: [u0, u1], v: [v0, v1] } in parts {
+                    let vertex = |u: f32, v: f32| Vertex { pos: [x + w * u, y + h * v], uv: [u, v], color: *color, uv1: [0.0; 2], uv2: [0.0; 2], depth: [*chunk_depth, 0.0] };
+                    let v = [vertex(u0, v0), vertex(u1, v0), vertex(u1, v1), vertex(u0, v1)];
+                    f.push(key, None, Tex2::Chunk(*id, *mag_linear, small), &self.state, g, v);
+                }
+                let stale = self.chunks.get_mut(id).filter(|c| small && c.stale);
+                if let (Some(c), Some(pass)) = (stale, f.passes.last_mut()) {
+                    c.stale = false;
+                    pass.mips.push(*id);
+                }
             }
             DrawCmd::ChunkFree(id) => f.freed.push(*id),
             DrawCmd::AtlasBegin { .. } | DrawCmd::AtlasEnd | DrawCmd::AtlasQuad { .. } => self.record_atlas(f, cmd),
@@ -2085,7 +2156,7 @@ impl Gpu {
                 // shared-buffer viewport origin while drawing into them.
                 f.origin = (0, 0);
                 f.target = PassTarget::WeatherFx(i);
-                f.passes.push(PassDesc { target: f.target, clear: true, mipmaps: false, scene: None, batches: f.batches.len()..f.batches.len() });
+                f.passes.push(PassDesc { target: f.target, clear: true, mips: Vec::new(), scene: None, wipe: Wipe::default(), batches: f.batches.len()..f.batches.len() });
             }
             DrawCmd::WeatherFxEnd => {
                 f.target = f.fx_return;
@@ -2147,6 +2218,10 @@ impl Gpu {
                 }
                 let flip = f.target != PassTarget::Main;
                 let u = f.model_blocks.push(d, flip);
+                if f.drawing_chunk() {
+                    let corners = *self.boxes.entry(d.mesh.id).or_insert_with(|| drawn::corners(&d.mesh.vertices, d.mesh.kind.stride()));
+                    f.drew(drawn::around(d, corners, flip));
+                }
                 let mark = f.mark(&d.mvp, None);
                 let key = model::ModelKey { kind: d.mesh.kind, pass: d.pass, target: f.target.kind(), mark: mark.is_some() };
                 f.push_model(key, d.mesh.id, u, d.texture.as_ref().and_then(|t| t.id), &self.state);
@@ -2172,7 +2247,7 @@ impl Gpu {
                 f.vis_uniforms.push(vispoly::Uniforms { mvp, a: [0.0; 4], b: [0.0; 4], c: [0.0; 4], d: [0.0; 4] });
                 let uniform = (f.vis_uniforms.len() - 1) as u32;
                 let at = f.batches.len();
-                f.passes.push(PassDesc { target: PassTarget::VisBlur, clear: true, mipmaps: false, scene: None, batches: at..at });
+                f.passes.push(PassDesc { target: PassTarget::VisBlur, clear: true, mips: Vec::new(), scene: None, wipe: Wipe::default(), batches: at..at });
                 f.push_vision(vispoly::Op::Polygon { start, end, uniform }, &self.state);
                 f.target = back;
                 // renderToScreen over the player's screen rectangle.
@@ -2267,7 +2342,7 @@ impl Gpu {
                     wind: v3(u.wind),
                 });
                 let at = f.batches.len();
-                f.passes.push(PassDesc { target: PassTarget::Sky(id, f.sky.len() - 1), clear: true, mipmaps: false, scene: None, batches: at..at });
+                f.passes.push(PassDesc { target: PassTarget::Sky(id, f.sky.len() - 1), clear: true, mips: Vec::new(), scene: None, wipe: Wipe::default(), batches: at..at });
             }
             DrawCmd::VehicleModel(d) => {
                 if !self.vehicles.meshes.contains_key(&d.base.mesh.id) {
@@ -2299,7 +2374,7 @@ impl Gpu {
                 }
                 f.target = PassTarget::Outline(outline::MASK);
                 let at = f.batches.len();
-                f.passes.push(PassDesc { target: f.target, clear: *clear, mipmaps: false, scene: None, batches: at..at });
+                f.passes.push(PassDesc { target: f.target, clear: *clear, mips: Vec::new(), scene: None, wipe: Wipe::default(), batches: at..at });
             }
             DrawCmd::OutlineEnd => f.target = f.outline_return,
             DrawCmd::OutlineModel { draw, color } => {
@@ -2344,7 +2419,7 @@ impl Gpu {
                 for (i, vertical) in [(outline::THICK_H, false), (outline::THICK_V, true)] {
                     f.target = PassTarget::Outline(i);
                     let at = f.batches.len();
-                    f.passes.push(PassDesc { target: f.target, clear: true, mipmaps: false, scene: None, batches: at..at });
+                    f.passes.push(PassDesc { target: f.target, clear: true, mips: Vec::new(), scene: None, wipe: Wipe::default(), batches: at..at });
                     f.push_outline(outline::Op::Thicken { vertical, uniform }, &self.state);
                 }
                 f.target = back;
@@ -2402,7 +2477,7 @@ impl Gpu {
                 let mut from = Tex2::Offscreen;
                 if let Some(p) = f.plan {
                     let at = f.batches.len();
-                    f.passes.push(PassDesc { target: PassTarget::Upscale, clear: false, mipmaps: false, scene: None, batches: at..at });
+                    f.passes.push(PassDesc { target: PassTarget::Upscale, clear: false, mips: Vec::new(), scene: None, wipe: Wipe::default(), batches: at..at });
                     size = (p.screen[0] as f32, p.screen[1] as f32);
                     sampling = ([size.0, size.1], 0.0);
                     from = Tex2::Upscaled;
@@ -2463,7 +2538,7 @@ impl Gpu {
                 f.w3d_uniforms.push(m);
                 f.scene3d = Some((f.w3d_uniforms.len() - 1) as u32);
                 let at = f.batches.len();
-                f.passes.push(PassDesc { target: f.target, clear: false, mipmaps: false, scene: Some(*clear), batches: at..at });
+                f.passes.push(PassDesc { target: f.target, clear: false, mips: Vec::new(), scene: Some(*clear), wipe: Wipe::default(), batches: at..at });
             }
             DrawCmd::Scene3DEnd => f.scene3d = None,
             DrawCmd::Quad3D { texture, pos, uv, color, translucent } => {
@@ -2560,7 +2635,16 @@ impl Gpu {
             });
             pass.set_pipeline(&self.mip_pipeline);
             pass.set_bind_group(0, &bg, &[]);
-            pass.draw(0..3, 0..1);
+            // The rest is as empty as it is cleared to.
+            let size = [c.width, c.height].map(|n| (n >> l).max(1));
+            for part in c.drawn.parts() {
+                let edges = |[from, to]: [f32; 2], n: u32| ((from * n as f32) as u32, ((to * n as f32).ceil() as u32).min(n));
+                let ((x0, x1), (y0, y1)) = (edges(part.u, size[0]), edges(part.v, size[1]));
+                if x1 > x0 && y1 > y0 {
+                    pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
+                    pass.draw(0..3, 0..1);
+                }
+            }
         }
     }
 
@@ -2594,7 +2678,7 @@ impl Gpu {
         self.textures.insert(id, bg);
         self.views.insert(id, view.clone());
         self.filters.insert(id, (false, false, false, true));
-        self.sampled.retain(|(texture, _), _| *texture != id);
+        self.unbind_texture(id);
         self.sky_targets.insert(id, view);
     }
 
@@ -2709,7 +2793,7 @@ impl Gpu {
         self.views.insert(id, color.clone());
         self.filters.insert(id, (false, false, false, true));
         self.nearest.remove(&id);
-        self.sampled.retain(|(texture, _), _| *texture != id);
+        self.unbind_texture(id);
         self.weather[i] = Some(OffscreenTarget { width, height, pixels: (width, height), scale: [1.0; 2], color, depth_stencil, bind });
     }
 
@@ -2719,7 +2803,7 @@ impl Gpu {
         if self.chunks.get(&id).is_some_and(|c| c.width == width && c.height == height) {
             return;
         }
-        let mips = 32 - width.max(height).max(1).leading_zeros();
+        let mips = (32 - width.max(height).max(1).leading_zeros()).min(CHUNK_LEVELS);
         let tex = |device: &wgpu::Device, format, label, mips| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
@@ -2748,13 +2832,13 @@ impl Gpu {
         let depth = depth_texture.create_view(&Default::default());
         // Minification GL_LINEAR_MIPMAP_LINEAR over the generated levels,
         // magnification GL_NEAREST or GL_LINEAR.
-        let composite = [true, false].map(|mag_nearest| {
+        let composite = [(&color, true), (&color, false), (&all, true), (&all, false)].map(|(view, mag_nearest)| {
             let sampler = self.sampler((false, mag_nearest, true, true));
             self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,
                 layout: &self.texture_layout,
                 entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&all) },
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) },
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) },
                 ],
             })
@@ -2764,7 +2848,7 @@ impl Gpu {
             layout: &self.chunk_depth_layout,
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&depth) }],
         });
-        self.chunks.insert(id, ChunkTarget { width, height, color_texture, levels, color, depth, composite, depth_bind });
+        self.chunks.insert(id, ChunkTarget { width, height, color_texture, levels, color, depth, composite, depth_bind, drawn: Drawn::nothing(width, height), stale: false });
     }
 
     fn buffer(&self, data: &[u8], usage: wgpu::BufferUsages) -> wgpu::Buffer {
@@ -2794,6 +2878,33 @@ impl Gpu {
         };
         self.queue.write_buffer(&buf, 0, data);
         slot.insert(buf).clone()
+    }
+
+    /// What reads `buffers`, the last ones of `slot`: made again only when
+    /// they are others.
+    fn frame_bind(&mut self, slot: FrameBuffer, buffers: [&wgpu::Buffer; 2], make: impl FnOnce(&Self) -> wgpu::BindGroup) -> wgpu::BindGroup {
+        match &self.frame_binds[slot as usize] {
+            Some((of, bind)) if [&of[0], &of[1]] == buffers => bind.clone(),
+            _ => {
+                let bind = make(self);
+                self.frame_binds[slot as usize] = Some((buffers.map(Clone::clone), bind.clone()));
+                bind
+            }
+        }
+    }
+
+    /// [`Self::frame_bind`] for one that reads blocks of `size` bytes.
+    fn frame_block(&mut self, slot: FrameBuffer, label: &str, buffer: &wgpu::Buffer, size: u64, layout: impl FnOnce(&Self) -> &wgpu::BindGroupLayout) -> wgpu::BindGroup {
+        self.frame_bind(slot, [buffer, buffer], |gpu| {
+            gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout: layout(gpu),
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer, offset: 0, size: wgpu::BufferSize::new(size) }),
+                }],
+            })
+        })
     }
 
     fn ensure_pipeline(&mut self, key: PipeKey) {
@@ -2927,14 +3038,7 @@ impl Gpu {
                     }
                 }
             }
-            self.textures.remove(&id);
-            self.views.remove(&id);
-            if let Some(c) = &mut self.crowd {
-                c.drop_texture(id);
-            }
-            self.filters.remove(&id);
-            self.nearest.remove(&id);
-            self.sampled.retain(|(texture, _), _| *texture != id);
+            self.forget_texture(id);
         }
         if !d.ready {
             return;
@@ -2946,12 +3050,33 @@ impl Gpu {
         self.versions.insert(id, version);
         self.filters.insert(id, filter);
         self.views.insert(id, view);
+        self.unbind_texture(id);
     }
 
     /// Whether the card reads compressed textures
     /// ([`TextureManager::card_compression`]).
     pub fn has_compression(&self) -> bool {
         self.device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC)
+    }
+
+    /// Lets go of the card's copy of texture `id`.
+    fn forget_texture(&mut self, id: u32) {
+        self.textures.remove(&id);
+        self.views.remove(&id);
+        if let Some(c) = &mut self.crowd {
+            c.drop_texture(id);
+        }
+        self.versions.remove(&id);
+        self.filters.remove(&id);
+        self.nearest.remove(&id);
+        self.unbind_texture(id);
+    }
+
+    /// What was bound with texture `id` is made again: it has another
+    /// image, or has none any more, or one that had not arrived yet.
+    fn unbind_texture(&mut self, id: u32) {
+        self.sampled.retain(|(texture, _), _| *texture != id);
+        self.vehicles.bind_groups.retain(|ids, _| !ids.contains(&id));
     }
 
     /// The vehicle shaders' texture bind group for texture ids `ids`
@@ -3048,6 +3173,7 @@ impl Gpu {
         // Compressed: whole blocks of 4 x 4, 16 bytes each.
         let (w, h, row, rows) = match texture.format() {
             wgpu::TextureFormat::Bc3RgbaUnorm => (w.next_multiple_of(4), h.next_multiple_of(4), w.div_ceil(4) * 16, h.div_ceil(4)),
+            wgpu::TextureFormat::R8Unorm => (w, h, w, h),
             _ => (w, h, w * 4, h),
         };
         self.queue.write_texture(
@@ -3059,14 +3185,22 @@ impl Gpu {
     }
 
     fn create_texture(&mut self, image: &Upload, filter: Filter) -> (wgpu::BindGroup, wgpu::TextureView) {
-        let Upload { width, height, compressed, ref levels } = *image;
+        let Upload { width, height, layout, ref levels } = *image;
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: None,
+            label: Some(match layout {
+                Layout::Rgba => "loaded texture",
+                Layout::Blocks => "compressed texture",
+                Layout::Red => "depth map",
+            }),
             size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
             mip_level_count: levels.len() as u32,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: if compressed { wgpu::TextureFormat::Bc3RgbaUnorm } else { wgpu::TextureFormat::Rgba8Unorm },
+            format: match layout {
+                Layout::Rgba => wgpu::TextureFormat::Rgba8Unorm,
+                Layout::Blocks => wgpu::TextureFormat::Bc3RgbaUnorm,
+                Layout::Red => wgpu::TextureFormat::R8Unorm,
+            },
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
@@ -3190,6 +3324,8 @@ struct FrameBuilder {
     w3d_uniforms: Vec<[[f32; 4]; 4]>,
     scene3d: Option<u32>,
     w3d_vertices: Vec<world3d::World3dVertex>,
+    /// The chunk texture being drawn and where it has something.
+    drawn: Option<(u64, Drawn)>,
 }
 
 impl Default for FrameBuilder {
@@ -3228,6 +3364,7 @@ impl Default for FrameBuilder {
             w3d_uniforms: Vec::new(),
             scene3d: None,
             w3d_vertices: Vec::new(),
+            drawn: None,
         }
     }
 }
@@ -3252,6 +3389,27 @@ impl FrameBuilder {
             m.reach = reach;
         }
         Some(temporal::Mover::mark(n))
+    }
+
+    fn drawing_chunk(&self) -> bool {
+        matches!((self.target, &self.drawn), (PassTarget::Chunk(id), Some((of, _))) if id == *of)
+    }
+
+    /// Something was drawn around the points `clip`, in clip space.
+    fn drew(&mut self, clip: impl Iterator<Item = [f32; 2]>) {
+        let [x, y, w, h] = [self.origin.0, self.origin.1, self.viewport.0, self.viewport.1].map(|v| v as f32);
+        let here = self.drawing_chunk();
+        if let Some((_, drawn)) = self.drawn.as_mut().filter(|_| here) {
+            drawn.add(clip, [x, y, w, h]);
+        }
+    }
+
+    /// Something was drawn, who knows where.
+    fn drew_anywhere(&mut self) {
+        let here = self.drawing_chunk();
+        if let Some((_, drawn)) = self.drawn.as_mut().filter(|_| here) {
+            drawn.all();
+        }
     }
 
     fn mvp_for_target(&self) -> [[f32; 4]; 4] {
@@ -3287,9 +3445,10 @@ impl FrameBuilder {
 
     /// A vehicle draw as its own batch.
     fn push_vehicle(&mut self, key: vehicle::VehicleKey, mesh: u64, uniform: u32, textures: [u32; 10], st: &GlState) {
+        self.drew_anywhere();
         if self.passes.last().is_none_or(|p| p.target != self.target) {
             let at = self.batches.len();
-            self.passes.push(PassDesc { target: self.target, clear: false, mipmaps: false, scene: None, batches: at..at });
+            self.passes.push(PassDesc { target: self.target, clear: false, mips: Vec::new(), scene: None, wipe: Wipe::default(), batches: at..at });
         }
         let at = self.indices.len() as u32;
         self.batches.push(Batch {
@@ -3327,9 +3486,10 @@ impl FrameBuilder {
     }
 
     fn push_outline(&mut self, op: outline::Op, st: &GlState) {
+        self.drew_anywhere();
         if self.passes.last().is_none_or(|p| p.target != self.target) {
             let at = self.batches.len();
-            self.passes.push(PassDesc { target: self.target, clear: false, mipmaps: false, scene: None, batches: at..at });
+            self.passes.push(PassDesc { target: self.target, clear: false, mips: Vec::new(), scene: None, wipe: Wipe::default(), batches: at..at });
         }
         let at = self.indices.len() as u32;
         self.batches.push(Batch {
@@ -3356,9 +3516,10 @@ impl FrameBuilder {
 
     /// A vision-cone draw as its own batch.
     fn push_vision(&mut self, op: vispoly::Op, st: &GlState) {
+        self.drew_anywhere();
         if self.passes.last().is_none_or(|p| p.target != self.target) {
             let at = self.batches.len();
-            self.passes.push(PassDesc { target: self.target, clear: false, mipmaps: false, scene: None, batches: at..at });
+            self.passes.push(PassDesc { target: self.target, clear: false, mips: Vec::new(), scene: None, wipe: Wipe::default(), batches: at..at });
         }
         let at = self.indices.len() as u32;
         self.batches.push(Batch {
@@ -3385,9 +3546,10 @@ impl FrameBuilder {
 
     /// A 3D scene quad, batched with the previous one on the same texture and scene.
     fn push_quad3d(&mut self, uniform: u32, texture: Option<u32>, translucent: bool, verts: [world3d::World3dVertex; 4], st: &GlState) {
+        self.drew_anywhere();
         if self.passes.last().is_none_or(|p| p.target != self.target) {
             let at = self.batches.len();
-            self.passes.push(PassDesc { target: self.target, clear: false, mipmaps: false, scene: None, batches: at..at });
+            self.passes.push(PassDesc { target: self.target, clear: false, mips: Vec::new(), scene: None, wipe: Wipe::default(), batches: at..at });
         }
         let start = self.w3d_vertices.len() as u32;
         self.w3d_vertices.extend_from_slice(&world3d::fan(verts));
@@ -3426,7 +3588,7 @@ impl FrameBuilder {
     fn push_model(&mut self, key: model::ModelKey, mesh: u64, uniform: model::ModelBlock, texture: Option<u32>, st: &GlState) {
         if self.passes.last().is_none_or(|p| p.target != self.target) {
             let at = self.batches.len();
-            self.passes.push(PassDesc { target: self.target, clear: false, mipmaps: false, scene: None, batches: at..at });
+            self.passes.push(PassDesc { target: self.target, clear: false, mips: Vec::new(), scene: None, wipe: Wipe::default(), batches: at..at });
         }
         let at = self.indices.len() as u32;
         self.batches.push(Batch {
@@ -3470,12 +3632,21 @@ impl FrameBuilder {
     fn push_indexed(&mut self, key: PipeKey, texture: Option<u32>, tex2: Tex2, st: &GlState, globals: u32, verts: &[Vertex], idx: &[u32]) {
         if self.passes.last().is_none_or(|p| p.target != self.target) {
             let at = self.batches.len();
-            self.passes.push(PassDesc { target: self.target, clear: false, mipmaps: false, scene: None, batches: at..at });
+            self.passes.push(PassDesc { target: self.target, clear: false, mips: Vec::new(), scene: None, wipe: Wipe::default(), batches: at..at });
         }
         let (stencil_ref, scissor) = (st.stencil_ref, st.scissor_box());
         let viewport = self.viewport;
         let origin = self.origin;
         let tex3 = self.tex3;
+        if self.drawing_chunk() {
+            match key.program {
+                Program::Particles(_) | Program::Surface(_) | Program::Fog | Program::Screen | Program::DepthAtlas => self.drew_anywhere(),
+                _ => {
+                    let m = self.globals[globals as usize].mvp;
+                    self.drew(verts.iter().map(|v| std::array::from_fn(|r| m[0][r] * v.pos[0] + m[1][r] * v.pos[1] + m[3][r])));
+                }
+            }
+        }
         let base = self.vertices.len() as u32;
         self.vertices.extend_from_slice(verts);
         let start = self.indices.len() as u32;
@@ -3509,10 +3680,81 @@ impl FrameBuilder {
         }
     }
 
+    /// Whether `s` leaves all the viewport black, as the world's frame begins.
+    fn blacks_out(&self, st: &GlState, s: &pz_render::Sprite) -> bool {
+        let over = !st.blend || st.blend_equation == gl::FUNC_ADD && st.blend_func == [gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA, gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA];
+        s.texture.is_none()
+            && s.color == [0xFF00_0000; 4]
+            && over
+            && !(st.depth_test || st.stencil_test || st.alpha_test)
+            && self.target == PassTarget::Main
+            && {
+                let m = &self.mvp;
+                let at = |i: usize| -> [f32; 2] { std::array::from_fn(|r| m[0][r] * s.x[i] + m[1][r] * s.y[i] + m[3][r]) };
+                let [a, b, c, d] = [at(0), at(1), at(2), at(3)];
+                a[0] <= -1.0 && d[0] <= -1.0 && b[0] >= 1.0 && c[0] >= 1.0 && a[1] >= 1.0 && b[1] >= 1.0 && c[1] <= -1.0 && d[1] <= -1.0
+            }
+    }
+
+    /// [`Self::clear`] of all of the target, which is `screen` if that is
+    /// the main one, by the pass that begins. Whether it could be so.
+    fn wipe(&mut self, st: &GlState, bit: u32, screen: (u32, u32)) -> bool {
+        let whole = match self.target {
+            PassTarget::Main => self.viewport.0 >= screen.0 && self.viewport.1 >= screen.1,
+            // What there is out of the viewport is of another frame.
+            PassTarget::Offscreen => !self.passes.iter().any(|p| p.target == self.target && !p.batches.is_empty()),
+            _ => false,
+        };
+        let writes = match bit {
+            gl::STENCIL_BUFFER_BIT => st.stencil_write_mask & 0xFF == 0xFF,
+            gl::DEPTH_BUFFER_BIT => st.depth_mask,
+            _ => st.color_mask == [true; 4],
+        };
+        if !whole || !writes || self.origin != (0, 0) || st.scissor_box().is_some() {
+            return false;
+        }
+        let c = st.clear_color;
+        let color = pz_render::color_to_abgr(c[0] as f32, c[1] as f32, c[2] as f32, c[3] as f32).to_le_bytes().map(|c| f64::from(c) / 255.0);
+        let done = |w: &Wipe| match bit {
+            gl::STENCIL_BUFFER_BIT => w.stencil == Some(st.clear_stencil),
+            gl::DEPTH_BUFFER_BIT => w.depth,
+            _ => w.color == Some(color),
+        };
+        // The interface goes over several images: it begins anew.
+        let from = self.world_end.unwrap_or(0);
+        for p in self.passes.iter().rev().filter(|p| p.target == self.target).take_while(|p| p.batches.start >= from) {
+            if p.scene.is_some() || self.batches[p.batches.clone()].iter().any(|b| b.writes(bit)) {
+                break;
+            }
+            if done(&p.wipe) {
+                return true;
+            }
+        }
+        if !self.passes.last().is_some_and(|p| p.target == self.target && p.batches.is_empty() && p.batches.start >= from && p.scene.is_none()) {
+            let at = self.batches.len();
+            self.passes.push(PassDesc { target: self.target, clear: false, mips: Vec::new(), scene: None, wipe: Wipe::default(), batches: at..at });
+        }
+        let wipe = &mut self.passes.last_mut().expect("pass").wipe;
+        match bit {
+            gl::STENCIL_BUFFER_BIT => wipe.stencil = Some(st.clear_stencil),
+            gl::DEPTH_BUFFER_BIT => wipe.depth = true,
+            _ => wipe.color = Some(color),
+        }
+        true
+    }
+
     /// `glClear` through the render queue: a viewport quad that honours the
     /// scissor box and the colour/stencil/depth write masks. Depth clears
     /// write the quad's depth, 1.
     fn clear(&mut self, st: &GlState, g: u32, bit: u32, color: [f64; 4]) {
+        let writes = match bit {
+            gl::STENCIL_BUFFER_BIT => st.stencil_write_mask & 0xFF != 0,
+            gl::DEPTH_BUFFER_BIT => st.depth_mask,
+            _ => st.color_mask != [false; 4],
+        };
+        if !writes {
+            return;
+        }
         let c = pz_render::color_to_abgr(color[0] as f32, color[1] as f32, color[2] as f32, color[3] as f32);
         let verts = [(-1.0, 1.0), (1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)].map(|(x, y)| Vertex { pos: [x, y], uv: [0.0; 2], color: c, uv1: [0.0; 2], uv2: [0.0; 2], depth: [0.0; 2] });
         let key = PipeKey { target: self.target.kind(), ..st.clear_key(bit) };
@@ -3532,15 +3774,14 @@ fn split_passes(mut passes: Vec<PassDesc>, at: usize) -> (Vec<PassDesc>, Vec<Pas
     let end = passes[i].batches.end;
     if end > at {
         passes[i].batches.end = at;
-        rest.insert(0, PassDesc { target: passes[i].target, mipmaps: passes[i].mipmaps, clear: false, scene: None, batches: at..end });
-        passes[i].mipmaps = false;
+        rest.insert(0, PassDesc { target: passes[i].target, mips: Vec::new(), clear: false, scene: None, wipe: Wipe::default(), batches: at..end });
     }
     (passes, rest)
 }
 
 /// A texture of one pixel.
 fn one_pixel(rgba: [u8; 4]) -> Upload {
-    Upload { width: 1, height: 1, compressed: false, levels: vec![rgba.to_vec()] }
+    Upload { width: 1, height: 1, layout: Layout::Rgba, levels: vec![rgba.to_vec()] }
 }
 
 /// What the renderer asks of a card.
@@ -3631,6 +3872,8 @@ pub fn quad_indices(base: u32, c0: u32, c2: u32) -> [u32; 6] {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod drawn_tests;
 
 #[cfg(test)]
 mod model_tests;

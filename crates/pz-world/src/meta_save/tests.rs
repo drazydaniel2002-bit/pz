@@ -42,8 +42,8 @@ fn grid() -> IsoMetaGrid {
     g.building_defs.push(b);
     cell.buildings.push(idx);
     cell.building_by_meta_id.insert(500, idx);
-    *g.cell_slot(0, 0) = Some(cell);
-    *g.cell_slot(1, 0) = Some(IsoMetaCell::new(11, 20));
+    *g.cell_slot(0, 0) = Some(cell.into());
+    *g.cell_slot(1, 0) = Some(IsoMetaCell::new(11, 20).into());
     g
 }
 

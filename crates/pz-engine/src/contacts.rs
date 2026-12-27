@@ -65,44 +65,52 @@ pub(crate) fn push_apart(
     // The last one on each square of the table, and the one before it.
     let mut last = vec![u32::MAX; (WIDE * WIDE) as usize];
     let mut before = vec![u32::MAX; bodies.len()];
-    for (i, b) in bodies.iter().enumerate() {
-        let at = squares[i];
+    for (i, at) in squares.iter().enumerate() {
+        before[i] = std::mem::replace(&mut last[slot(*at)], i as u32);
+    }
+    // Of a horde most wait: only the ones that move look around.
+    for (n, one) in bodies.iter().enumerate().filter(|(_, b)| b.turn > 0.0) {
+        let at = squares[n];
         for (dx, dy) in [(0, 0), (-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)] {
             let there = (at.0 + dx, at.1 + dy, at.2);
             let mut j = last[slot(there)];
             while j != u32::MAX {
-                let k = j as usize;
-                j = before[k];
-                let o = &bodies[k];
-                // Another square with the same place, or two that wait.
-                if squares[k] != there || b.turn <= 0.0 && o.turn <= 0.0 {
+                let m = j as usize;
+                j = before[m];
+                let other = &bodies[m];
+                // Another square with the same place, or two that move,
+                // which find each other.
+                if squares[m] != there || m == n || other.turn > 0.0 && m > n {
                     continue;
                 }
-                let (vx, vy) = (b.x - o.x, b.y - o.y);
-                let reach = b.radius + o.radius;
-                let d2 = vx * vx + vy * vy;
-                if d2 < reach * reach && (there == at || open(at, there)) {
-                    let d = d2.sqrt();
-                    // On the same spot: each to its own side.
-                    let (ux, uy) = if d > 1.0e-3 {
-                        (vx / d, vy / d)
-                    } else {
-                        let a = (i as f32) * 2.399_963;
-                        (a.cos(), a.sin())
-                    };
-                    let mine = (reach - d) * shares[i];
-                    let mine = mine * o.weight / (b.weight + o.weight);
-                    let theirs = (reach - d) * shares[k];
-                    let theirs = theirs - theirs * o.weight / (b.weight + o.weight);
-                    pushes[i].0 += ux * mine;
-                    pushes[i].1 += uy * mine;
-                    pushes[k].0 -= ux * theirs;
-                    pushes[k].1 -= uy * theirs;
-                    touches(Touch { a: k, b: i });
+                let reach = one.radius + other.radius;
+                let (vx, vy) = (one.x - other.x, one.y - other.y);
+                if vx * vx + vy * vy >= reach * reach || there != at && !open(at, there) {
+                    continue;
                 }
+                // From the first of the list to the second.
+                let (k, i) = (m.min(n), m.max(n));
+                let (o, b) = (&bodies[k], &bodies[i]);
+                let (vx, vy) = (b.x - o.x, b.y - o.y);
+                let d = (vx * vx + vy * vy).sqrt();
+                // On the same spot: each to its own side.
+                let (ux, uy) = if d > 1.0e-3 {
+                    (vx / d, vy / d)
+                } else {
+                    let a = (i as f32) * 2.399_963;
+                    (a.cos(), a.sin())
+                };
+                let mine = (reach - d) * shares[i];
+                let mine = mine * o.weight / (b.weight + o.weight);
+                let theirs = (reach - d) * shares[k];
+                let theirs = theirs - theirs * o.weight / (b.weight + o.weight);
+                pushes[i].0 += ux * mine;
+                pushes[i].1 += uy * mine;
+                pushes[k].0 -= ux * theirs;
+                pushes[k].1 -= uy * theirs;
+                touches(Touch { a: k, b: i });
             }
         }
-        before[i] = std::mem::replace(&mut last[slot(at)], i as u32);
     }
     for (p, b) in pushes.iter_mut().zip(bodies) {
         let farthest = (FARTHEST * b.turn).clamp(FARTHEST, FARTHEST_AT_ONCE);

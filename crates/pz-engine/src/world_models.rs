@@ -99,6 +99,32 @@ struct CharacterModel {
     shadow: HashMap<usize, ShadowSmoothing>,
     initial_turn_around_target: f32,
     ragdoll: Option<pz_ragdoll::RagdollController>,
+    stride: Option<Stride>,
+}
+
+/// How a zombie out of sight walks: while nothing changes, a turn is another
+/// step like the last ones, and its animation goes through all of them later.
+struct Stride {
+    /// What it was doing and where it was going.
+    state: pz_characters::character::state::action::StateHandle,
+    forward: (f32, f32),
+    /// Squares a second.
+    pace: pz_anim::math::Vector2,
+    /// The seconds its animation has not been through.
+    owed: f32,
+}
+
+impl Stride {
+    fn is_of(&self, chr: &LuaGameCharacter) -> bool {
+        let doing = chr.state.action_context.container();
+        let v = &chr.vars;
+        !v.turning
+            && !v.ragdoll_fall
+            && doing.children.is_empty()
+            && doing.current.as_ref() == Some(&self.state)
+            // Some two degrees.
+            && v.forward_x * self.forward.0 + v.forward_y * self.forward.1 > 0.9994 * v.forward_x.hypot(v.forward_y) * self.forward.0.hypot(self.forward.1)
+    }
 }
 
 /// `ModelManager`'s live character slots, indexed by the world's character
@@ -110,9 +136,13 @@ pub struct WorldModels {
     fs: Rc<RefCell<GameFs>>,
     tm: Rc<RefCell<TextureManager>>,
     assets: Option<Assets>,
-    characters: rustc_hash::FxHashMap<i32, CharacterModel>,
-    /// Who the world had the last time, if those and no others had a model
-    /// and nobody has lost it since.
+    /// Boxed: a table keeps room for as many again.
+    characters: rustc_hash::FxHashMap<i32, Box<CharacterModel>>,
+    /// Whose clothes there may be something to do with: all but the zombies
+    /// that nobody has looked at, or not for long.
+    dressing: rustc_hash::FxHashSet<i32>,
+    /// Who of the world had a model the last time, in the order of its
+    /// lists: nobody has lost it since.
     known: Vec<i32>,
     corpses: corpses::Corpses,
     mannequins: mannequins::Mannequins,
@@ -130,6 +160,7 @@ impl WorldModels {
             tm,
             assets: None,
             characters: Default::default(),
+            dressing: Default::default(),
             known: Vec::new(),
             corpses: corpses::Corpses::default(),
             mannequins: mannequins::Mannequins::default(),
@@ -243,6 +274,53 @@ impl WorldModels {
         Ok(())
     }
 
+    /// Whether a turn of `dt` seconds of a zombie is only another step
+    /// ([`Stride`]), and it has been taken.
+    pub fn walks_on(&mut self, chr: &LuaGameCharacter, dt: f32) -> bool {
+        if chr.turn.strides <= 0.0 {
+            return false;
+        }
+        let Some(model) = self.characters.get_mut(&chr.id) else { return false };
+        let Some(stride) = model.stride.as_mut().filter(|s| s.owed + dt <= chr.turn.strides && s.is_of(chr)) else { return false };
+        stride.owed += dt;
+        model.player.step_without_update(pz_anim::math::Vector2::new(stride.pace.x * dt, stride.pace.y * dt));
+        true
+    }
+
+    /// How long its animation has to be updated for in a turn of `dt`
+    /// seconds: that and what it owes.
+    pub fn time_owed(&mut self, id: i32) -> f32 {
+        self.characters.get_mut(&id).and_then(|m| m.stride.take()).map_or(0.0, |s| s.owed)
+    }
+
+    /// After an update of `owed + dt` seconds: the step is that of `dt`, and
+    /// the next ones may be like it.
+    pub fn take_stride(&mut self, chr: &LuaGameCharacter, dt: f32, owed: f32) {
+        if chr.turn.strides <= 0.0 && owed == 0.0 {
+            return;
+        }
+        let Some(model) = self.characters.get_mut(&chr.id) else { return };
+        let all = dt + owed;
+        if all <= 0.0 {
+            return;
+        }
+        let step = model.player.deferred_movement(false);
+        let doing = chr.state.action_context.container();
+        if let Some(state) = &doing.current {
+            let stride = Stride {
+                state: state.clone(),
+                forward: (chr.vars.forward_x, chr.vars.forward_y),
+                pace: pz_anim::math::Vector2::new(step.x / all, step.y / all),
+                owed: 0.0,
+            };
+            let steady = chr.turn.strides > 0.0 && model.zombie && model.ragdoll.is_none() && model.animator.goes_round() && stride.is_of(chr);
+            model.stride = steady.then_some(stride);
+        }
+        if owed > 0.0 {
+            model.player.take_part_of_step(dt / all);
+        }
+    }
+
     /// The model of a player or a zombie, dressed as it is now.
     fn prepare_person(&mut self, chr: &mut LuaGameCharacter, world_age_days: f32) -> Result<(), String> {
         let assets = self.assets.as_mut().expect("assets installed above");
@@ -271,11 +349,12 @@ impl WorldModels {
             })?;
             let mut player = AnimationPlayer::with_rig(rig);
             // Players are read by their own simulation (hands, muzzle).
-            player.pose_on_demand = zombie;
+            if zombie {
+                player.pose_when_asked();
+            }
             player.set_target_and_current_direction(chr.vars.forward_x, chr.vars.forward_y);
             let mut animator = AdvancedAnimator::new();
             animator.set_anim_set(Some(set));
-            self.known.clear();
             let old = self.characters.remove(&chr.id);
             let model = CharacterModel {
                 female,
@@ -295,11 +374,15 @@ impl WorldModels {
                 shadow: HashMap::new(),
                 initial_turn_around_target: 0.0,
                 ragdoll: None,
+                stride: None,
             };
             if let Some(old) = old {
-                retire(old, &mut self.retired_textures);
+                retire(*old, &mut self.retired_textures);
             }
-            self.characters.insert(chr.id, model);
+            self.characters.insert(chr.id, Box::new(model));
+            if !zombie {
+                self.dressing.insert(chr.id);
+            }
         }
         let model = self
             .characters
@@ -466,29 +549,32 @@ impl WorldModels {
         ids: impl IntoIterator<Item = i32>,
         mut ragdolls: Option<&mut crate::world_ragdolls::WorldRagdolls>,
     ) {
-        let ids: Vec<i32> = ids.into_iter().collect();
-        if ids == self.known && ids.len() == self.characters.len() {
-            return;
-        }
-        let live: rustc_hash::FxHashSet<i32> = ids.iter().copied().collect();
-        if live.len() == self.characters.len() && live.iter().all(|id| self.characters.contains_key(id)) {
-            // With one of them twice the lengths would never match.
-            self.known = ids;
-            return;
-        }
-        self.known.clear();
-        let retired: Vec<i32> = self
-            .characters
-            .keys()
-            .copied()
-            .filter(|id| !live.contains(id))
-            .collect();
+        let mut ids: Vec<i32> = ids.into_iter().collect();
+        let (mut new, gone) = differences(&self.known, &ids);
+        let all = new.len();
+        // Some have not had their first turn yet: no model.
+        new.retain(|i| !self.characters.contains_key(&ids[*i]));
+        // The others are the ones the last time and the new ones, and
+        // nobody else.
+        let retired = if self.characters.len() == self.known.len() + all - new.len() {
+            let (mut out, mut at) = (new.into_iter().peekable(), 0);
+            ids.retain(|_| {
+                at += 1;
+                out.next_if_eq(&(at - 1)).is_none()
+            });
+            gone
+        } else {
+            let live: rustc_hash::FxHashSet<i32> = ids.iter().copied().collect();
+            ids.retain(|id| self.characters.contains_key(id));
+            self.characters.keys().copied().filter(|id| !live.contains(id)).collect()
+        };
+        self.known = ids;
         for id in retired {
             if let Some(mut model) = self.characters.remove(&id) {
                 if let Some(wr) = ragdolls.as_deref_mut() {
                     wr.release_controller(&mut model.player, &mut model.ragdoll, id);
                 }
-                retire(model, &mut self.retired_textures);
+                retire(*model, &mut self.retired_textures);
             }
         }
     }
@@ -527,14 +613,16 @@ impl WorldModels {
     }
 
     /// `isAddedToModelManager()`: the character has a model slot.
-    /// Whether `everyone` are the ones the last time, and all with a model:
-    /// they come after `before` others in the list.
-    pub fn knows_all(&self, everyone: &[i32], before: usize) -> bool {
-        self.known.len() == self.characters.len() && self.known.get(before..before + everyone.len()) == Some(everyone)
-    }
-
     pub fn contains_character(&self, id: i32) -> bool {
         self.characters.contains_key(&id)
+    }
+
+    /// Where in `everyone`, who come after `before` others in the list of
+    /// the last time, those without a model are.
+    pub fn without_model(&self, everyone: &[i32], before: usize) -> Vec<usize> {
+        let (mut new, _) = differences(self.known.get(before..).unwrap_or_default(), everyone);
+        new.retain(|i| !self.characters.contains_key(&everyone[*i]));
+        new
     }
 
     /// Retain all world residents, including offscreen and paused
@@ -550,7 +638,7 @@ impl WorldModels {
         for id in retired {
             self.known.clear();
             if let Some(model) = self.characters.remove(&id) {
-                retire(model, &mut self.retired_textures);
+                retire(*model, &mut self.retired_textures);
             }
         }
     }
@@ -574,16 +662,18 @@ impl WorldModels {
         let mut file =
             |tm: &mut TextureManager, p: &str| tm.shared_texture_flags(&fs, p, model_flags);
         let mut turns = Vec::new();
-        for (&id, m) in &mut self.characters {
+        self.dressing.retain(|id| {
+            let Some(m) = self.characters.get_mut(id) else { return false };
             m.wardrobe.next_frame();
-            let Some(slot) = m.slot.as_mut() else { continue };
+            let Some(slot) = m.slot.as_mut() else { return !m.zombie };
             if m.zombie {
                 m.wardrobe.undress(slot, &mut self.retired_textures);
             }
             if let Some(turn) = m.wardrobe.wants(!m.zombie) {
-                turns.push((turn, id));
+                turns.push((turn, *id));
             }
-        }
+            !m.zombie || !m.wardrobe.is_forgotten()
+        });
         turns.sort_unstable();
         let mut patience = Patience::new();
         for (turn, id) in turns {
@@ -602,12 +692,9 @@ impl WorldModels {
             m.wardrobe
                 .dress(slot, |jobs| run_jobs(jobs, &mut file, combiner, &mut tm));
         }
-        let drawn = self
-            .characters
-            .values_mut()
-            .filter(|m| !m.wardrobe.is_waiting() && (m.wardrobe.is_seen() || !m.zombie))
-            .filter_map(|m| m.slot.as_mut());
-        for slot in drawn {
+        for id in &self.dressing {
+            let Some(m) = self.characters.get_mut(id).filter(|m| !m.wardrobe.is_waiting() && (m.wardrobe.is_seen() || !m.zombie)) else { continue };
+            let Some(slot) = m.slot.as_mut() else { continue };
             pz_character_model::item_texture::render_equipped_textures_with(
                 slot,
                 &|p| fs.resolve(p).is_some(),
@@ -643,8 +730,16 @@ impl WorldModels {
 
     /// Poses the characters about to be drawn, on every core.
     pub fn pose_characters(&mut self, ids: &rustc_hash::FxHashSet<i32>) {
-        let drawn = self.characters.iter_mut().filter(|(id, m)| ids.contains(id) && !m.wardrobe.is_waiting() && m.slot.is_some());
-        AnimationPlayer::ensure_poses(drawn.map(|(_, m)| &mut m.player));
+        // The few on the screen, one by one: the rest of the horde is not
+        // even looked at.
+        let mut drawn: Vec<*mut CharacterModel> = Vec::with_capacity(ids.len());
+        for id in ids {
+            drawn.extend(self.characters.get_mut(id).map(|m| std::ptr::from_mut(&mut **m)));
+        }
+        // SAFETY: each id is there once, so each model is; and nobody else
+        // has them while `self` is borrowed.
+        let drawn = drawn.into_iter().map(|m| unsafe { &mut *m });
+        AnimationPlayer::ensure_poses(drawn.filter(|m| !m.wardrobe.is_waiting() && m.slot.is_some()).map(|m| &mut m.player));
     }
 
     /// Append the existing pose to the iso object's pass, with that
@@ -657,7 +752,14 @@ impl WorldModels {
         let assets = self.assets.as_ref()?;
         let model = self.characters.get_mut(&chr.id)?;
         let slot = model.slot.as_ref()?;
-        if view.hidden || !model.wardrobe.ask() {
+        if view.hidden {
+            return None;
+        }
+        self.dressing.insert(chr.id);
+        if !model.wardrobe.is_seen() {
+            model.look_again = 0;
+        }
+        if !model.wardrobe.ask() {
             return None;
         }
         model.player.ensure_pose();
@@ -715,7 +817,7 @@ impl WorldModels {
     /// release the retired composite textures before disposing this manager.
     pub fn clear(&mut self) {
         for (_, model) in self.characters.drain() {
-            retire(model, &mut self.retired_textures);
+            retire(*model, &mut self.retired_textures);
         }
         self.corpses.retire(&mut self.retired_textures);
         self.mannequins.retire(&mut self.retired_textures);
@@ -750,7 +852,7 @@ impl WorldModels {
     ) {
         self.characters.insert(
             id,
-            CharacterModel {
+            Box::new(CharacterModel {
                 female: false,
                 zombie: false,
                 skeleton: false,
@@ -768,7 +870,8 @@ impl WorldModels {
                 shadow: HashMap::new(),
                 initial_turn_around_target: 0.0,
                 ragdoll: None,
-            },
+                stride: None,
+            }),
         );
     }
 
@@ -950,6 +1053,33 @@ fn retire_slot(slot: ModelSlot, textures: &mut Vec<Texture>) {
     }
 }
 
+/// Where in `now` those that are not in `before` are, and who of `before` is
+/// not in `now`. Quick for two lists in the same order but for a few.
+fn differences(before: &[i32], now: &[i32]) -> (Vec<usize>, Vec<i32>) {
+    /// How many may have left between one and the next.
+    const TOGETHER: usize = 32;
+    let (mut new, mut gone) = (Vec::new(), Vec::new());
+    let mut rest = before;
+    for (i, id) in now.iter().enumerate() {
+        match rest.iter().take(TOGETHER).position(|b| b == id) {
+            Some(left) => {
+                gone.extend_from_slice(&rest[..left]);
+                rest = &rest[left + 1..];
+            }
+            None => new.push(i),
+        }
+    }
+    gone.extend_from_slice(rest);
+    if !new.is_empty() && !gone.is_empty() {
+        // Some may only have changed places.
+        let here: rustc_hash::FxHashSet<i32> = new.iter().map(|i| now[*i]).collect();
+        let there: rustc_hash::FxHashSet<i32> = gone.iter().copied().collect();
+        new.retain(|i| !there.contains(&now[*i]));
+        gone.retain(|id| !here.contains(id));
+    }
+    (new, gone)
+}
+
 fn release_textures(textures: &mut Vec<Texture>, combiner: &mut dyn Combiner) {
     let mut released = HashSet::new();
     for t in textures.drain(..) {
@@ -1075,6 +1205,8 @@ fn equipment_key(
 
 /// Turns an unchanged zombie goes without its clothes being compared.
 const LOOK_AGAIN: u8 = 5;
+/// The same for one that is not on the screen: it is looked at when it is.
+const LOOK_AGAIN_UNSEEN: u8 = 100;
 
 /// What shows at a glance that something happened to a zombie's look: it
 /// lost a garment, took something in its hands, was hit.
@@ -1150,7 +1282,7 @@ fn dressed_the_same(a: &mut Assets, model: &mut CharacterModel, chr: &LuaGameCha
             same_item && was.visual == *now && was.body_location.is_none()
         });
     if same {
-        model.look_again = LOOK_AGAIN;
+        model.look_again = if model.wardrobe.is_seen() { LOOK_AGAIN } else { LOOK_AGAIN_UNSEEN };
     }
     same
 }
@@ -1163,6 +1295,10 @@ fn rebuild_if_changed(
     fs: &Rc<RefCell<GameFs>>,
     retired: &mut Vec<Texture>,
 ) -> Result<(), String> {
+    // The original has no model of a zombie that is not on screen.
+    if model.zombie && model.slot.is_none() && model.appearance.is_none() && chr.turn.strides > 0.0 {
+        return Ok(());
+    }
     if dressed_the_same(a, model, chr) {
         return Ok(());
     }
@@ -1498,5 +1634,43 @@ mod mod_data_tests {
         assert_eq!(key_clean, key_bloody);
         assert_ne!(tex_clean, tex_bloody);
         assert_eq!(tex_bloody.primary.unwrap().blood_level, 0.75);
+    }
+}
+
+#[cfg(test)]
+mod list_tests {
+    use super::differences;
+
+    #[test]
+    fn differences_are_those_of_two_sets() {
+        let mut rand = 7u32;
+        let mut next = |n: usize| {
+            rand = rand.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (rand >> 16) as usize % n
+        };
+        let mut before: Vec<i32> = Vec::new();
+        for round in 0..200 {
+            let mut now = before.clone();
+            // Some leave, some change places, some come: a few or half.
+            let most = if round % 10 == 9 { now.len() / 2 + 1 } else { 4 };
+            for _ in 0..next(most) {
+                if !now.is_empty() {
+                    now.remove(next(now.len()));
+                }
+            }
+            if round % 7 == 3 && !now.is_empty() {
+                let one = now.remove(next(now.len()));
+                now.insert(next(now.len() + 1), one);
+            }
+            (0..next(most + 2)).for_each(|n| now.push(round * 1000 + n as i32));
+            let (new, mut gone) = differences(&before, &now);
+            let is_new = (0..now.len()).filter(|i| !before.contains(&now[*i]));
+            assert!(new.into_iter().eq(is_new), "{round}");
+            let mut left: Vec<i32> = before.iter().copied().filter(|id| !now.contains(id)).collect();
+            gone.sort_unstable();
+            left.sort_unstable();
+            assert_eq!(gone, left, "{round}");
+            before = now;
+        }
     }
 }

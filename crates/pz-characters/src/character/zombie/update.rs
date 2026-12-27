@@ -634,6 +634,36 @@ impl<I: 'static> GameCharacter<I> {
         }
     }
 
+    /// Whether the rest of its turn (`postupdate`, the action context, the
+    /// animation) would leave it as it is: it stands there idle, with
+    /// nothing to do and nowhere to go.
+    pub fn stays_as_it_is(&self) -> bool {
+        let (v, z) = (&self.vars, &self.zombie);
+        v.next_x == v.x
+            && v.next_y == v.y
+            && (v.impulse_x, v.impulse_y) == (0.0, 0.0)
+            && v.z.fract() == 0.0
+            && v.target.is_none()
+            && !v.falling
+            && !v.on_floor
+            && !v.crawling
+            && !v.knocked_down
+            && !v.on_fire
+            && v.hit_reaction.is_empty()
+            && v.bump_type.is_empty()
+            && !self.is_dead()
+            && self.path.path2.is_none()
+            && z.bonus_spot_time <= 0.0
+            && z.unbalanced_level <= 0.0
+            && z.thump_target.is_none()
+            && z.eat_body_target.is_none()
+            && z.body_to_eat.is_none()
+            && self.current_state_id() == Some(ids::ZOMBIE_IDLE)
+            && self.state.machine.sub_state_count() == 0
+            && !self.variable_boolean("bPathfind")
+            && !self.variable_boolean("bMoving")
+    }
+
     /// `IsoZombie.preupdate()` (single player): `followCount = 0`, then the
     /// next position starts at the position.
     pub fn preupdate_zombie(&mut self) {

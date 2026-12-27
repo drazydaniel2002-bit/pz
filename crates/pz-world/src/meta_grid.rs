@@ -42,8 +42,60 @@ pub trait ZombieVoronoi {
 #[derive(Clone, Debug, Default)]
 pub struct IsoMetaChunk {
     zombie_intensity: u8,
-    rooms: Vec<RoomIdx>,
-    pub(crate) zones: Vec<ZoneId>,
+    rooms: Few<RoomIdx>,
+    pub(crate) zones: Few<ZoneId>,
+}
+
+/// A list that is empty in nearly all of the map's four million chunks, and
+/// takes a pointer there.
+#[derive(Clone, Debug)]
+#[allow(clippy::box_collection)]
+pub(crate) struct Few<T>(Option<Box<Vec<T>>>);
+
+impl<T> Default for Few<T> {
+    fn default() -> Self {
+        Few(None)
+    }
+}
+
+impl<T> std::ops::Deref for Few<T> {
+    type Target = [T];
+    fn deref(&self) -> &[T] {
+        self.0.as_ref().map_or(&[], |list| list)
+    }
+}
+
+impl<'a, T> IntoIterator for &'a Few<T> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl<T> Few<T> {
+    pub(crate) fn push(&mut self, one: T) {
+        self.0.get_or_insert_default().push(one);
+    }
+
+    pub(crate) fn remove(&mut self, i: usize) {
+        if let Some(list) = &mut self.0 {
+            list.remove(i);
+            if list.is_empty() {
+                self.0 = None;
+            }
+        }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.0 = None;
+    }
+
+    pub(crate) fn shrink_to_fit(&mut self) {
+        if let Some(list) = &mut self.0 {
+            list.shrink_to_fit();
+        }
+    }
 }
 
 impl IsoMetaChunk {
@@ -317,7 +369,8 @@ pub struct IsoMetaGrid {
     pub max_non_procedural_y: i32,
     pub width: i32,
     pub height: i32,
-    pub(crate) grid: Vec<Option<IsoMetaCell>>,
+    /// Room for 250,000 cells, most of them never made.
+    pub(crate) grid: Vec<Option<Box<IsoMetaCell>>>,
     /// `IsoLot.MapFiles`, by priority (index 0 is the highest).
     pub map_files: Vec<MapFiles>,
     /// `IsoLot.InfoHeaders`: header name to the highest-priority map files index.
@@ -421,7 +474,7 @@ impl IsoMetaGrid {
         if x < 0 || y < 0 || x >= self.width || y >= self.height {
             return None;
         }
-        self.grid[(x * self.height + y) as usize].as_ref()
+        self.grid[(x * self.height + y) as usize].as_deref()
     }
 
     /// `setCell(x, y, cell)` (grid-relative). Panics outside the grid, like
@@ -432,7 +485,7 @@ impl IsoMetaGrid {
             x >= 0 && y >= 0 && x < self.width && y < self.height,
             "cell {x},{y} outside the grid"
         );
-        *self.cell_slot(x, y) = cell;
+        *self.cell_slot(x, y) = cell.map(Box::new);
     }
 
     /// An empty grid covering cells `min..=max` with no map files, as the
@@ -462,7 +515,7 @@ impl IsoMetaGrid {
         grid
     }
 
-    pub(crate) fn cell_slot(&mut self, x: i32, y: i32) -> &mut Option<IsoMetaCell> {
+    pub(crate) fn cell_slot(&mut self, x: i32, y: i32) -> &mut Option<Box<IsoMetaCell>> {
         &mut self.grid[(x * self.height + y) as usize]
     }
 
@@ -477,7 +530,7 @@ impl IsoMetaGrid {
         if gx < 0 || gy < 0 || gx >= self.width || gy >= self.height {
             return None;
         }
-        self.cell_slot(gx, gy).as_mut()
+        self.cell_slot(gx, gy).as_deref_mut()
     }
 
     /// `IsoMetaCell.getChunk(i)`: creates the chunk on first use, seeding its
@@ -502,8 +555,8 @@ impl IsoMetaGrid {
             );
             let chunk = IsoMetaChunk {
                 zombie_intensity: if intensity >= 0 { intensity as u8 } else { 0 },
-                rooms: Vec::new(),
-                zones: Vec::new(),
+                rooms: Few::default(),
+                zones: Few::default(),
             };
             self.get_cell_data_mut(cell_x, cell_y)?.chunk_map[i] = Some(chunk);
         }
@@ -962,7 +1015,7 @@ impl IsoMetaGrid {
         if self.cell_slot(gx, gy).is_none() {
             let mut cell = IsoMetaCell::new(w_x, w_y);
             cell.info = Some((mf, name.clone()));
-            *self.cell_slot(gx, gy) = Some(cell);
+            *self.cell_slot(gx, gy) = Some(Box::new(cell));
         }
         if let Err(e) = self.read_header(mf, &name, &path, file, w_x, w_y, rand, voronois) {
             // `DebugLog.log("ERROR loading " + fo.getAbsolutePath())` then
@@ -1348,9 +1401,9 @@ impl IsoMetaGrid {
         }
         let slot = self.cell_slot(gx, gy);
         if slot.is_none() {
-            *slot = Some(IsoMetaCell::new(x, y));
+            *slot = Some(Box::new(IsoMetaCell::new(x, y)));
         }
-        slot.as_mut()
+        slot.as_deref_mut()
     }
 
     /// Adds `def` and its rooms to the arenas, as the tail of
@@ -1837,6 +1890,28 @@ mod building_api_tests {
         g.get_chunk_data(wx, wy)
             .map(|c| c.rooms().to_vec())
             .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_list_that_is_mostly_empty_is_a_list() {
+        let mut few = Few::<u32>::default();
+        let mut list = Vec::new();
+        assert_eq!(size_of_val(&few), size_of::<usize>());
+        for n in 0..6 {
+            assert_eq!(&*few, &list[..]);
+            few.push(n);
+            list.push(n);
+        }
+        for i in [2, 0, 3] {
+            few.remove(i);
+            list.remove(i);
+            assert!(few.iter().eq(&list) && (&few).into_iter().eq(&list));
+        }
+        few.shrink_to_fit();
+        let copy = few.clone();
+        (0..3).for_each(|_| few.remove(0));
+        assert!(few.is_empty() && few.0.is_none() && copy.iter().eq(&list));
+        few.remove(0);
     }
 
     #[test]

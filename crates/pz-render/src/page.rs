@@ -10,14 +10,23 @@ use std::sync::Arc;
 use pz_jobs::Job;
 
 use crate::bc3;
-use crate::image::{BooleanGrid, ImageData, MipLevel};
+use crate::image::{BooleanGrid, ImageData, MipLevel, RedImage};
+
+/// What the bytes of an [`Upload`] are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layout {
+    Rgba,
+    /// `GL_COMPRESSED_RGBA_S3TC_DXT5` blocks.
+    Blocks,
+    /// `GL_RED`: one byte per pixel, read as `(r, 0, 0, 1)`.
+    Red,
+}
 
 /// The pixels of a texture as a backend uploads them.
 pub struct Upload {
     pub width: u32,
     pub height: u32,
-    /// `GL_COMPRESSED_RGBA_S3TC_DXT5` blocks, not RGBA pixels.
-    pub compressed: bool,
+    pub layout: Layout,
     /// Each mip level's bytes, from the whole image down.
     pub levels: Vec<Vec<u8>>,
 }
@@ -26,7 +35,11 @@ impl Upload {
     /// `levels` as they are.
     pub fn plain(levels: Vec<MipLevel>) -> Option<Upload> {
         let (width, height) = levels.first().map(|l| (l.width as u32, l.height as u32))?;
-        Some(Upload { width, height, compressed: false, levels: levels.into_iter().map(|l| l.pixels).collect() })
+        Some(Upload { width, height, layout: Layout::Rgba, levels: levels.into_iter().map(|l| l.pixels).collect() })
+    }
+
+    pub(crate) fn red(image: &RedImage) -> Upload {
+        Upload { width: image.width as u32, height: image.height as u32, layout: Layout::Red, levels: vec![image.values()] }
     }
 
     /// `levels` compressed, if the image has the size for it.
@@ -36,7 +49,7 @@ impl Upload {
             return Self::plain(levels);
         }
         let levels = levels.iter().map(|l| bc3::encode(l.width as usize, l.height as usize, &l.pixels, hurry)).collect();
-        Some(Upload { width, height, compressed: true, levels })
+        Some(Upload { width, height, layout: Layout::Blocks, levels })
     }
 }
 

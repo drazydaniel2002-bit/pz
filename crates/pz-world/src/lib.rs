@@ -44,6 +44,7 @@ pub mod objects;
 pub mod process_items;
 pub mod process_objects;
 pub mod save;
+pub mod sight;
 pub mod sprite;
 pub mod square;
 pub mod square_mutation;

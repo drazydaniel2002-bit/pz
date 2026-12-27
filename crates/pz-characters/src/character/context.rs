@@ -385,6 +385,12 @@ pub trait SimContext {
     fn multiplier(&self) -> f32 {
         1.0
     }
+    /// What follows is for something that advances `frames` frames at once
+    /// (`GameTime.PerObjectMultiplier`); 1 is as usual. `false` where time
+    /// goes on as before, and nobody may skip a frame.
+    fn advance_frames(&self, _frames: f32) -> bool {
+        false
+    }
     /// `GameTime.instance.getMinutesPerDay()`.
     fn minutes_per_day(&self) -> f32 {
         30.0

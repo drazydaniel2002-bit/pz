@@ -28,6 +28,15 @@ pub struct Prototype {
     /// Full file name (`FuncState.currentfullFile`).
     pub filename: Option<Rc<str>>,
     pub locvars: Vec<Rc<str>>,
+    /// How to look each constant up in a table, once the function has run.
+    pub(crate) wanted: std::cell::OnceCell<Box<[crate::table::Wanted]>>,
+}
+
+impl Prototype {
+    /// One for each constant.
+    pub(crate) fn wanted(&self) -> &[crate::table::Wanted] {
+        self.wanted.get_or_init(|| self.constants.iter().map(crate::table::Wanted::new).collect())
+    }
 }
 
 pub struct LuaClosure {

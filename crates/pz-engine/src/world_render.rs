@@ -101,6 +101,8 @@ pub struct RenderView {
 /// The render side of the world: the tile depth tables, the render
 /// squares and their lighting, each player's chunk textures and cutaways.
 pub struct WorldRender {
+    /// What each player's screen showed of the world the last time.
+    pub(crate) shows: [Option<pz_iso_render::models::Frustum>; MAX_PLAYERS],
     drawn_door_hits: Vec<pz_pathfind::mover::ObjectRef>,
     depth: TileDepthTextureManager,
     assignments: TileDepthTextureAssignmentManager,
@@ -294,6 +296,7 @@ impl WorldRender {
         .filter_map(|p| tm.shared_texture_flags(fs, p, 3))
         .collect();
         WorldRender {
+            shows: [None; MAX_PLAYERS],
             drawn_door_hits: Vec::new(),
             depth,
             assignments,
@@ -973,7 +976,7 @@ impl WorldRender {
         designation_registry: Option<&pz_world::designation::DesignationRegistryRef>,
         out: &mut Vec<DrawCmd>,
     ) {
-        self.render_player_inner(view, v, models, zombies, None, regions, weather_fx, designation_registry, out);
+        self.render_player_inner(view, v, models, zombies, &mut Default::default(), None, regions, weather_fx, designation_registry, out);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -983,6 +986,7 @@ impl WorldRender {
         v: &mut RenderView,
         mut models: Option<&mut WorldModels>,
         zombies: &[Box<LuaGameCharacter>],
+        horde: &mut crate::zombie_turns::HordeTime,
         vehicles: Option<(
             &crate::world_vehicles::WorldVehicles,
             &GameFs,
@@ -1109,14 +1113,28 @@ impl WorldRender {
                 .is_display_player_model();
             // The original draws the characters of the squares on screen.
             let frustum = camera.frustum();
-            let shown: Vec<usize> = (0..zombies.len())
-                .filter(|&i| {
-                    let at = &zombies[i].vars;
-                    let square = (at.x.floor() as i32, at.y.floor() as i32, at.z.floor() as i32);
-                    frustum.sees(at.x, at.y, at.z, CHARACTER_REACH)
-                        && self.lighting.square_light(p as i32, square.0, square.1, square.2).is_none_or(|l| l.vis & 2 != 0)
+            self.shows[p] = Some(frustum);
+            let mut places = Vec::new();
+            let place = |i: usize, z: *const LuaGameCharacter| {
+                // SAFETY: plain values of each are read.
+                let (x, y, z) = unsafe { ((*z).vars.x, (*z).vars.y, (*z).vars.z) };
+                frustum.sees(x, y, z, CHARACTER_REACH).then(|| (i, (x.floor() as i32, y.floor() as i32, z.floor() as i32)))
+            };
+            // SAFETY: as [`place`] says.
+            unsafe {
+                match horde.may_show(zombies, &frustum, CHARACTER_REACH) {
+                    Some(some) => pz_jobs::gather_some(zombies, &some, LuaGameCharacter::WHERE, &mut places, place),
+                    None => pz_jobs::gather(zombies, LuaGameCharacter::WHERE, &mut places, place),
+                }
+            }
+            let shown: Vec<usize> = places
+                .into_iter()
+                .flatten()
+                .filter(|(_, square)| {
+                    self.lighting.square_light(p as i32, square.0, square.1, square.2).is_none_or(|l| l.vis & 2 != 0)
                         && view.cell.get_grid_square(square.0, square.1, square.2).is_some()
                 })
+                .map(|(i, _)| i)
                 .collect();
             // The animals too, but for the ones inside a vehicle.
             let animals: Vec<LuaGameCharacterRef> = pz_lua_api::live_animals::current().map_or_else(Vec::new, |live| {
@@ -1309,7 +1327,10 @@ impl WorldRender {
         };
         let inputs = self.world.chunk_inputs_of(&order, level_on_screen);
         collect_object_outlines(&things.outlined, &self.world, p, &cam, &mut objects.object_outlines);
-        let mut cmds = corpse_jobs;
+        // The world goes on top of what there is: some thousands of commands
+        // that nobody copies.
+        let mut cmds = std::mem::take(out);
+        cmds.extend(corpse_jobs);
         let target = view.cell.snow_target;
         let winter = target > 0 && pz_lua_api::bind_world::snow::winter();
         let maps = pz_iso_render::seam::WorldDepthMaps {
@@ -1519,7 +1540,7 @@ impl WorldRender {
             cmds,
             &mut late,
         );
-        out.extend(cmds);
+        *out = cmds;
         let effects = pz_lua_api::bind_puddles::shared_puddles();
         let draw = effects.borrow_mut().sky.render(now_ms, v.multiplier, settings.use_shaders, perf_skybox);
         out.extend(draw);
@@ -1938,6 +1959,7 @@ impl IsoWorld {
             regions,
             models,
             zombies,
+            horde,
             vehicles_runtime,
             meta_world,
             ..
@@ -2026,6 +2048,7 @@ impl IsoWorld {
                 view,
                 models.as_mut(),
                 zombies,
+                horde,
                 vehicles_runtime.as_ref().map(|v| (v, &*fs, tm)),
                 regions,
                 weather_fx.as_deref(),

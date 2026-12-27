@@ -83,6 +83,8 @@ pub struct PlayerControl {
     pub spotted_list: Vec<i32>,
     pub last_spotted: Vec<i32>,
     pub clear_spotted_timer: i32,
+    /// Whose turn it is to notice the player, of those far away.
+    pub notice_turn: u32,
     /// `timeSinceLastStab`.
     pub time_since_last_stab: f32,
     /// `pressContext`, `timePressedContext`.
@@ -214,6 +216,7 @@ impl Default for PlayerControl {
             spotted_list: Vec::new(),
             last_spotted: Vec::new(),
             clear_spotted_timer: -1,
+            notice_turn: 0,
             time_since_last_stab: 0.0,
             press_context: false,
             time_pressed_context: 0.0,

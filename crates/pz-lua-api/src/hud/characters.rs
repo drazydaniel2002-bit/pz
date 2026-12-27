@@ -623,7 +623,7 @@ mod tests {
             p.body_damage.parts = vec![
                 pz_characters::character::BodyPart::new(&decl("Hand_L"), 0),
                 pz_characters::character::BodyPart::new(&decl("Hand_R"), 1),
-            ];
+            ].into();
             let hand = &mut p.body_damage.parts[1];
             hand.bandaged = true;
             hand.bandage_life = 2.5;

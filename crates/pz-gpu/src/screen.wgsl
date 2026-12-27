@@ -82,24 +82,27 @@ fn fade(t: f32) -> f32 {
     return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
 }
 
-fn pnoise3d(p: vec3<f32>) -> f32 {
+// `pnoise3D` where `p.z` is 0, as it always is: of the eight corners only
+// the four of that side count.
+fn pnoise(p: vec2<f32>) -> f32 {
     let pi = PERM_TEX_UNIT * floor(p) + PERM_TEX_UNIT_HALF;
     let pf = fract(p);
-    let perm00 = rnm(pi.xy).a;
-    let n000 = dot(rnm(vec2<f32>(perm00, pi.z)).rgb * 4.0 - 1.0, pf);
-    let n001 = dot(rnm(vec2<f32>(perm00, pi.z + PERM_TEX_UNIT)).rgb * 4.0 - 1.0, pf - vec3<f32>(0.0, 0.0, 1.0));
-    let perm01 = rnm(pi.xy + vec2<f32>(0.0, PERM_TEX_UNIT)).a;
-    let n010 = dot(rnm(vec2<f32>(perm01, pi.z)).rgb * 4.0 - 1.0, pf - vec3<f32>(0.0, 1.0, 0.0));
-    let n011 = dot(rnm(vec2<f32>(perm01, pi.z + PERM_TEX_UNIT)).rgb * 4.0 - 1.0, pf - vec3<f32>(0.0, 1.0, 1.0));
-    let perm10 = rnm(pi.xy + vec2<f32>(PERM_TEX_UNIT, 0.0)).a;
-    let n100 = dot(rnm(vec2<f32>(perm10, pi.z)).rgb * 4.0 - 1.0, pf - vec3<f32>(1.0, 0.0, 0.0));
-    let n101 = dot(rnm(vec2<f32>(perm10, pi.z + PERM_TEX_UNIT)).rgb * 4.0 - 1.0, pf - vec3<f32>(1.0, 0.0, 1.0));
-    let perm11 = rnm(pi.xy + vec2<f32>(PERM_TEX_UNIT, PERM_TEX_UNIT)).a;
-    let n110 = dot(rnm(vec2<f32>(perm11, pi.z)).rgb * 4.0 - 1.0, pf - vec3<f32>(1.0, 1.0, 0.0));
-    let n111 = dot(rnm(vec2<f32>(perm11, pi.z + PERM_TEX_UNIT)).rgb * 4.0 - 1.0, pf - vec3<f32>(1.0, 1.0, 1.0));
-    let n_x = mix(vec4<f32>(n000, n001, n010, n011), vec4<f32>(n100, n101, n110, n111), fade(pf.x));
-    let n_xy = mix(n_x.xy, n_x.zw, fade(pf.y));
-    return mix(n_xy.x, n_xy.y, fade(pf.z));
+    let step = vec2<f32>(0.0, PERM_TEX_UNIT);
+    let n00 = dot(rnm(vec2<f32>(rnm(pi).a, PERM_TEX_UNIT_HALF)).rg * 4.0 - 1.0, pf);
+    let n01 = dot(rnm(vec2<f32>(rnm(pi + step.xy).a, PERM_TEX_UNIT_HALF)).rg * 4.0 - 1.0, pf - vec2<f32>(0.0, 1.0));
+    let n10 = dot(rnm(vec2<f32>(rnm(pi + step.yx).a, PERM_TEX_UNIT_HALF)).rg * 4.0 - 1.0, pf - vec2<f32>(1.0, 0.0));
+    let n11 = dot(rnm(vec2<f32>(rnm(pi + step.yy).a, PERM_TEX_UNIT_HALF)).rg * 4.0 - 1.0, pf - vec2<f32>(1.0, 1.0));
+    let n_x = mix(vec2<f32>(n00, n01), vec2<f32>(n10, n11), fade(pf.x));
+    return mix(n_x.x, n_x.y, fade(pf.y));
+}
+
+// Noise as strong as `pnoise` (0.72 of standard deviation). By day the grain
+// is a third of one of the 256 levels of a colour where it is strongest:
+// nobody can tell one from the other, and this one asks for one sine
+// instead of twelve.
+fn grain(uv: vec2<f32>) -> f32 {
+    let r = rnm(uv);
+    return (r.x + r.y) * 0.88;
 }
 
 fn coord_rot(tc: vec2<f32>, angle: f32) -> vec2<f32> {
@@ -339,8 +342,6 @@ fn fs_screen(in: VsOut) -> @location(0) vec4<f32> {
     let frag = vec2<f32>(in.pos.x, select(in.pos.y, g.flip - in.pos.y, g.flip > 0.0));
     let width = g.screen0.z;
     let height = g.screen0.w;
-    let rot = coord_rot(in.uv, timer() + 1.425);
-    let noise = vec3<f32>(pnoise3d(vec3<f32>(rot * vec2<f32>(width / GRAIN_SIZE, height / GRAIN_SIZE), 0.0)));
     let pixel = texture_bicubic(in.uv).xyz;
     var col = pixel;
     if g.screen2.y > 0.0 {
@@ -350,8 +351,10 @@ fn fs_screen(in: VsOut) -> @location(0) vec4<f32> {
         col = screen_blur(col, frag, in.uv);
     }
     if g.screen2.x < 0.5 {
-        col = screen_world(col, noise, frag, in.uv);
+        col = screen_world(col, vec3<f32>(grain(in.uv)), frag, in.uv);
     } else {
+        let rot = coord_rot(in.uv, timer() + 1.425);
+        let noise = vec3<f32>(pnoise(rot * vec2<f32>(width / GRAIN_SIZE, height / GRAIN_SIZE)));
         col = screen_nightvision(col, noise);
     }
     return vec4<f32>(col, 1.0);

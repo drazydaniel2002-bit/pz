@@ -1220,6 +1220,9 @@ fn object<T: 'static>(r: &Rc<RefCell<T>>, make: impl FnOnce() -> Rc<dyn LuaObjec
             return Value::Object(v);
         }
         let v = make();
+        if o.len() == o.capacity() {
+            o.retain(|_, v| v.strong_count() > 0);
+        }
         o.insert(key, Rc::downgrade(&v));
         Value::Object(v)
     })

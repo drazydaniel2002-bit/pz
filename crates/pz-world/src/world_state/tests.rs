@@ -820,7 +820,7 @@ fn window_house_alarm_selects_the_indoor_room_and_checks_power_at_its_origin() {
         w.meta.room_defs.push(room);
     }
     w.meta.building_defs.push(building);
-    *w.meta.cell_slot(0, 0) = Some(cell);
+    *w.meta.cell_slot(0, 0) = Some(cell.into());
     w.put(10, 10, 0, true);
     w.put(11, 10, 0, false);
     w.sq(10, 10, 0).borrow_mut().room_id = 0;

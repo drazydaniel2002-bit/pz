@@ -6,7 +6,7 @@ use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use crate::image::ImageData;
+use crate::image::{ImageData, RedImage};
 use crate::{flags, Texture, TextureManager};
 
 use super::clamp::{clamp_pixel_to_upper_floor, CLAMP_ROWS};
@@ -122,43 +122,71 @@ impl TileDepthTexture {
         self.texture.as_ref()
     }
 
+    /// Takes what the file says of the tile, and makes its texture
+    /// (`updateGPUTexture`).
+    fn take(&mut self, read: ReadTile, tm: &mut TextureManager) {
+        self.empty = false;
+        self.plane = read.plane;
+        self.pixels = read.pixels;
+        self.texture = Some(tm.texture_from_red(&format!("DEPTH_{}", self.name), read.red, DEPTH_TEXTURE_FLAGS));
+    }
+}
+
+/// A tile read from its sheet by any thread.
+struct ReadTile {
+    pixels: Option<Box<[f32]>>,
+    plane: Option<DepthPlane>,
+    red: RedImage,
+}
+
+impl ReadTile {
     /// `load(pixels, bb, stride, left, top)`: reads the tile from an RGBA
     /// image: transparent pixels have no depth, the others take the blue
-    /// channel. Non-empty tiles are uploaded at once (`updateGPUTexture`).
-    fn load(&mut self, rgba: &[u8], stride: usize, left: i32, top: i32, keep_pixels: bool, tm: &mut TextureManager) {
-        let (w, h) = (self.width as usize, self.height as usize);
-        let mut pixels = vec![0.0f32; w * h];
-        self.empty = true;
-        for y in 0..h {
-            let row_start = (top as usize + y) * stride;
-            for x in 0..w {
-                let p = row_start + (left as usize + x) * 4;
-                let (b, a) = (rgba[p + 2], rgba[p + 3]);
-                pixels[x + y * w] = if a == 0 { -1.0 } else { b as f32 / 255.0 };
-                if self.empty && a != 0 {
-                    self.empty = false;
-                }
-            }
+    /// channel. `None` for a tile without any.
+    fn new(tileset: &str, (width, height): (i32, i32), rgba: &[u8], stride: usize, (left, top): (i32, i32), keep_pixels: bool) -> Option<Self> {
+        let (w, h) = (width as usize, height as usize);
+        let row = |y: usize| rgba[(top as usize + y) * stride + left as usize * 4..][..w * 4].as_chunks::<4>().0;
+        if (0..h).all(|y| row(y).iter().all(|p| p[3] == 0)) {
+            return None;
         }
-        if self.empty {
-            self.pixels = None;
-        } else {
-            self.plane = if self.tileset.starts_with("roofs_") { fit_depth_plane(self.width, self.height, &pixels) } else { None };
-            self.pixels = Some(pixels.into_boxed_slice());
-            self.update_gpu_texture(keep_pixels, tm);
-        }
+        let pixels: Box<[f32]> = (0..h).flat_map(row).map(|p| if p[3] == 0 { -1.0 } else { p[2] as f32 / 255.0 }).collect();
+        let roof = tileset.starts_with("roofs_");
+        let plane = if roof { fit_depth_plane(width, height, &pixels) } else { None };
+        let bytes = bytes_of(&pixels, w, !roof);
+        Some(ReadTile { plane, red: RedImage::new(width, height, &bytes.values), pixels: keep_pixels.then_some(pixels) })
+    }
+}
+
+/// The tiles of a sheet's file by their place in it, `None` the empty ones.
+pub(super) struct ReadSheet(Vec<(usize, Option<ReadTile>)>);
+
+/// What to read, for the thread that does it.
+pub(super) struct Sheet {
+    name: String,
+    path: PathBuf,
+    columns: i32,
+    rows: i32,
+    tile: (i32, i32),
+}
+
+impl Sheet {
+    /// Decodes the file and reads every tile it covers.
+    pub(super) fn read(&self, keep_pixels: bool) -> std::io::Result<ReadSheet> {
+        let img = ImageData::from_png(BufReader::new(File::open(&self.path)?), false)?;
+        Ok(self.cut(&img, keep_pixels))
     }
 
-    /// `updateGPUTexture()`.
-    fn update_gpu_texture(&mut self, keep_pixels: bool, tm: &mut TextureManager) {
-        let bytes = depth_bytes(self);
-        self.empty = bytes.empty;
-        let rgba = expand_red(&bytes.values, self.width, self.height);
-        let t = tm.texture_from_pixels(&format!("DEPTH_{}", self.name), self.width, self.height, rgba, DEPTH_TEXTURE_FLAGS);
-        self.texture = Some(t);
-        if !keep_pixels {
-            self.pixels = None;
+    fn cut(&self, img: &ImageData, keep_pixels: bool) -> ReadSheet {
+        let (tw, th) = self.tile;
+        let stride = 4 * img.width_hw as usize;
+        let mut tiles = Vec::new();
+        for row in 0..self.rows.min(img.height / th) {
+            for col in 0..self.columns.min(img.width / tw) {
+                let tile = ReadTile::new(&self.name, self.tile, &img.data.pixels, stride, (col * tw, row * th), keep_pixels);
+                tiles.push(((col + row * self.columns) as usize, tile));
+            }
         }
+        ReadSheet(tiles)
     }
 }
 
@@ -175,17 +203,22 @@ pub struct DepthBytes {
 /// stored as `floor(d * 255)` with 0 reserved for "no depth" (so real depth
 /// 0 becomes 1).
 pub fn depth_bytes(tile: &TileDepthTexture) -> DepthBytes {
-    let (w, h) = (tile.width, tile.height);
-    let clamp = !tile.tileset.starts_with("roofs_");
-    let mut values = vec![0u8; (w * h) as usize];
+    match &tile.pixels {
+        Some(pixels) => bytes_of(pixels, tile.width as usize, !tile.tileset.starts_with("roofs_")),
+        None => DepthBytes { values: vec![0; (tile.width * tile.height) as usize], empty: true },
+    }
+}
+
+fn bytes_of(pixels: &[f32], w: usize, clamp: bool) -> DepthBytes {
+    let mut values = vec![0u8; pixels.len()];
     let mut empty = true;
-    for y in 0..h {
+    for y in 0..pixels.len() / w {
         for x in 0..w {
-            let mut pixel = tile.pixel(x, y);
-            if pixel >= 0.0 && (y as usize) < CLAMP_ROWS && clamp {
-                pixel = clamp_pixel_to_upper_floor(x as usize, y as usize, pixel);
+            let i = x + y * w;
+            let mut pixel = pixels[i];
+            if pixel >= 0.0 && y < CLAMP_ROWS && clamp {
+                pixel = clamp_pixel_to_upper_floor(x, y, pixel);
             }
-            let i = (x + y * w) as usize;
             if pixel < 0.0 {
                 values[i] = 0;
             } else {
@@ -202,17 +235,6 @@ pub fn depth_bytes(tile: &TileDepthTexture) -> DepthBytes {
         }
     }
     DepthBytes { values, empty }
-}
-
-/// A `GL_RED` image as RGBA: the value in red, as sampling a single-channel
-/// texture returns it (`r, 0, 0, 1`).
-fn expand_red(values: &[u8], width: i32, height: i32) -> Vec<u8> {
-    debug_assert_eq!(values.len(), (width * height) as usize);
-    let mut rgba = Vec::with_capacity(values.len() * 4);
-    for &v in values {
-        rgba.extend_from_slice(&[v, 0, 0, 255]);
-    }
-    rgba
 }
 
 /// `TilesetDepthTexture`: the tiles of one `DEPTH_<name>.png`.
@@ -324,26 +346,30 @@ impl TilesetDepthTexture {
     /// outside the image stay empty. A file that cannot be decoded leaves
     /// the tileset as it is (the original logs it).
     pub fn load(&mut self, tm: &mut TextureManager, keep_pixels: bool) -> std::io::Result<()> {
-        let img = ImageData::from_png(BufReader::new(File::open(&self.path)?), false)?;
-        self.load_image(&img, tm, keep_pixels);
+        let read = self.sheet().read(keep_pixels)?;
+        self.take(read, tm);
         Ok(())
+    }
+
+    /// What [`Self::load`] reads.
+    pub(super) fn sheet(&self) -> Sheet {
+        Sheet { name: self.name.to_string(), path: self.path.clone(), columns: self.columns, rows: self.rows, tile: (self.tile_width(), self.tile_height()) }
+    }
+
+    pub(super) fn take(&mut self, read: ReadSheet, tm: &mut TextureManager) {
+        for (i, read) in read.0 {
+            let mut tile = TileDepthTexture::new(self, i as i32);
+            if let Some(read) = read {
+                tile.take(read, tm);
+            }
+            self.tiles[i] = Rc::new(tile);
+        }
     }
 
     /// `load()` from an image already decoded.
     pub fn load_image(&mut self, img: &ImageData, tm: &mut TextureManager, keep_pixels: bool) {
-        let (tw, th) = (self.tile_width(), self.tile_height());
-        let stride = 4 * img.width_hw as usize;
-        for row in 0..self.rows {
-            for col in 0..self.columns {
-                if col >= img.width / tw || row >= img.height / th {
-                    continue;
-                }
-                let i = (col + row * self.columns) as usize;
-                let mut tile = TileDepthTexture::new(self, i as i32);
-                tile.load(&img.data.pixels, stride, col * tw, row * th, keep_pixels, tm);
-                self.tiles[i] = Rc::new(tile);
-            }
-        }
+        let read = self.sheet().cut(img, keep_pixels);
+        self.take(read, tm);
     }
 
     /// `reload()`: `load()` when the file exists.

@@ -19,6 +19,8 @@
 //! TODO(Thermoregulator): its part of `save`/`load` is the caller's.
 //! TODO(IsoAnimal): `DamageFromAnimal`.
 
+use std::cell::RefCell;
+
 use pz_inventory::gameplay::UseOutcome;
 use pz_inventory::{InventoryItem, ItemOwner};
 use pz_scripts::objects::items::WeaponCategory;
@@ -34,6 +36,7 @@ use super::items::{has_tag, is_hand_weapon};
 use super::stats::{clamp_f32, CharacterStatRef, CharacterStats, Stats};
 use super::thermoregulator::Thermoregulator;
 use super::GameCharacter;
+use crate::alike::Alike;
 use crate::Characters;
 
 fn npe(what: &str) -> ScriptError {
@@ -70,9 +73,9 @@ fn fastfloor(v: f32) -> i32 {
 #[derive(Clone, Debug)]
 pub struct BodyDamage {
     /// `bodyParts`, in `BodyPartType` order.
-    pub parts: Vec<BodyPart>,
+    pub parts: Alike<BodyPart>,
     /// `bodyPartsLastState`.
-    pub last_state: Vec<BodyPartLast>,
+    pub last_state: Alike<BodyPartLast>,
     pub damage_mod_count: i32,
     pub infection_growth_rate: f32,
     pub is_infected: bool,
@@ -140,10 +143,31 @@ impl BodyDamage {
     /// restored to full health (before the owner is set, so the owner's
     /// stats are untouched), and a `Thermoregulator` for players.
     pub fn new(sm: &ScriptManager, player: bool) -> Self {
-        let types = &BodyPartTypes::from_tables(&sm.builtin_tables.borrow());
-        let parts: Vec<BodyPart> =
-            types.decls.iter().take(types.max_index()).enumerate().map(|(i, d)| BodyPart::new(d, i)).collect();
-        let last_state = vec![BodyPartLast::default(); parts.len()];
+        thread_local! {
+            /// The last one as it began, and the types it was for: the next
+            /// one begins the same.
+            static NEW: RefCell<Option<(BodyPartTypes, BodyDamage)>> = const { RefCell::new(None) };
+        }
+        let mut bd = NEW.with_borrow_mut(|new| {
+            let tables = sm.builtin_tables.borrow();
+            if let Some((_, same)) = new.as_ref().filter(|(types, _)| types.decls == tables.body_parts) {
+                return same.clone();
+            }
+            let types = BodyPartTypes::from_tables(&tables);
+            let parts = types.decls.iter().take(types.max_index()).enumerate().map(|(i, d)| BodyPart::new(d, i)).collect();
+            let fresh = Self::healthy(parts);
+            *new = Some((types, fresh.clone()));
+            fresh
+        });
+        if player {
+            bd.thermoregulator = Some(Thermoregulator::new(sm));
+        }
+        bd
+    }
+
+    /// One nothing has happened to.
+    fn healthy(parts: Alike<BodyPart>) -> Self {
+        let last_state = vec![BodyPartLast::default(); parts.len()].into();
         let mut bd = BodyDamage {
             parts,
             last_state,
@@ -202,9 +226,6 @@ impl BodyDamage {
             started_dragging_corpse: false,
         };
         bd.restore_parts_to_full_health();
-        if player {
-            bd.thermoregulator = Some(Thermoregulator::new(sm));
-        }
         bd.set_body_parts_last_state();
         bd
     }

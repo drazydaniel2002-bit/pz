@@ -299,7 +299,10 @@ impl<I: 'static> GameCharacter<I> {
         let mut hv = self.human_visual.take().unwrap_or_else(|| pz_inventory::visual::HumanVisual::new(blood_part::MAX));
         let r = dress_in_named_outfit_keep(&mut hv, female, Some(outfit_name), &mut self.zombie.item_visuals, cx.dress, false);
         let r = r.map(|o| {
-            if let Some(o) = o {
+            if let Some(mut o) = o {
+                // What it was picked from is not asked for again, and a
+                // horde would keep 10 KB of it for each zombie.
+                (o.items, o.top_textures, o.pants_textures) = Default::default();
                 self.zombie.human_outfit = Some(o);
             }
             let styles = cx.dress.outfit.population.styles(cx.dress.outfit.hair_common_colors, cx.dress.outfit.world_age_days);

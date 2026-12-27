@@ -794,6 +794,7 @@ impl<I: 'static> GameCharacter<I> {
             hearing_scale: 1.0,
             sound_source_target: None,
             wild,
+            waited: 1,
         };
         let Some((sound, attract)) = cx.world.world_sounds().map(|(mgr, sw)| {
             let id = mgr.get_sound_animal(sw, &listener);

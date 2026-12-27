@@ -28,12 +28,14 @@ impl AnimationVariableHandles {
     /// Read by `AnimLayer.updateNodeActiveFlags`: while true no node
     /// selection happens.
     pub fn anim_locked() -> AnimationVariableHandle {
-        AnimationVariableHandle::alloc("AnimLocked").unwrap()
+        static HANDLE: std::sync::OnceLock<AnimationVariableHandle> = std::sync::OnceLock::new();
+        HANDLE.get_or_init(|| AnimationVariableHandle::alloc("AnimLocked").unwrap()).clone()
     }
 
     /// Written by `AnimLayer.updateMaximumTwist` when the slot exists.
     pub fn max_twist() -> AnimationVariableHandle {
-        AnimationVariableHandle::alloc("maxTwist").unwrap()
+        static HANDLE: std::sync::OnceLock<AnimationVariableHandle> = std::sync::OnceLock::new();
+        HANDLE.get_or_init(|| AnimationVariableHandle::alloc("maxTwist").unwrap()).clone()
     }
 }
 

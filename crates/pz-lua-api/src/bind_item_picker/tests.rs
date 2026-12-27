@@ -192,6 +192,36 @@ fn loot_type_picks_the_modifier() {
     assert_eq!(count(&mut t, "counter"), "Apple ");
 }
 
+/// A roll over the bound is lost whatever the item is: it is not looked for.
+#[test]
+fn no_item_gets_more_than_the_bound_of_the_chances() {
+    let sm = scripts();
+    let mut l = item_picker::loot_settings();
+    let rand = pz_core::random::Rand::new(11);
+    let mut some = |max: f32| rand.next(10_000) as f32 / 10_000.0 * max;
+    let mut tight = 0;
+    for _ in 0..400 {
+        for (_, modifier) in l.modifiers.iter_mut() {
+            *modifier = some(4.0);
+        }
+        l.generator_spawning = some(9.0) as i32;
+        l.zombies = some(7.0) as i32;
+        l.loot_multiplier = some(1.0);
+        let density = some(8.0) * 100.0;
+        for name in ["Base.Rock", "Base.Apple", "Base.Beans", "Base.AppleEmpty", "Base.Nothing"] {
+            let item = PickerItem { item_name: name.into(), chance: some(200.0) };
+            let found = find_item_or_empty(&sm, name);
+            for junk in [false, true] {
+                let most = l.most(density, junk);
+                let (most, chance) = (item.chance * most.0 + most.1, actual_spawn_chance(&sm, &l, &item, &found, density, junk));
+                assert!(chance <= most, "{name} {chance} {most}");
+                tight += u32::from(chance > most * 0.3);
+            }
+        }
+    }
+    assert!(tight > 100, "the bound says something: {tight}");
+}
+
 #[test]
 fn without_a_source_square_nothing_is_filled() {
     let mut t = setup();

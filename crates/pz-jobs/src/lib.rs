@@ -304,6 +304,103 @@ pub fn boxes_mut<'a, T>(list: &'a mut [Box<T>], lines: &'static [usize]) -> impl
     })
 }
 
+/// How many boxes a thread takes at a time in [`gather`].
+const TOGETHER: usize = 1024;
+
+/// What `f` makes of each box of `list`, in order, into `out`: the threads
+/// that are free share the waiting for the memory. As [`boxes`], it asks for
+/// the `lines` of each a few before.
+///
+/// # Safety
+///
+/// `f` gets each box once, on any thread and at the same time as others: it
+/// may read only plain values of it, nothing with a `Cell` or an `Rc`.
+pub unsafe fn gather<T, R: Copy + Send>(
+    list: &[Box<T>],
+    lines: &'static [usize],
+    out: &mut Vec<R>,
+    f: impl Fn(usize, *const T) -> R + Sync,
+) {
+    // SAFETY: as asked, and nothing is written.
+    unsafe { through(list.as_ptr(), list.len(), lines, out, |i, one| f(i, one.cast_const())) };
+}
+
+/// [`gather`] of some of them, the ones at `which`.
+///
+/// # Safety
+///
+/// As [`gather`].
+pub unsafe fn gather_some<T, R: Copy + Send>(
+    list: &[Box<T>],
+    which: &[u32],
+    lines: &'static [usize],
+    out: &mut Vec<R>,
+    f: impl Fn(usize, *const T) -> R + Sync,
+) {
+    let some: Vec<*const T> = which.iter().map(|i| std::ptr::from_ref(&*list[*i as usize])).collect();
+    // SAFETY: as asked, and nothing is written. An address is what a box is.
+    unsafe { through(some.as_ptr().cast::<Box<T>>(), some.len(), lines, out, |i, one| f(which[i] as usize, one.cast_const())) };
+}
+
+/// [`gather`] to change them.
+///
+/// # Safety
+///
+/// As [`gather`]; it may write to plain values too.
+pub unsafe fn change<T, R: Copy + Send>(
+    list: &mut [Box<T>],
+    lines: &'static [usize],
+    out: &mut Vec<R>,
+    f: impl Fn(usize, *mut T) -> R + Sync,
+) {
+    // SAFETY: as asked; the list is borrowed to change it.
+    unsafe { through(list.as_mut_ptr().cast_const(), list.len(), lines, out, f) };
+}
+
+/// # Safety
+///
+/// As [`change`], for the `len` boxes at `list`.
+unsafe fn through<T, R: Copy + Send>(
+    list: *const Box<T>,
+    len: usize,
+    lines: &'static [usize],
+    out: &mut Vec<R>,
+    f: impl Fn(usize, *mut T) -> R + Sync,
+) {
+    struct List<T>(*const Box<T>, usize);
+    // SAFETY: only the addresses are read here; what is done with them is
+    // the caller's promise.
+    unsafe impl<T> Sync for List<T> {}
+    impl<T> List<T> {
+        fn at(&self, i: usize) -> Option<*mut T> {
+            // SAFETY: in bounds; a box is the address of what it has.
+            (i < self.1).then(|| unsafe { self.0.add(i).cast::<*mut T>().read() })
+        }
+    }
+    out.clear();
+    out.reserve(len);
+    let list = &List(list, len);
+    let mut pieces: Vec<(usize, &mut [std::mem::MaybeUninit<R>])> = out.spare_capacity_mut()[..len]
+        .chunks_mut(TOGETHER)
+        .enumerate()
+        .map(|(n, piece)| (n * TOGETHER, piece))
+        .collect();
+    for_each(&mut pieces, 1, |(from, piece)| {
+        for (n, slot) in piece.iter_mut().enumerate() {
+            let i = *from + n;
+            if let Some(next) = list.at(i + AHEAD) {
+                fetch::<T>(next, lines);
+            }
+            if let Some(one) = list.at(i) {
+                slot.write(f(i, one));
+            }
+        }
+    });
+    // SAFETY: every slot of every piece was written: `for_each` returns
+    // once all are done, and goes on with a panic instead.
+    unsafe { out.set_len(len) };
+}
+
 /// Calls `f` once for each of `items`, in no order, on this thread and the
 /// ones that are free. `piece` is how many go together: enough that a piece
 /// takes tens of microseconds, or passing them around costs more than it
@@ -386,6 +483,37 @@ mod tests {
             assert!(list.iter().map(|b| (b[7], b[6])).eq((0..n).map(|i| (i + 1000, i))));
         }
     }
+
+    #[test]
+    fn gathering_gives_what_each_has_in_order() {
+        for n in [0usize, 1, AHEAD, TOGETHER - 1, TOGETHER, TOGETHER + 1, 5 * TOGETHER + 77] {
+            let list: Vec<Box<[usize; 40]>> = (0..n).map(|i| Box::new([i; 40])).collect();
+            let mut out = vec![7usize; 3];
+            for _ in 0..3 {
+                // SAFETY: plain numbers.
+                unsafe { gather(&list, &[0, 128], &mut out, |i, one| (*one)[20] * 2 + i) };
+                assert!(out.iter().copied().eq((0..n).map(|i| i * 3)), "{n}");
+            }
+            let mut list = list;
+            let mut old = Vec::new();
+            // SAFETY: plain numbers.
+            unsafe { change(&mut list, &[0], &mut old, |i, one| std::mem::replace(&mut (*one)[3], i + 5)) };
+            assert!(old.into_iter().eq(0..n) && list.iter().enumerate().all(|(i, one)| one[3] == i + 5 && one[4] == i));
+        }
+    }
+
+    #[test]
+    fn gathering_some_is_gathering_all_and_leaving_the_rest() {
+        let list: Vec<Box<[usize; 40]>> = (0..3 * TOGETHER + 9).map(|i| Box::new([i; 40])).collect();
+        for every in [1usize, 2, 7, 100, usize::MAX] {
+            let which: Vec<u32> = (0..list.len()).filter(|i| i % every == every / 3 % every).map(|i| i as u32).collect();
+            let mut out = vec![9usize];
+            // SAFETY: plain numbers.
+            unsafe { gather_some(&list, &which, &[0, 128], &mut out, |i, one| (*one)[20] * 2 + i) };
+            assert!(out.into_iter().eq(which.iter().map(|i| *i as usize * 3)), "{every}");
+        }
+    }
+
     use std::sync::atomic::AtomicBool;
     use std::time::Duration;
 

@@ -73,6 +73,10 @@ pub trait ZombieOps {
     fn die(&mut self, z: Self::Zombie);
     /// `removeFromWorld(); removeFromSquare()`.
     fn remove_zombie(&mut self, z: Self::Zombie);
+    /// [`Self::remove_zombie`] for each of them.
+    fn remove_zombies(&mut self, zombies: &[Self::Zombie]) {
+        zombies.iter().for_each(|z| self.remove_zombie(*z));
+    }
 }
 
 /// The parts of `getSquareForSittingZombie`'s square test that live outside
@@ -460,6 +464,9 @@ impl<Z: ZombieOps> PopulationHost for WorldPopulationHost<'_, Z> {
     }
     fn remove_zombie(&mut self, z: Self::Zombie) {
         self.zombies.remove_zombie(z);
+    }
+    fn remove_zombies(&mut self, zombies: &[Self::Zombie]) {
+        self.zombies.remove_zombies(zombies);
     }
 }
 

@@ -131,9 +131,11 @@ impl WorldModels {
             shadow: Default::default(),
             initial_turn_around_target: 0.0,
             ragdoll: None,
+            stride: None,
         };
-        if let Some(old) = self.characters.insert(chr.id, model) {
-            retire(old, &mut self.retired_textures);
+        self.dressing.insert(chr.id);
+        if let Some(old) = self.characters.insert(chr.id, Box::new(model)) {
+            retire(*old, &mut self.retired_textures);
         }
         Ok(())
     }

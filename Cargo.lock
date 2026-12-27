@@ -2002,6 +2002,7 @@ dependencies = [
  "pz-entity",
  "pz-fs",
  "pz-inventory",
+ "pz-jobs",
  "pz-kahlua",
  "pz-model",
  "pz-pathfind",
@@ -2259,6 +2260,7 @@ dependencies = [
  "pz-worldgen",
  "pz-worldmap",
  "regex",
+ "rustc-hash 2.1.3",
 ]
 
 [[package]]

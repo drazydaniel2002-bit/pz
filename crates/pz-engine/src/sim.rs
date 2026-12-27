@@ -36,6 +36,9 @@ pub struct FrameSim {
     /// `PerformanceSettings.getLockFPS()`.
     pub lock_fps: i32,
     pub events: RefCell<Vec<SimEvent>>,
+    /// The zombies that are close to a player or on a square one sees or
+    /// could see, once they have been looked at in this frame.
+    pub(crate) in_sight: RefCell<Option<Rc<Vec<i32>>>>,
     /// `GameTime.PerObjectMultiplier`.
     share: std::cell::Cell<f32>,
 }
@@ -76,6 +79,7 @@ impl FrameSim {
                 realworld_seconds: g.realworld_seconds_since_last_update(),
                 lock_fps,
                 events: RefCell::default(),
+                in_sight: RefCell::default(),
                 share: std::cell::Cell::new(1.0),
             }
         };
@@ -123,6 +127,9 @@ impl SimContext for PlayerSim<'_> {
     }
     fn game_mode(&self) -> &str {
         self.0.game_mode()
+    }
+    fn advance_frames(&self, frames: f32) -> bool {
+        self.0.advance_frames(frames)
     }
     fn multiplier(&self) -> f32 {
         let context = pz_lua_api::bind_climate::LuaClimateContext::new();
@@ -260,6 +267,10 @@ impl SimContext for FrameSim {
     }
     fn game_mode(&self) -> &str {
         &self.game_mode
+    }
+    fn advance_frames(&self, frames: f32) -> bool {
+        self.set_share(frames);
+        true
     }
     fn multiplier(&self) -> f32 {
         self.multiplier * self.share.get()

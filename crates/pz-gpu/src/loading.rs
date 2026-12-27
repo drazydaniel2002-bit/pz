@@ -123,7 +123,7 @@ impl Gpu {
             self.draw(&[(params, &list)], textures, &texture.create_view(&Default::default()), &[]);
             (texture, glow)
         }).collect();
-        Painter::new(self.device.clone(), self.queue.clone(), self.format, layers)
+        Painter::new(self.device.clone(), wgpu::Queue::clone(&self.queue), self.format, layers)
     }
 
     /// Shows `layers` on the window, from `time` seconds on, while this

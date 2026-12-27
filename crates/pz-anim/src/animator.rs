@@ -436,6 +436,23 @@ impl AdvancedAnimator {
             .is_none_or(|node| !node.is_main_anim_active())
     }
 
+    /// Whether it plays one animation that goes round and round and nothing
+    /// else: while its conditions stay the same, an update only turns it
+    /// further.
+    pub fn goes_round(&self) -> bool {
+        let [id] = self.root_layer().live_nodes.as_slice() else { return false };
+        self.sub_layers.is_empty()
+            && self.node(*id).is_some_and(|n| {
+                n.active
+                    && n.is_looped()
+                    && !n.transitioning_out
+                    && !n.is_transitioning_in()
+                    && n.weight >= 0.999
+                    && n.ragdoll_tracks.is_empty()
+                    && n.running_ragdoll_track.is_none()
+            })
+    }
+
     /// `AnimLayer.getDepth`.
     pub fn layer_depth(&self, id: u32) -> i32 {
         match self.layer(id) {
@@ -699,8 +716,7 @@ impl AdvancedAnimator {
             self.node_mut(id).active = false;
         }
         let Some(state) = self.layer_mut(layer).state.clone() else { return };
-        let locked = AnimationVariableHandle::alloc("AnimLocked").is_some_and(|h| vars.get_variable_boolean_handle(&h));
-        if locked {
+        if vars.get_variable_boolean_handle(&crate::animatable::AnimationVariableHandles::anim_locked()) {
             return;
         }
         let nodes = state.get_anim_nodes(&*vars, player.debug.allow_anim_node_override);

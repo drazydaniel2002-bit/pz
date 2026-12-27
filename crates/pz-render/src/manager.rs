@@ -15,7 +15,7 @@ use pz_fs::pack::{SubTexture, TexturePackDevice};
 use pz_fs::GameFs;
 
 use crate::flags;
-use crate::image::{pow2, BooleanGrid, ImageData, Mask, MipLevel};
+use crate::image::{pow2, BooleanGrid, ImageData, Mask, MipLevel, RedImage};
 use crate::page::{png_size, Finish, Page, Upload};
 use crate::{Texture, TextureLoader};
 
@@ -33,6 +33,8 @@ pub struct TextureData {
     /// Decoded pixels; `None` once taken by the backend, or when loading
     /// failed.
     pub image: Option<ImageData>,
+    /// The same, of an image that only has red ([`TextureManager::texture_from_red`]).
+    pub red: Option<RedImage>,
     pub mask: Option<Rc<BooleanGrid>>,
     /// The image, if another thread loads it: `image` and `mask` stay
     /// empty.
@@ -65,7 +67,7 @@ impl TextureData {
 
     /// There are pixels to upload.
     pub fn has_upload(&self) -> bool {
-        self.image.is_some() || self.pending
+        self.image.is_some() || self.red.is_some() || self.pending
     }
 
     /// What `TextureID.generateHwId` uploads: every premultiplied mip level
@@ -74,6 +76,9 @@ impl TextureData {
     pub fn take_upload(&mut self) -> Option<Upload> {
         if std::mem::take(&mut self.pending) {
             return self.page.as_ref().and_then(|p| p.take_upload());
+        }
+        if let Some(red) = self.red.take() {
+            return Some(Upload::red(&red));
         }
         let image = self.image.take()?;
         Upload::plain(if self.mipmaps() { image.into_mip_maps() } else { vec![image.data] })
@@ -98,6 +103,8 @@ pub struct TextureManager {
     data: Vec<TextureData>,
     /// The images other threads load, in the order they were asked for.
     loading: VecDeque<(u32, Weak<Page>)>,
+    /// Destroyed since [`Self::take_destroyed`].
+    destroyed: Vec<u32>,
     data_by_path: HashMap<String, u32>,
     /// `TextureAssetManager`'s table: asset path -> texture.
     assets: HashMap<String, Texture>,
@@ -130,6 +137,7 @@ impl TextureManager {
             card_compression: false,
             data: Vec::new(),
             loading: VecDeque::new(),
+            destroyed: Vec::new(),
             data_by_path: HashMap::new(),
             assets: HashMap::new(),
             shared: HashMap::new(),
@@ -316,6 +324,18 @@ impl TextureManager {
         self.texture_from_image(name, name, img, flags)
     }
 
+    /// [`Self::texture_from_pixels`] of a `GL_RED` image, both sides of it a
+    /// power of two. It has no mip maps.
+    pub fn texture_from_red(&mut self, name: &str, red: RedImage, flags: i32) -> Texture {
+        debug_assert_eq!((pow2(red.width), pow2(red.height)), (red.width, red.height));
+        let mut d = Self::data_from_image(name, None, flags & !flags::MIPMAPS);
+        (d.width, d.height, d.width_hw, d.height_hw) = (red.width, red.height, red.width, red.height);
+        d.red = Some(red);
+        d.ready = true;
+        let id = self.add_data(d);
+        self.whole_texture(id, name)
+    }
+
     /// Makes `t` what [`Self::shared_texture`] finds under `name`.
     pub fn share(&mut self, name: &str, t: Texture) {
         self.shared.insert(name.to_string(), t);
@@ -369,6 +389,7 @@ impl TextureManager {
         d.width_hw = width;
         d.height_hw = height;
         d.image = Some(img);
+        d.red = None;
         d.page = None;
         d.pending = false;
         d.ready = true;
@@ -380,11 +401,22 @@ impl TextureManager {
     pub fn destroy_data(&mut self, id: u32) {
         if let Some(d) = self.data.get_mut(id as usize) {
             d.image = None;
+            d.red = None;
             d.page = None;
             d.pending = false;
             d.ready = false;
             d.version = d.version.wrapping_add(1);
+            self.destroyed.push(id);
         }
+    }
+
+    /// The textures without an image since the last call
+    /// ([`Self::destroy_data`]), for the backend to forget its copies: they
+    /// may never be drawn again.
+    pub fn take_destroyed(&mut self) -> Vec<u32> {
+        let mut ids = std::mem::take(&mut self.destroyed);
+        ids.retain(|id| !self.data[*id as usize].ready);
+        ids
     }
 
     /// `Texture.getWhite()`: a 32x32 white texture, also registered as
@@ -480,6 +512,7 @@ impl TextureManager {
                 solid: img.solid,
                 mask: img.mask.take().map(Rc::new),
                 image: Some(img),
+                red: None,
                 page: None,
                 pending: false,
                 ready: true,
@@ -494,6 +527,7 @@ impl TextureManager {
                 height_hw: 0,
                 solid: true,
                 image: None,
+                red: None,
                 page: None,
                 pending: false,
                 mask: None,
@@ -578,18 +612,10 @@ impl TextureManager {
         }
         let id = match self.data_by_path.get(path) {
             Some(&id) => id,
-            // What characters wear, a texture a piece.
-            None if flags & flags::LIMIT_TEXTURE_SIZE_1 != 0 => {
+            None => {
                 let file = fs.resolve(path).map(|p| p.to_path_buf());
                 let open = || File::open(file.as_ref().ok_or(std::io::ErrorKind::NotFound)?).map(BufReader::new);
                 self.load_page(path, open, false, flags)
-            }
-            None => {
-                let img = fs
-                    .resolve(path)
-                    .and_then(|p| File::open(p).ok())
-                    .and_then(|f| ImageData::from_png(BufReader::new(f), false).map_err(|e| eprintln!("{path}: {e}")).ok());
-                self.add_data(Self::data_from_image(path, img, flags))
             }
         };
         let t = self.whole_texture(id, path);

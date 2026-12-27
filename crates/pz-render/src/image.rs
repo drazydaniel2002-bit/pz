@@ -165,6 +165,50 @@ impl MipLevel {
     }
 }
 
+/// An image of one byte per pixel (`GL_RED`) where nearly all are 0, as the
+/// depth of a tile is: until somebody draws it, only the others are kept.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RedImage {
+    pub width: i32,
+    pub height: i32,
+    /// How many zeros, how many bytes that are not (two bytes each number),
+    /// and these; again and again.
+    runs: Box<[u8]>,
+}
+
+impl RedImage {
+    pub fn new(width: i32, height: i32, values: &[u8]) -> Self {
+        debug_assert_eq!(values.len(), (width * height) as usize);
+        let mut runs = Vec::new();
+        let end = values.iter().rposition(|v| *v != 0).map_or(0, |last| last + 1);
+        let mut rest = &values[..end];
+        const MOST: usize = u16::MAX as usize;
+        while !rest.is_empty() {
+            let zeros = rest.iter().take(MOST).take_while(|v| **v == 0).count();
+            let some = rest[zeros..].iter().take(MOST).take_while(|v| **v != 0).count();
+            runs.extend_from_slice(&(zeros as u16).to_le_bytes());
+            runs.extend_from_slice(&(some as u16).to_le_bytes());
+            runs.extend_from_slice(&rest[zeros..zeros + some]);
+            rest = &rest[zeros + some..];
+        }
+        RedImage { width, height, runs: runs.into_boxed_slice() }
+    }
+
+    /// Every pixel.
+    pub fn values(&self) -> Vec<u8> {
+        let mut out = vec![0; (self.width * self.height) as usize];
+        let (mut at, mut runs) = (0, &self.runs[..]);
+        while let [a, b, c, d, rest @ ..] = runs {
+            let some = usize::from(u16::from_le_bytes([*c, *d]));
+            at += usize::from(u16::from_le_bytes([*a, *b]));
+            out[at..at + some].copy_from_slice(&rest[..some]);
+            at += some;
+            runs = &rest[some..];
+        }
+        out
+    }
+}
+
 /// What the decoder takes.
 pub(crate) fn check_size(width: i32, height: i32) -> io::Result<()> {
     if (0..=16384).contains(&width) && (0..=16384).contains(&height) {
@@ -413,6 +457,29 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_red_image_comes_back_whole() {
+        let (w, h) = (512, 256);
+        let same = |values: &[u8]| {
+            let red = RedImage::new(w, h, values);
+            assert!(red.values() == values);
+            red.runs.len()
+        };
+        let mut values = vec![0; (w * h) as usize];
+        assert_eq!(same(&values), 0);
+        // Longer than a run can say, of both.
+        *values.last_mut().unwrap() = 9;
+        assert_eq!(same(&values), 4 * 3 + 1);
+        values.fill(7);
+        same(&values);
+        values[0] = 0;
+        same(&values);
+        for i in 0..values.len() {
+            values[i] = if i / 5 % 7 == 3 { (i % 251) as u8 } else { 0 };
+        }
+        same(&values);
     }
 
     #[test]

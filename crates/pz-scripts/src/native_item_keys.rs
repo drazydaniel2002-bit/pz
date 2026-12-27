@@ -2,8 +2,9 @@
 //! A production ScriptManager borrows these same globals across reloads;
 //! the ordinary constructor remains an independent offline data profile.
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
+
+use rustc_hash::FxHashMap;
 
 use crate::registry::{Registry, RegistryKey};
 use crate::ScriptError;
@@ -28,8 +29,9 @@ type RegistryRef = Rc<RefCell<Registry>>;
 pub struct NativeItemKeyStatics {
     tags: RegistryRef,
     types: RegistryRef,
-    /// These are the physical public static final fields, not registry lookups.
-    fields: HashMap<(String, String), Rc<RegistryKey>>,
+    /// These are the physical public static final fields, not registry
+    /// lookups: those of the tags and those of the types.
+    fields: [FxHashMap<String, Rc<RegistryKey>>; 2],
 }
 impl NativeItemKeyStatics {
     /// Decode physical class initializer fields for an explicitly supplied
@@ -41,12 +43,12 @@ impl NativeItemKeyStatics {
         let mut out = Self {
             tags: Rc::new(RefCell::new(Registry::native("item_tag"))),
             types: Rc::new(RefCell::new(Registry::native("item_type"))),
-            fields: HashMap::new(),
+            fields: Default::default(),
         };
-        for (registry, class, initializers) in [
+        for (n, (registry, class, initializers)) in [
             ("item_tag", "zombie/scripting/objects/ItemTag", tag),
             ("item_type", "zombie/scripting/objects/ItemType", kind),
-        ] {
+        ].into_iter().enumerate() {
             for init in initializers {
                 let key = match &init.value {
                     Value::Call { name, args, .. } if name == "registerBase" => {
@@ -63,15 +65,14 @@ impl NativeItemKeyStatics {
                         class: source_class,
                         name,
                     } if source_class == class => {
-                        Rc::clone(out.fields.get(&(registry.to_owned(), name.clone())).ok_or(
+                        Rc::clone(out.fields[n].get(name).ok_or(
                             NativeKeyError::Unsupported("unresolved native item key alias"),
                         )?)
                     }
                     // Non-key class statics (loggers/registry access) are not fields of T.
                     _ => continue,
                 };
-                out.fields
-                    .insert((registry.to_owned(), init.field.clone()), key);
+                out.fields[n].insert(init.field.clone(), key);
             }
         }
         for (registry, field) in [
@@ -94,17 +95,23 @@ impl NativeItemKeyStatics {
             _ => None,
         }
     }
+    fn fields_of(&self, registry: &str) -> Option<&FxHashMap<String, Rc<RegistryKey>>> {
+        match registry {
+            "item_tag" => Some(&self.fields[0]),
+            "item_type" => Some(&self.fields[1]),
+            _ => None,
+        }
+    }
+    /// Asked for tens of thousands of times while the furniture of a new
+    /// piece of map gets its loot.
     pub fn constant(&self, registry: &str, field: &str) -> Option<&Rc<RegistryKey>> {
-        self.fields.get(&(registry.to_owned(), field.to_owned()))
+        self.fields_of(registry)?.get(field)
     }
     pub fn constants<'a>(
         &'a self,
         registry: &'a str,
     ) -> impl Iterator<Item = (&'a str, &'a Rc<RegistryKey>)> + 'a {
-        self.fields
-            .iter()
-            .filter(move |((r, _), _)| r == registry)
-            .map(|((_, field), key)| (field.as_str(), key))
+        self.fields_of(registry).into_iter().flatten().map(|(field, key)| (field.as_str(), key))
     }
     pub fn try_reset(&self) -> Result<(), ScriptAccessError> {
         // Native resets registries sequentially. A host borrow failure preserves

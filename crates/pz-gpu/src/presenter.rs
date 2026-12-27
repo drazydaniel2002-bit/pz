@@ -8,6 +8,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use super::sending::Queue;
 use super::{Faults, GpuError};
 
 /// A window surface and how it is configured. Whoever acquires, presents
@@ -30,6 +31,8 @@ impl WindowSurface {
 
 struct Job {
     texture: wgpu::Texture,
+    /// The frame that draws it.
+    frame: u64,
     due: Instant,
 }
 
@@ -93,7 +96,7 @@ fn wait_until(due: Instant) {
 
 impl Presenter {
     /// `images` is the most images one drawn frame gives.
-    pub fn start(device: wgpu::Device, queue: wgpu::Queue, window: WindowSurface, faults: Faults, images: usize) -> std::io::Result<Self> {
+    pub fn start(device: wgpu::Device, queue: Queue, window: WindowSurface, faults: Faults, images: usize) -> std::io::Result<Self> {
         let (jobs, todo) = channel::<Job>();
         let (done, free) = channel();
         let counts = Arc::new(Counts::default());
@@ -103,7 +106,8 @@ impl Presenter {
             let blitter = wgpu::util::TextureBlitter::new(&device, format);
             while let Ok(job) = todo.recv() {
                 wait_until(job.due);
-                if show(&device, &queue, &window, &blitter, &job.texture, &faults) {
+                queue.wait_for(job.frame);
+                if show(&device, queue.at_once(), &window, &blitter, &job.texture, &faults) {
                     shared.shown.fetch_add(1, Ordering::Relaxed);
                 }
                 if done.send(job.texture).is_err() {
@@ -141,13 +145,14 @@ impl Presenter {
     }
 
     /// Shows one drawn frame's images, the drawn one last, spaced over the
-    /// time a frame takes.
-    pub fn show(&mut self, images: Vec<wgpu::Texture>) {
+    /// time a frame takes. `frame` is the one of [`Queue::given`] they are
+    /// drawn with.
+    pub fn show(&mut self, images: Vec<wgpu::Texture>, frame: u64) {
         let now = Instant::now();
         let step = self.pace.frame(now) / images.len().max(1) as u32;
         for (i, texture) in images.into_iter().enumerate() {
             if let Some(jobs) = &self.jobs {
-                let _ = jobs.send(Job { texture, due: now + step * i as u32 });
+                let _ = jobs.send(Job { texture, frame, due: now + step * i as u32 });
             }
         }
     }

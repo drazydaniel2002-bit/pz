@@ -690,6 +690,9 @@ impl App {
             drain_retired_host_owners();
             return;
         }
+        if self.states.current_name() == Some("zombie.gameStates.IngameState") {
+            crate::effort::frame(now.elapsed(), frame_budget(&self.core.borrow().performance));
+        }
         let vsync_changes = self.core.borrow_mut().take_vsync_requests();
         if let Some(gpu) = self.gpu.as_mut() {
             for enabled in vsync_changes {
@@ -927,6 +930,10 @@ pub fn render_headless(launch: Launch, frames: u32) -> crate::failure::EngineRes
     // `PZ_HEADLESS_IMAGES=<n>` draw as with DLSS and generated images.
     let env = |name: &str| std::env::var(name).ok().and_then(|n| n.parse::<f32>().ok());
     gpu.rehearse(env("PZ_HEADLESS_UPSCALE"), env("PZ_HEADLESS_IMAGES").map_or(1, |n| n as u32));
+    if env("PZ_HEADLESS_TIMES").is_some() {
+        // As on a window.
+        pz_lua_api::bind_render::textures().borrow_mut().card_compression = gpu.has_compression();
+    }
     app.gpu = Some(gpu);
     app.boot()?;
     run_headless_lua(&mut app)?;
@@ -1023,7 +1030,13 @@ fn run_frames(app: &mut App, frames: u32) -> bool {
     let step = u64::from(env("PZ_HEADLESS_MS").unwrap_or(33));
     // From which frame on to count what each part of it costs.
     let timed = env("PZ_HEADLESS_TIMES");
+    let began = pz_ui::manager::now_ms();
     for frame in 0..frames {
+        if timed.is_some() {
+            // The menus go by the clock, and what the software graphics
+            // card takes is not the game's.
+            pz_ui::with_ui(|m| m.time_override_ms = Some(began + i64::from(frame) * step as i64));
+        }
         if timed == Some(frame) {
             crate::guard::times::start();
         }
@@ -1061,6 +1074,9 @@ fn run_frames(app: &mut App, frames: u32) -> bool {
     }
     if let Some(parts) = crate::guard::times::summary() {
         eprintln!("frame parts: {parts}");
+        if let Some(memory) = app.gpu.as_ref().and_then(|gpu| gpu.memory()) {
+            eprintln!("graphics memory: {memory}");
+        }
     }
     true
 }

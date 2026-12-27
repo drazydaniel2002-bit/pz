@@ -196,6 +196,15 @@ impl GlState {
         }
     }
 
+    /// Whether a pixel with an alpha of 0 leaves nothing behind.
+    pub fn discards_clear(&self) -> bool {
+        self.alpha_test && match self.alpha_func {
+            gl::GREATER => self.alpha_ref >= 0.0,
+            gl::GEQUAL => self.alpha_ref > 0.0,
+            _ => false,
+        }
+    }
+
     pub fn scissor_box(&self) -> Option<[u32; 4]> {
         self.scissor_test.then_some(self.scissor)
     }

@@ -10,13 +10,15 @@ struct DepthOut {
 @fragment
 fn fs_composite(in: VsOut) -> DepthOut {
     let c = textureSampleBias(diffuse, diffuse_sampler, in.uv, MIP_BIAS) * in.col;
-    // The depth texture is sampled GL_NEAREST.
-    let size = vec2<f32>(textureDimensions(chunk_depth));
-    let texel = vec2<i32>(clamp(floor(in.uv * size), vec2<f32>(0.0), size - 1.0));
-    let d = textureLoad(chunk_depth, texel, 0).r;
     if (!alpha_pass(c.a)) {
         discard;
     }
+    // The depth texture is sampled GL_NEAREST. At twice the size a pixel is
+    // right between two of its texels: always the second one, whatever the
+    // last bit of `uv` says.
+    let size = vec2<f32>(textureDimensions(chunk_depth));
+    let texel = vec2<i32>(clamp(floor(in.uv * size + 0.01), vec2<f32>(0.0), size - 1.0));
+    let d = textureLoad(chunk_depth, texel, 0).r;
     var o: DepthOut;
     o.color = c;
     o.depth = in.depth.x + d;

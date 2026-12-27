@@ -53,8 +53,6 @@ fn fs_polygon(i: PolyOut) -> PolyFrag {
 // visibilityBlur.vert over RenderTarget.DrawFullScreenQuad's quad
 // (positions -1..1, drawn as 2 * (position - 0.5)).
 
-@group(1) @binding(0) var tex: texture_2d<f32>;
-@group(1) @binding(1) var tex_sampler: sampler;
 @group(2) @binding(0) var depth_tex: texture_2d<f32>;
 
 @vertex
@@ -67,10 +65,7 @@ fn vs_blur(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
     return vec4<f32>(2.0 * (q - vec2<f32>(0.5, 0.5)), 0.0, 1.0);
 }
 
-const BLUR_RANGE: i32 = 2;
 const BASE_OPACITY: f32 = 0.022;
-const BLUR_SAMPLES: f32 = 25.0;
-const BLUR_SCALE: f32 = 1.0 / 25.0;
 
 struct BlurFrag {
     @location(0) colour: vec4<f32>,
@@ -84,39 +79,18 @@ fn fs_blur(@builtin(position) frag: vec4<f32>) -> BlurFrag {
     if (u.d.x > 0.0) {
         fc.y = u.d.x - fc.y;
     }
-    let screen_size = u.a.xy;
-    let display_origin = u.a.zw;
-    let display_size = u.b.xy;
-    let tex_size = u.b.zw;
-    let texture_size = u.c.xy;
-    let zoom = u.c.z;
-    let opacity_scale = u.c.w;
-
-    let screen_uv = (fc - display_origin) / display_size;
-    let vision = textureSampleLevel(tex, tex_sampler, screen_uv, 0.0);
-    var alpha = 0.0;
-    // `spread` is computed and unused in the original.
-    let zoom_factor = 1.0 / max(zoom, 0.1);
-    let spread = mix(2.0, 16.0, zoom_factor * (vision.r * 4.0));
-    let max_uv = tex_size / texture_size;
-    let pixel = vec2<i32>(fc / screen_size * tex_size);
-    let pixel_step = vec2<f32>(1.0, 1.0) / texture_size;
-    for (var y = -BLUR_RANGE; y <= BLUR_RANGE; y++) {
-        for (var x = -BLUR_RANGE; x <= BLUR_RANGE; x++) {
-            let sam_uv = min(vec2<f32>(pixel + vec2<i32>(x, y)) * pixel_step, max_uv);
-            alpha += textureSampleLevel(tex, tex_sampler, sam_uv, 0.0).a;
-        }
-    }
-    alpha -= BLUR_SAMPLES * 0.5;
-    alpha *= 2.0;
-    alpha *= BLUR_SCALE;
+    let screen_uv = (fc - u.a.zw) / u.b.xy;
+    // The original adds up the alpha of the 25 texels of `visBlur` around
+    // each pixel. The texture is GL_R8, which has no alpha: it reads 1
+    // everywhere, and so the darkness is the same all over. That was most of
+    // what a frame cost a small card, for a constant.
+    let alpha = 1.0;
 
     // The depth texture: GL_NEAREST, GL_REPEAT.
     let dims = vec2<f32>(textureDimensions(depth_tex));
     let texel = vec2<i32>(floor(fract(screen_uv) * dims));
     var o: BlurFrag;
     o.depth = textureLoad(depth_tex, texel, 0).r;
-    o.colour = vec4<f32>(0.0, 0.0, 0.0, alpha * (BASE_OPACITY * opacity_scale));
-    _ = spread;
+    o.colour = vec4<f32>(0.0, 0.0, 0.0, alpha * (BASE_OPACITY * u.c.w));
     return o;
 }

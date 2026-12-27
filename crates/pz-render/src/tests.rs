@@ -184,7 +184,7 @@ fn shared_textures_from_packs_and_files() {
     assert_eq!(d.flags, flags::FILTER_MAG_NEAREST | flags::CREATE_MASK);
     assert_eq!(d.flags & flags::MIPMAPS, 0);
     let upload = tm.data_mut(left.id.unwrap()).unwrap().take_upload().unwrap();
-    assert_eq!((upload.levels.len(), upload.compressed), (1, false));
+    assert_eq!((upload.levels.len(), upload.layout), (1, crate::Layout::Rgba));
     assert!(!tm.data(left.id.unwrap()).unwrap().has_upload());
 
     let loose = tm.shared_texture(&fs, "media/ui/loose.png").unwrap();

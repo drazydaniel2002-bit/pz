@@ -10,6 +10,7 @@ use pz_inventory::floor_drop::{HostResult, RuntimeHostError};
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use crate::character::spot::InSight;
 use crate::character::{GameCharacter, SimContext};
 use crate::Characters;
 
@@ -128,14 +129,21 @@ pub trait StateWorld<I> {
     /// that has them can bring them closer.
     fn expect(&self, _near: Option<i32>, _soon: Option<i32>) {}
 
-    /// The players and at least every character on a square that
-    /// `player_index` sees or could see ([`Self::square_sees`]), in the
-    /// order of [`Self::characters_near`].
-    fn characters_in_sight(&mut self, _player_index: i32) -> Vec<i32>
+    /// The players and every character on a square that `player_index`
+    /// sees or could see ([`Self::square_sees`]), in the order of
+    /// [`Self::characters_near`].
+    fn characters_in_sight(&mut self, player_index: i32) -> Vec<InSight>
     where
         I: 'static,
     {
-        self.characters_near(0.0, 0.0, 0.0, f32::MAX)
+        let ids = self.characters_near(0.0, 0.0, 0.0, f32::MAX);
+        ids.into_iter()
+            .filter_map(|id| {
+                let mut seen = InSight::of(self.character_mut(id)?, player_index);
+                (seen.can, seen.could) = seen.square().map_or((false, false), |sq| self.square_sees(sq, player_index));
+                seen.matters().then_some(seen)
+            })
+            .collect()
     }
 
     /// The ids of the players among the world's characters (the ones out

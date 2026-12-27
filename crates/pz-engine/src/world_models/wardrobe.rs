@@ -20,7 +20,6 @@ const FORGOTTEN: u32 = 1200;
 const PATIENCE: Duration = Duration::from_millis(2);
 
 /// The textures of a character's model.
-#[derive(Default)]
 pub(super) struct Wardrobe {
     jobs: Vec<SmartTextureJob>,
     /// The instances that wear the result of a job, and which.
@@ -33,6 +32,13 @@ pub(super) struct Wardrobe {
     asked: bool,
     /// Frames since it was last asked for.
     unseen: u32,
+}
+
+impl Default for Wardrobe {
+    fn default() -> Self {
+        // Nobody has seen it yet.
+        Wardrobe { jobs: Vec::new(), worn: Vec::new(), waiting: false, at_once: false, asked: false, unseen: 1 }
+    }
 }
 
 impl Wardrobe {
@@ -69,6 +75,11 @@ impl Wardrobe {
         self.unseen == 0
     }
 
+    /// Whether nothing is left to do with it until it is asked for again.
+    pub(super) fn is_forgotten(&self) -> bool {
+        !self.asked && self.unseen >= FORGOTTEN
+    }
+
     /// The jobs to do in this frame, if any: `always` for one that is
     /// dressed even if nobody looks.
     pub(super) fn wants(&self, always: bool) -> Option<Turn> {
@@ -80,7 +91,7 @@ impl Wardrobe {
     pub(super) fn files(&self) -> impl Iterator<Item = &str> {
         let commands = self.jobs.iter().flat_map(|j| &j.commands);
         commands.flat_map(|c| std::iter::once(&c.tex).chain(&c.mask)).filter_map(|r| match r {
-            TexRef::File(path) => Some(path.as_str()),
+            TexRef::File(path) => Some(&**path),
             TexRef::Job(_) => None,
         })
     }

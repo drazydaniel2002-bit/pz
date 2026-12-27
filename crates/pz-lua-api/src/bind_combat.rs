@@ -27,7 +27,13 @@ thread_local! {
 
 fn remember(chr: &LuaGameCharacterRef) -> i32 {
     let id = chr.borrow().id;
-    BY_ID.with(|m| m.borrow_mut().insert(id, Rc::downgrade(chr)));
+    BY_ID.with(|m| {
+        let mut m = m.borrow_mut();
+        if m.len() == m.capacity() {
+            m.retain(|_, w| w.strong_count() > 0);
+        }
+        m.insert(id, Rc::downgrade(chr));
+    });
     id
 }
 

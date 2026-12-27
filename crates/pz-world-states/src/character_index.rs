@@ -8,92 +8,240 @@
 
 use std::cell::RefCell;
 
+use pz_characters::character::spot::Spot;
 use pz_characters::GameCharacter;
 use rustc_hash::FxHashMap;
 
 /// Positions as of the last look; `stale` are the slots handed out for
 /// writing since.
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Positions {
     xy: Vec<(f32, f32)>,
     stale: Vec<usize>,
     is_stale: Vec<bool>,
 }
 
-/// The index of one list, kept in step with its takes and puts.
-pub(crate) struct CharacterIndex {
-    by_id: FxHashMap<i32, usize>,
-    /// Who is in each slot.
-    ids: Vec<i32>,
-    /// Two characters share an id: only walking the list finds the first.
-    ambiguous: bool,
-    players: Vec<i32>,
-    positions: RefCell<Positions>,
+/// The slot of each id. They are given in order, so nearly everybody has a
+/// place among the first ones, side by side with those that take their turn
+/// next to it; whoever does not goes to a map.
+#[derive(Debug, Default)]
+struct Slots {
+    first: Vec<u32>,
+    others: FxHashMap<i32, u32>,
+    len: usize,
 }
 
-/// The last index that was used: the list is nearly always the same one,
-/// several times a frame, and filling `by_id` is most of the work.
-type Last = (FxHashMap<i32, usize>, Vec<i32>);
+impl Slots {
+    /// How many ids have a place among the first ones.
+    const FIRST: usize = 1 << 18;
+    const NOBODY: u32 = u32::MAX;
+
+    fn get(&self, id: i32) -> Option<usize> {
+        let slot = match usize::try_from(id) {
+            Ok(n) if n < Self::FIRST => self.first.get(n).copied(),
+            _ => self.others.get(&id).copied(),
+        };
+        slot.filter(|i| *i != Self::NOBODY).map(|i| i as usize)
+    }
+
+    /// What it had for `id`.
+    fn insert(&mut self, id: i32, slot: usize) -> Option<usize> {
+        let slot = slot as u32;
+        let had = match usize::try_from(id) {
+            Ok(n) if n < Self::FIRST => {
+                if n >= self.first.len() {
+                    self.first.resize(n + 1, Self::NOBODY);
+                }
+                Some(std::mem::replace(&mut self.first[n], slot)).filter(|i| *i != Self::NOBODY)
+            }
+            _ => self.others.insert(id, slot),
+        };
+        self.len += usize::from(had.is_none());
+        had.map(|i| i as usize)
+    }
+
+    fn remove(&mut self, id: i32) {
+        let had = match usize::try_from(id) {
+            Ok(n) if n < Self::FIRST => {
+                self.first.get_mut(n).map(|i| std::mem::replace(i, Self::NOBODY)).filter(|i| *i != Self::NOBODY)
+            }
+            _ => self.others.remove(&id),
+        };
+        self.len -= usize::from(had.is_some());
+    }
+
+    fn clear(&mut self) {
+        self.first.clear();
+        self.others.clear();
+        self.len = 0;
+    }
+}
+
+/// Who is where. It outlives the index: the list is nearly always the same
+/// one, several times a frame, and to see that it is it is enough to look
+/// at the list; reading who each one is takes a visit to all of them.
+///
+/// The same place in memory can have another character since (one died and
+/// another was made): so whoever is found is asked, and before anyone is
+/// said not to be there everybody is.
+#[derive(Debug, Default)]
+struct Table {
+    /// Of those that are out it may still say the slot they left: `ids`
+    /// tells.
+    by_id: Slots,
+    /// Who is in each slot, and where in memory.
+    ids: Vec<i32>,
+    places: Vec<usize>,
+    /// Everybody was asked, for this index.
+    asked: bool,
+    /// Two characters share an id: only walking the list finds the first.
+    ambiguous: bool,
+}
+
+/// The index of one list, kept in step with its takes and puts.
+#[derive(Debug)]
+pub(crate) struct CharacterIndex {
+    table: RefCell<Table>,
+    /// Those that were taken out and are not back.
+    out: Vec<i32>,
+    players: Vec<i32>,
+    /// Once somebody asks who is near.
+    positions: RefCell<Option<Positions>>,
+}
+
 thread_local! {
-    static LAST: RefCell<Option<Last>> = const { RefCell::new(None) };
+    /// What the last index leaves to the next one: its table, and the
+    /// memory of the others.
+    static LAST: RefCell<(Table, Positions, Vec<Spot>)> = RefCell::default();
+}
+
+/// The players come and go at the end of the list, in boxes that are used
+/// again: these are read every time.
+const TAIL: usize = 8;
+
+fn place<I: 'static>(c: &GameCharacter<I>) -> usize {
+    std::ptr::from_ref(c) as usize
+}
+
+impl Table {
+    /// Brings it in step with `list`.
+    fn follow<I: 'static>(&mut self, list: &[Box<GameCharacter<I>>]) {
+        self.asked = false;
+        let sure = list.len().saturating_sub(TAIL);
+        let same = self.places.iter().zip(&list[..sure]).take_while(|(p, c)| **p == place(c)).count();
+        if self.ambiguous || same < list.len() / 2 || same < self.places.len() / 2 {
+            return self.ask(list);
+        }
+        let (ids, places) = (self.ids.split_off(same), self.places.split_off(same));
+        for (id, i) in ids.iter().zip(same..) {
+            if self.by_id.get(*id) == Some(i) {
+                self.by_id.remove(*id);
+            }
+        }
+        // Most of the rest only moved, by as many as left before them.
+        let mut old = 0;
+        for (i, c) in list.iter().enumerate().skip(same) {
+            let at = place(c);
+            let known = places[old.min(places.len())..].iter().take(TAIL).position(|p| *p == at).filter(|_| i < sure);
+            let id = match known {
+                Some(k) => {
+                    old += k + 1;
+                    ids[old - 1]
+                }
+                None => c.id,
+            };
+            self.ids.push(id);
+            self.places.push(at);
+            if self.by_id.insert(id, i).is_some() {
+                return self.ask(list);
+            }
+        }
+        if self.by_id.len != list.len() {
+            self.ask(list);
+        }
+    }
+
+    /// Asks everybody.
+    fn ask<I: 'static>(&mut self, list: &[Box<GameCharacter<I>>]) {
+        let mut spots = LAST.with(|l| std::mem::take(&mut l.borrow_mut().2));
+        Spot::all(list, &mut spots);
+        self.asked = true;
+        self.places.clear();
+        self.places.extend(list.iter().map(|c| place(c)));
+        let right = !self.ambiguous
+            && self.ids.len() == list.len()
+            && self.by_id.len == list.len()
+            && self.ids.iter().zip(&spots).enumerate().all(|(i, (id, s))| *id == s.id && self.by_id.get(*id) == Some(i));
+        if !right {
+            self.ambiguous = false;
+            self.by_id.clear();
+            self.ids.clear();
+            for (i, s) in spots.iter().enumerate() {
+                self.ambiguous |= self.by_id.insert(s.id, i).is_some();
+                self.ids.push(s.id);
+            }
+        }
+        LAST.with(|l| l.borrow_mut().2 = spots);
+    }
+
+    /// The slot it has for `id`.
+    fn slot(&self, id: i32) -> Option<usize> {
+        self.by_id.get(id).filter(|i| self.ids.get(*i) == Some(&id))
+    }
 }
 
 impl Drop for CharacterIndex {
     fn drop(&mut self) {
-        if !self.ambiguous {
-            let last = (std::mem::take(&mut self.by_id), std::mem::take(&mut self.ids));
-            let _ = LAST.try_with(|l| *l.borrow_mut() = Some(last));
-        }
+        let table = std::mem::take(self.table.get_mut());
+        let positions = self.positions.get_mut().take();
+        let _ = LAST.try_with(|l| {
+            let mut l = l.borrow_mut();
+            l.0 = table;
+            if let Some(p) = positions {
+                l.1 = p;
+            }
+        });
     }
 }
 
 impl CharacterIndex {
     pub(crate) fn new<I: 'static>(list: &[Box<GameCharacter<I>>]) -> Self {
-        let mut players = Vec::new();
-        let mut xy = Vec::with_capacity(list.len());
-        let mut ids = Vec::with_capacity(list.len());
-        for c in pz_jobs::boxes(list, GameCharacter::<I>::WHERE) {
-            xy.push((c.vars.x, c.vars.y));
-            ids.push(c.id);
-            if c.is_player() {
-                players.push(c.id);
-            }
-        }
-        let (mut by_id, before) = LAST.take().unwrap_or_default();
-        let mut ambiguous = false;
-        // The players come and go at the end of it.
-        let same = before.iter().zip(&ids).take_while(|(a, b)| a == b).count();
-        if same < before.len() / 2 {
-            by_id.clear();
-        } else {
-            for id in &before[same..] {
-                by_id.remove(id);
-            }
-        }
-        let same = if by_id.len() == same { same } else { by_id.clear(); 0 };
-        by_id.reserve(ids.len() - same);
-        for (i, id) in ids.iter().enumerate().skip(same) {
-            ambiguous |= by_id.insert(*id, i).is_some();
-        }
-        CharacterIndex {
-            by_id,
-            ids,
-            ambiguous,
-            players,
-            positions: RefCell::new(Positions {
-                xy,
-                stale: Vec::new(),
-                is_stale: vec![false; list.len()],
-            }),
-        }
+        let mut table = LAST.with(|l| std::mem::take(&mut l.borrow_mut().0));
+        table.follow(list);
+        // Only the lent ones are players: the last of the list.
+        let from = if table.asked { 0 } else { list.len().saturating_sub(TAIL) };
+        let players = pz_jobs::boxes(&list[from..], GameCharacter::<I>::WHERE).filter(|c| c.is_player()).map(|c| c.id).collect();
+        CharacterIndex { table: RefCell::new(table), out: Vec::new(), players, positions: RefCell::new(None) }
     }
 
     /// `list.iter().position(|c| c.id == id)`.
     pub(crate) fn find<I: 'static>(&self, list: &[Box<GameCharacter<I>>], id: i32) -> Option<usize> {
-        if self.ambiguous {
+        let is = |i: &usize| list.get(*i).is_some_and(|c| c.id == id);
+        {
+            let table = self.table.borrow();
+            if table.ambiguous {
+                return list.iter().position(|c| c.id == id);
+            }
+            let slot = table.slot(id);
+            if slot.as_ref().is_some_and(is) {
+                return slot;
+            }
+            if slot.is_none() && (table.asked || self.out.contains(&id)) {
+                return None;
+            }
+        }
+        let mut table = self.table.borrow_mut();
+        table.ask(list);
+        if table.ambiguous {
             return list.iter().position(|c| c.id == id);
         }
-        self.by_id.get(&id).copied()
+        table.slot(id)
+    }
+
+    /// The same without asking anybody: where to look, for what can do
+    /// without the answer.
+    pub(crate) fn guess(&self, id: i32) -> Option<usize> {
+        self.table.borrow().slot(id)
     }
 
     /// The players in the list when the index was made.
@@ -103,7 +251,7 @@ impl CharacterIndex {
 
     /// Slot `i` was handed out for writing: it may move.
     pub(crate) fn lent(&mut self, i: usize) {
-        let p = self.positions.get_mut();
+        let Some(p) = self.positions.get_mut() else { return };
         if !p.is_stale[i] {
             p.is_stale[i] = true;
             p.stale.push(i);
@@ -111,15 +259,18 @@ impl CharacterIndex {
     }
 
     /// After `list.swap_remove(i)` took `id`.
-    pub(crate) fn taken<I: 'static>(&mut self, list: &[Box<GameCharacter<I>>], id: i32, i: usize) {
+    pub(crate) fn taken<I: 'static>(&mut self, list: &[Box<GameCharacter<I>>], i: usize, id: i32) {
         self.refresh(list, Some(i));
-        self.by_id.remove(&id);
-        self.ids.swap_remove(i);
-        let p = self.positions.get_mut();
-        p.xy.swap_remove(i);
-        p.is_stale.pop();
-        if let Some(moved) = list.get(i) {
-            self.by_id.insert(moved.id, i);
+        self.out.push(id);
+        let table = self.table.get_mut();
+        table.ids.swap_remove(i);
+        table.places.swap_remove(i);
+        if let Some(moved) = table.ids.get(i) {
+            table.by_id.insert(*moved, i);
+        }
+        if let Some(p) = self.positions.get_mut() {
+            p.xy.swap_remove(i);
+            p.is_stale.pop();
         }
     }
 
@@ -127,13 +278,24 @@ impl CharacterIndex {
     /// (if any) went to the end.
     pub(crate) fn put<I: 'static>(&mut self, list: &[Box<GameCharacter<I>>], i: usize) {
         let last = list.len() - 1;
-        let p = self.positions.get_mut();
-        p.xy.push((0.0, 0.0));
-        p.is_stale.push(false);
-        self.ids.push(list[last].id);
-        self.ids[i] = list[i].id;
-        self.by_id.insert(list[i].id, i);
-        self.by_id.insert(list[last].id, last);
+        // Who filled the place goes back to the end; `by_id` still has the
+        // place of the one that comes back, unless it is new or was out
+        // when the others moved.
+        let back = list[i].id;
+        if let Some(k) = self.out.iter().rposition(|id| *id == back) {
+            self.out.swap_remove(k);
+        }
+        let table = self.table.get_mut();
+        table.ids.push(back);
+        table.ids.swap(i, last);
+        table.places.push(place(&list[i]));
+        table.places.swap(i, last);
+        table.by_id.insert(table.ids[last], last);
+        table.by_id.insert(back, i);
+        if let Some(p) = self.positions.get_mut() {
+            p.xy.push((0.0, 0.0));
+            p.is_stale.push(false);
+        }
         self.lent(i);
         self.lent(last);
     }
@@ -142,7 +304,7 @@ impl CharacterIndex {
     /// lost that slot to its last character.
     fn refresh<I: 'static>(&self, list: &[Box<GameCharacter<I>>], gone: Option<usize>) {
         let mut p = self.positions.borrow_mut();
-        let p = &mut *p;
+        let Some(p) = &mut *p else { return };
         for i in p.stale.drain(..) {
             p.is_stale[i] = false;
             let now = match gone {
@@ -158,13 +320,26 @@ impl CharacterIndex {
 
     /// The ids within `radius` of `(x, y)`, in list order.
     pub(crate) fn near<I: 'static>(&self, list: &[Box<GameCharacter<I>>], x: f32, y: f32, radius: f32) -> Vec<i32> {
+        if self.positions.borrow().is_none() {
+            let (mut p, mut spots) = LAST.with(|l| {
+                let mut l = l.borrow_mut();
+                (std::mem::take(&mut l.1), std::mem::take(&mut l.2))
+            });
+            Spot::all(list, &mut spots);
+            p.xy.clear();
+            p.xy.extend(spots.iter().map(|s| (s.x, s.y)));
+            p.stale.clear();
+            p.is_stale.clear();
+            p.is_stale.resize(spots.len(), false);
+            LAST.with(|l| l.borrow_mut().2 = spots);
+            *self.positions.borrow_mut() = Some(p);
+        }
         self.refresh(list, None);
         let r2 = radius * radius;
         self.positions
             .borrow()
-            .xy
             .iter()
-            .zip(list)
+            .flat_map(|p| p.xy.iter().zip(list))
             .filter(|((cx, cy), _)| {
                 let (dx, dy) = (cx - x, cy - y);
                 dx * dx + dy * dy <= r2
@@ -180,6 +355,36 @@ mod tests {
     use pz_characters::CharacterKind;
 
     type Chr = GameCharacter<()>;
+
+    /// Whatever the ids are, the slots say what a map would.
+    #[test]
+    fn the_slots_are_those_of_a_map() {
+        let (mut slots, mut map) = (Slots::default(), FxHashMap::default());
+        let mut n = 7u32;
+        for step in 0..20_000usize {
+            n = n.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let id = match n >> 29 {
+                0 => -((n >> 8) as i32 % 50),
+                1 => Slots::FIRST as i32 - 20 + (n >> 8) as i32 % 40,
+                2 => i32::MAX - (n >> 8) as i32 % 9,
+                _ => (n >> 8) as i32 % 300,
+            };
+            if n >> 7 & 3 == 0 {
+                slots.remove(id);
+                map.remove(&id);
+            } else {
+                assert_eq!(slots.insert(id, step), map.insert(id, step), "{id}");
+            }
+            assert_eq!((slots.get(id), slots.len), (map.get(&id).copied(), map.len()), "{id}");
+            if step == 11_000 {
+                slots.clear();
+                map.clear();
+            }
+        }
+        for id in -60..400 {
+            assert_eq!(slots.get(id), map.get(&id).copied(), "{id}");
+        }
+    }
 
     fn check(index: &CharacterIndex, list: &[Box<Chr>], wanted: &[i32]) {
         for id in wanted {
@@ -223,7 +428,8 @@ mod tests {
             if list.len() > 4 {
                 let id = list[1].id;
                 let out = list.swap_remove(1);
-                index.taken(&list, id, 1);
+                index.taken(&list, 1, id);
+                assert_eq!(index.find(&list, id), None);
                 check(&index, &list, &everyone);
                 index.lent(2);
                 list[2].vars.x += 20.0;
@@ -233,6 +439,15 @@ mod tests {
                 index.put(&list, 1);
                 check(&index, &list, &everyone);
             }
+        }
+        // Another one in the very same place of the memory and of the list.
+        list = (0..40).map(|id| person(id, CharacterKind::Zombie)).collect();
+        check(&CharacterIndex::new(&list), &list, &everyone);
+        *list[7] = *person(55, CharacterKind::Zombie);
+        for wanted in [[55, 7], [7, 55]] {
+            check(&CharacterIndex::new(&list), &list, &wanted);
+            check(&CharacterIndex::new(&list), &list, &everyone);
+            *list[7] = *person(7, CharacterKind::Zombie);
         }
         // Two of the same id: the first one, and nothing left for the next.
         list = vec![person(3, CharacterKind::Zombie), person(3, CharacterKind::Zombie), person(4, CharacterKind::Zombie)];

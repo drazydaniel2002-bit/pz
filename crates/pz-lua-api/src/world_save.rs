@@ -537,6 +537,9 @@ pub fn close_stores(
 
 /// The world state the hot save reads.
 pub struct HotSave<'a> {
+    /// Whether to write the rooms, buildings and zones of the whole map too,
+    /// that take longer than all the rest.
+    pub map_too: bool,
     pub save_dir: &'a Path,
     pub no_save: bool,
     pub meta: &'a mut IsoMetaGrid,
@@ -568,7 +571,7 @@ pub fn hot_save_ancillary(h: &mut HotSave<'_>) -> Vec<String> {
 pub fn hot_save_ancillary_actual(h: &mut HotSave<'_>) -> HostResult<Vec<String>> {
     let mut errors = Vec::new();
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
-    let metadata_prefix_ok=match try_save_map_meta(h.meta,h.meta_world,NetRole::SinglePlayer) {
+    let metadata_prefix_ok=h.map_too && match try_save_map_meta(h.meta,h.meta_world,NetRole::SinglePlayer) {
         Ok(bytes)=>{files.push(("map_meta.bin".into(),bytes));true},
         Err(DesignationIoError::Host(error))=>return Err(error),
         Err(DesignationIoError::Io(error))=>{errors.push(format!("IsoMetaGrid.saveToBufferMap: {error}"));false},

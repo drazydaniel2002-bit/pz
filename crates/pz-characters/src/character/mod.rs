@@ -64,6 +64,7 @@ pub mod reading;
 pub mod safety;
 pub mod save;
 pub mod sleeping_event;
+pub mod spot;
 pub mod state;
 pub mod states;
 pub mod stats;
@@ -469,22 +470,22 @@ impl<I: 'static> GameCharacter<I> {
     /// Whether it is in the way of others.
     pub const BODY: &'static [usize] = &[
         offset_of!(Self, vars.x),
+        offset_of!(Self, vars.next_x),
         offset_of!(Self, vars.on_floor),
         offset_of!(Self, vars.crawling),
-        offset_of!(Self, turn),
-        offset_of!(Self, health),
-        offset_of!(Self, kind),
+        offset_of!(Self, vars.no_clip),
         offset_of!(Self, path.collidable),
         offset_of!(Self, body_damage),
         offset_of!(Self, state),
         offset_of!(Self, zombie),
+        offset_of!(Self, turn),
     ];
     /// What nearly every step of an update reads.
     pub const UPDATE: &'static [usize] = &{
         let mut lines = [0; UPDATE_LINES];
         let (vars, zombie) = (offset_of!(Self, vars), offset_of!(Self, zombie));
         let mut i = 0;
-        while i < UPDATE_LINES - 4 {
+        while i < UPDATE_LINES - 6 {
             lines[i] = vars + i * 64;
             i += 1;
         }
@@ -492,11 +493,13 @@ impl<I: 'static> GameCharacter<I> {
         lines[i + 1] = offset_of!(Self, id);
         lines[i + 2] = offset_of!(Self, kind);
         lines[i + 3] = offset_of!(Self, path);
+        lines[i + 4] = offset_of!(Self, chat);
+        lines[i + 5] = offset_of!(Self, body_damage.sneeze_cough_active);
         lines
     };
 }
 
-const UPDATE_LINES: usize = size_of::<state::CharacterVars>().div_ceil(64) + 4;
+const UPDATE_LINES: usize = size_of::<state::CharacterVars>().div_ceil(64) + 6;
 
 impl<I: 'static> GameCharacter<I> {
     /// The field initializers and the parts of the constructors that set up

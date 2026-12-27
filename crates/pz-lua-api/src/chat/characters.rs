@@ -166,9 +166,10 @@ fn element_slot(c: &LuaGameCharacter) -> Option<Rc<RefCell<ChatElement>>> {
 /// none yet. The engine calls it when it creates a character;
 /// [`crate::bind_character_sim::character_value`] and
 /// [`crate::bind_players::set_player`] also do.
-/// Skipped while `chr` is borrowed.
+/// Skipped while `chr` is borrowed, and for a zombie: it gets its own if it
+/// ever says something ([`chat_element`]).
 pub fn attach_chat_element(chr: &LuaGameCharacterRef) {
-    if chr.try_borrow_mut().is_ok_and(|c| c.chat.element.is_none()) {
+    if chr.try_borrow_mut().is_ok_and(|c| c.chat.element.is_none() && !c.is_zombie()) {
         let _ = chat_element(chr);
     }
 }
@@ -349,7 +350,8 @@ thread_local! {
 fn element_value(e: &Rc<RefCell<ChatElement>>) -> Value {
     ELEMENT_VALUES.with(|v| {
         let mut v = v.borrow_mut();
-        v.retain(|(w, _)| w.strong_count() > 0);
+        // The value itself holds one: with no other, its character is gone.
+        v.retain(|(w, _)| w.strong_count() > 1);
         if let Some((_, val)) = v.iter().find(|(w, _)| std::ptr::eq(w.as_ptr(), Rc::as_ptr(e))) {
             return val.clone();
         }

@@ -86,6 +86,7 @@ use pz_characters::character::player::context::{ContextQuery, ContextSpecial};
 use pz_characters::character::player::ContextualAction;
 use pz_characters::{CharacterList, GameCharacter};
 use character_index::CharacterIndex;
+use pz_characters::character::spot::InSight;
 use pz_characters::character::zombie::ZombieFields;
 use pz_pathfind::behavior::{BehaviorResult, CharacterLookup, PathFindBehavior2};
 use pz_pathfind::host::{PathEnv, PathHost};
@@ -440,6 +441,15 @@ pub trait StatesEngine {
     /// `square.isCouldSee(playerIndex)`.
     fn could_see(&self, _sq: (i32, i32, i32), _player_index: i32) -> bool {
         false
+    }
+    /// [`Self::sees`] of all the squares, if that can be had at once.
+    fn sight(&self, _player_index: i32) -> Option<std::rc::Rc<pz_world::sight::Sight>> {
+        None
+    }
+    /// The zombies on a square that any player sees or could see, and the
+    /// ones next to them, if somebody has looked in this frame.
+    fn in_sight(&self) -> Option<std::rc::Rc<Vec<i32>>> {
+        None
     }
     /// [`Self::can_see`] and [`Self::could_see`].
     fn sees(&self, sq: (i32, i32, i32), player_index: i32) -> (bool, bool) {
@@ -1175,7 +1185,7 @@ impl<I: 'static> StateWorld<I> for StatesWorldAdapter<'_> {
         let (list, index) = self.character_index::<I>()?;
         let i = index.find(list, id)?;
         let chr = list.swap_remove(i);
-        index.taken(list, id, i);
+        index.taken(list, i, id);
         self.taken.push((id, i));
         self.updating.push(Thumper::of(&chr));
         Some(chr)
@@ -1203,7 +1213,7 @@ impl<I: 'static> StateWorld<I> for StatesWorldAdapter<'_> {
     fn expect(&self, near: Option<i32>, soon: Option<i32>) {
         let Some(list) = self.characters.as_deref().and_then(|c| c.downcast_ref::<CharacterList<I>>()) else { return };
         let Some(index) = self.index.as_ref() else { return };
-        let at = |id: Option<i32>| list.get(index.find(list, id?)?);
+        let at = |id: Option<i32>| list.get(index.guess(id?)?);
         if let Some(c) = at(soon) {
             pz_jobs::fetch::<GameCharacter<I>>(&raw const **c, GameCharacter::<I>::UPDATE);
         }
@@ -1212,18 +1222,45 @@ impl<I: 'static> StateWorld<I> for StatesWorldAdapter<'_> {
             pz_jobs::fetch::<ZombieFields>(&raw const *c.zombie, &ZOMBIE_LINES);
         }
     }
-    fn characters_in_sight(&mut self, player_index: i32) -> Vec<i32> {
+    fn characters_in_sight(&mut self, player_index: i32) -> Vec<InSight> {
         let Some(list) = self.characters.as_deref().and_then(|c| c.downcast_ref::<CharacterList<I>>()) else {
             return Vec::new();
         };
-        // As `square_sees`, but only the squares seen have to be there.
-        let seen = |sq| {
-            let (can, could) = self.engine.sees(sq, player_index);
-            (can || could) && self.at(sq).is_some()
-        };
-        pz_jobs::boxes(list, GameCharacter::<I>::SQUARE)
-            .filter(|c| c.is_player() || c.current_square_xyz().is_some_and(seen))
-            .map(|c| c.id)
+        if let Some(sight) = self.engine.sight(player_index) {
+            /// The cell, for the threads to see which squares there are.
+            struct Squares<'a>(&'a pz_world::chunk::IsoCell);
+            // SAFETY: only `has_grid_square` is called: it reads which
+            // places of the chunks have a square, and nobody changes the
+            // chunks while this borrow of the cell lasts.
+            unsafe impl Sync for Squares<'_> {}
+            impl Squares<'_> {
+                fn has(&self, (x, y, z): (i32, i32, i32)) -> bool {
+                    self.0.has_grid_square(x, y, z)
+                }
+            }
+            let (sight, squares) = (&*sight, &Squares(self.cell));
+            let sees = |sq| {
+                let (can, could) = sight.sees(sq);
+                if (can || could) && squares.has(sq) { (can, could) } else { (false, false) }
+            };
+            let mut seen = Vec::new();
+            let known = self.engine.in_sight().zip(self.index.as_ref()).and_then(|(ids, index)| {
+                // The players are the last of the list.
+                ids.iter().chain(index.players()).map(|id| index.find(list, *id).map(|i| i as u32)).collect::<Option<Vec<u32>>>()
+            });
+            match known {
+                Some(which) => InSight::some(list, &which, player_index, sees, &mut seen),
+                None => InSight::all(list, player_index, sees, &mut seen),
+            }
+            return seen.into_iter().flatten().collect();
+        }
+        list.iter()
+            .filter_map(|c| {
+                let mut s = InSight::of(c, player_index);
+                let there = |sq: &(i32, i32, i32)| self.at(*sq).is_some();
+                (s.can, s.could) = s.square().filter(there).map_or((false, false), |sq| self.engine.sees(sq, player_index));
+                s.matters().then_some(s)
+            })
             .collect()
     }
     fn characters_near(&self, x: f32, y: f32, _z: f32, radius: f32) -> Vec<i32> {
@@ -1451,15 +1488,15 @@ impl<I: 'static> StateWorld<I> for StatesWorldAdapter<'_> {
     }
 
     fn square_can_see(&self, sq: (i32, i32, i32), player_index: i32) -> bool {
-        self.at(sq).is_some() && self.engine.can_see(sq, player_index)
+        self.cell.has_grid_square(sq.0, sq.1, sq.2) && self.engine.can_see(sq, player_index)
     }
 
     fn square_could_see(&self, sq: (i32, i32, i32), player_index: i32) -> bool {
-        self.at(sq).is_some() && self.engine.could_see(sq, player_index)
+        self.cell.has_grid_square(sq.0, sq.1, sq.2) && self.engine.could_see(sq, player_index)
     }
 
     fn square_sees(&self, sq: (i32, i32, i32), player_index: i32) -> (bool, bool) {
-        if self.at(sq).is_none() {
+        if !self.cell.has_grid_square(sq.0, sq.1, sq.2) {
             return (false, false);
         }
         self.engine.sees(sq, player_index)

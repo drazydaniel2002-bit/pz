@@ -2,7 +2,7 @@
 
 use crate::compiler::*;
 use crate::number::{java_double_to_string, number_to_string};
-use crate::table::{TableAccessError, TableRef};
+use crate::table::{TableAccessError, TableRef, Wanted};
 use crate::value::Value;
 use crate::vm::*;
 use std::cell::RefCell;
@@ -604,11 +604,20 @@ impl Thread {
 
     /// `KahluaThread.tableget`.
     pub fn table_get(&mut self, table: &Value, key: &Value) -> LuaResult<Value> {
+        self.table_get_wanted(table, key, None)
+    }
+
+    /// The same, `wanted` being the constant's where the key is one.
+    fn table_get_wanted(&mut self, table: &Value, key: &Value, wanted: Option<&Wanted>) -> LuaResult<Value> {
         let mut inherited: Option<Value> = None;
         for _ in 0..MAX_INDEX_RECURSION {
             let cur = inherited.as_ref().unwrap_or(table);
             if let Value::Table(t) = cur {
-                let r = t.try_rawget(key).map_err(table_access_error)?;
+                let r = match wanted {
+                    Some(wanted) => t.try_rawget_constant(key, wanted),
+                    None => t.try_rawget(key),
+                };
+                let r = r.map_err(table_access_error)?;
                 if !r.is_nil() {
                     return Ok(r);
                 }
@@ -784,12 +793,16 @@ impl Thread {
 
     /// `table[key]` where the table itself has it: most reads.
     #[inline]
-    fn own_get(table: &Value, key: &Value) -> Option<Value> {
+    fn own_get(table: &Value, key: &Value, wanted: Option<&Wanted>) -> Option<Value> {
         let Value::Table(t) = table else { return None };
         if key.is_nil() {
             return None;
         }
-        t.0.try_borrow().ok()?.own(key).cloned()
+        let body = t.0.try_borrow().ok()?;
+        match wanted {
+            Some(wanted) => body.own_constant(key, wanted).cloned(),
+            None => body.own(key).cloned(),
+        }
     }
 
     /// Run Lua frames until the frame that was on top when entered returns
@@ -845,6 +858,9 @@ impl Thread {
         };
         let proto = &*closure.prototype;
         let k = &proto.constants[..];
+        let wanted = proto.wanted();
+        // Those of the operands that are constants.
+        let wants = |x: usize| if x >= 256 { wanted.get(x - 256) } else { None };
         loop {
             let op = {
                 let f = self.frames.last_mut().unwrap();
@@ -874,9 +890,10 @@ impl Thread {
                 }
                 OP_GETGLOBAL => {
                     let env = Value::Table(closure.env.borrow().clone());
-                    let v = match Self::own_get(&env, &k[bx(op)]) {
+                    let name = wanted.get(bx(op));
+                    let v = match Self::own_get(&env, &k[bx(op)], name) {
                         Some(v) => v,
-                        None => self.table_get(&env, &k[bx(op)])?,
+                        None => self.table_get_wanted(&env, &k[bx(op)], name)?,
                     };
                     if v.is_nil() {
                         if let (Some(h), Value::Str(name)) =
@@ -889,11 +906,12 @@ impl Thread {
                 }
                 OP_GETTABLE => {
                     let (t, key) = (&self.stack[base + b9(op)], self.rk_ref(base, k, c9(op)));
-                    let v = match Self::own_get(t, key) {
+                    let name = wants(c9(op));
+                    let v = match Self::own_get(t, key, name) {
                         Some(v) => v,
                         None => {
                             let (t, key) = (t.clone(), key.clone());
-                            self.table_get(&t, &key)?
+                            self.table_get_wanted(&t, &key, name)?
                         }
                     };
                     self.stack[base + a8(op)] = v;
@@ -912,16 +930,25 @@ impl Thread {
                     self.upvalue_set(&closure.upvalues[b9(op)], v);
                 }
                 OP_SETTABLE => {
+                    let mut v = self.rk(base, k, c9(op));
+                    if let (Some(name), Value::Table(t)) = (wants(b9(op)), &self.stack[base + a8(op)]) {
+                        match t.replace_constant(&k[b9(op) - 256], name, v) {
+                            Ok(old) => {
+                                crate::gc::retire_value(old);
+                                continue;
+                            }
+                            Err(back) => v = back,
+                        }
+                    }
                     let t = self.stack[base + a8(op)].clone();
                     let key = self.rk(base, k, b9(op));
-                    let v = self.rk(base, k, c9(op));
                     self.table_set(&t, &key, v)?;
                 }
                 OP_NEWTABLE => self.stack[base + a8(op)] = Value::Table(TableRef::new()),
                 OP_SELF => {
                     let key = self.rk(base, k, c9(op));
                     let obj = self.stack[base + b9(op)].clone();
-                    let f = self.table_get(&obj, &key)?;
+                    let f = self.table_get_wanted(&obj, &key, wants(c9(op)))?;
                     let a = a8(op);
                     self.stack[base + a] = f;
                     self.stack[base + a + 1] = obj;

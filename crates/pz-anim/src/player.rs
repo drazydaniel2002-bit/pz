@@ -463,6 +463,25 @@ impl AnimationPlayer {
         }
     }
 
+    /// From now on the bones are blended when somebody needs them
+    /// ([`Self::ensure_pose`]), and there are none until then: most of a
+    /// horde is never seen, and they are half of what a player weighs.
+    pub fn pose_when_asked(&mut self) {
+        self.pose_on_demand = true;
+        if self.bone_transforms_need_first_frame && !self.pose_pending {
+            self.bone_transforms = Vec::new();
+            self.model_transforms = Vec::new();
+        }
+    }
+
+    fn make_bones(&mut self) {
+        let n = self.skeleton.num_bones();
+        if self.bone_transforms.len() != n {
+            self.bone_transforms.resize(n, AnimatorsBoneTransform::default());
+            self.model_transforms.resize(n, Matrix4f::IDENTITY);
+        }
+    }
+
     /// `setModel` with a different skinning data (`initSkinningData`).
     pub fn set_skinning_data(&mut self, skinning: Rc<SkinningData>) {
         if Rc::ptr_eq(&skinning, &self.rig.skinning) {
@@ -494,7 +513,7 @@ impl AnimationPlayer {
     }
 
     pub fn num_bones(&self) -> usize {
-        self.bone_transforms.len()
+        self.skeleton.num_bones()
     }
 
     /// `getSkinningBoneIndex`.
@@ -697,6 +716,7 @@ impl AnimationPlayer {
     /// `AnimationMultiTrack.initRagdollTransforms(boneTransforms, bForce)`.
     /// As in the original, `force` skips every track.
     fn multi_track_init_ragdoll_transforms(&mut self, force: bool) {
+        self.make_bones();
         let mut bones: Vec<BoneTransform> = self.bone_transforms.iter().map(|b| b.transform).collect();
         let ids: Vec<TrackId> = self.tracks.iter().map(|t| t.id).collect();
         for id in ids {
@@ -749,12 +769,12 @@ impl AnimationPlayer {
     /// transform (what `IsoDeadBody` keeps as `diedBoneTransforms`).
     pub fn bone_transform_at(&self, bone: usize) -> BoneTransform {
         debug_assert!(!self.pose_pending, "the bones are behind: call ensure_pose first");
-        self.bone_transforms[bone].transform
+        self.bone_transforms.get(bone).map(|b| b.transform).unwrap_or_default()
     }
 
     /// `isBoneCountMismatched(boneTransforms)`.
     pub fn is_bone_count_mismatched(&self, count: usize) -> bool {
-        count != self.bone_transforms.len()
+        count != self.num_bones()
     }
 
     fn sync_ragdoll_state(&mut self, host: &dyn RagdollHost) {
@@ -1034,6 +1054,7 @@ impl AnimationPlayer {
     }
 
     fn blend_pending_pose(&mut self, ragdolls: bool) {
+        self.make_bones();
         if !std::mem::take(&mut self.pose_pending) {
             return;
         }
@@ -1108,6 +1129,7 @@ impl AnimationPlayer {
         self.update_multi_track_bone_transforms_deferred_movement_only(has_parent);
         self.do_angles(dt);
         self.calculate_deferred_movement();
+        self.make_bones();
         self.pose += 1;
         for (i, m) in self.model_transforms.iter_mut().enumerate() {
             *m = shared.bone_matrix_at(i, track_time);
@@ -1115,6 +1137,7 @@ impl AnimationPlayer {
     }
 
     fn update_animation_standard(&mut self, dt: f32, parent: Option<&AnimationPlayer>) {
+        self.make_bones();
         match parent {
             None => self.update_multi_track_bone_transforms(dt),
             Some(p) => {
@@ -1643,6 +1666,18 @@ impl AnimationPlayer {
         r
     }
 
+    /// The last update was longer than what this step is for: `part` of it.
+    pub fn take_part_of_step(&mut self, part: f32) {
+        self.deferred_movement = Vector2::new(self.deferred_movement.x * part, self.deferred_movement.y * part);
+        self.deferred_movement_accum = self.deferred_movement;
+    }
+
+    /// Moves without going through the animation.
+    pub fn step_without_update(&mut self, step: Vector2) {
+        self.deferred_movement = step;
+        self.deferred_movement_accum = step;
+    }
+
     pub fn reset_deferred_movement_accum(&mut self) {
         self.deferred_movement_accum = Vector2::default();
     }
@@ -1740,18 +1775,23 @@ impl AnimationPlayer {
     /// `getModelTransformAt` in the original layout.
     pub fn model_transform(&self, bone: usize) -> Matrix4f {
         debug_assert!(!self.pose_pending, "the bones are behind: call ensure_pose first");
-        self.model_transforms[bone]
+        self.model_transforms()[bone]
     }
 
     pub fn model_transforms(&self) -> &[Matrix4f] {
         debug_assert!(!self.pose_pending, "the bones are behind: call ensure_pose first");
+        /// Those of one that has never been posed.
+        static STILL: [Matrix4f; 256] = [Matrix4f::IDENTITY; 256];
+        if self.model_transforms.is_empty() {
+            return &STILL[..self.num_bones().min(STILL.len())];
+        }
         &self.model_transforms
     }
 
     /// `GetPropBoneMatrix` in pz-render's column-major layout.
     pub fn prop_bone_matrix(&self, bone: usize) -> Mat4 {
         debug_assert!(!self.pose_pending, "the bones are behind: call ensure_pose first");
-        self.model_transforms[bone].to_mat4()
+        self.model_transforms()[bone].to_mat4()
     }
 
     /// `getSkinTransforms(skinnedTo)` in the original layout: for each bone
@@ -1761,7 +1801,7 @@ impl AnimationPlayer {
         debug_assert!(!self.pose_pending, "the bones are behind: call ensure_pose first");
         let target = skinned_to.unwrap_or(&self.skeleton);
         let mut out = vec![Matrix4f::IDENTITY; target.num_bones()];
-        for (bone, model) in self.model_transforms.iter().enumerate() {
+        for (bone, model) in self.model_transforms().iter().enumerate() {
             let Some(name) = self.skeleton.bones[bone].name.as_deref() else { continue };
             let Some(&to) = target.bone_indices.get(name) else { continue };
             let to = to as usize;
@@ -1805,7 +1845,7 @@ impl AnimationPlayer {
         palette.used = true;
         if palette.pose != self.pose {
             palette.make_room();
-            palette.fill(&self.model_transforms, self.pose);
+            palette.fill(self.model_transforms(), self.pose);
         }
         palette.matrices.clone()
     }

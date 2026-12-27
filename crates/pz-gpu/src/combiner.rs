@@ -284,7 +284,7 @@ impl Gpu {
         self.textures.insert(id, bg);
         self.filters.insert(id, (false, false, false, clamp));
         self.nearest.remove(&id);
-        self.sampled.retain(|(texture, _), _| *texture != id);
+        self.unbind_texture(id);
         tex
     }
 
@@ -442,14 +442,7 @@ impl Gpu {
         }
         // Texture.destroy
         self.combiner.targets.remove(&id);
-        self.textures.remove(&id);
-        self.views.remove(&id);
-        if let Some(c) = &mut self.crowd {
-            c.drop_texture(id);
-        }
-        self.filters.remove(&id);
-        self.nearest.remove(&id);
-        self.sampled.retain(|(texture, _), _| *texture != id);
+        self.forget_texture(id);
     }
 
     /// A combined texture's pixels, RGBA, in GL row order (the first row is

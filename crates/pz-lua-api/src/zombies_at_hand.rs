@@ -30,6 +30,8 @@ struct Hand {
     list: CharacterList<LuaItem>,
     /// Zombies whose body is in their cell now: (place in the list, id).
     out: Vec<(usize, i32)>,
+    /// The places in `out`.
+    is_out: rustc_hash::FxHashSet<usize>,
 }
 
 thread_local! {
@@ -74,7 +76,7 @@ pub fn with<R>(zombies: &mut CharacterList<LuaItem>, f: impl FnOnce() -> R) -> R
             tidy(self.zombies);
         }
     }
-    let hand = Hand { list: std::mem::take(zombies), out: Vec::new() };
+    let hand = Hand { list: std::mem::take(zombies), ..Hand::default() };
     let outer = HAND.with(|h| h.borrow_mut().replace(hand));
     let back = Back { zombies, outer };
     let r = f();
@@ -125,12 +127,13 @@ fn take_out(at: usize, id: i32) -> Option<LuaGameCharacterRef> {
     HAND.with(|h| {
         let mut h = h.borrow_mut();
         let hand = h.as_mut()?;
-        if !hand.out.iter().any(|(a, _)| *a == at) {
+        if !hand.is_out.contains(&at) {
             let mut body = cell.try_borrow_mut().ok()?;
             std::mem::swap(&mut *body, &mut *hand.list[at]);
             // What stands in for it in the list still says who it is.
             hand.list[at].id = id;
             hand.out.push((at, id));
+            hand.is_out.insert(at);
         }
         Some(())
     })?;

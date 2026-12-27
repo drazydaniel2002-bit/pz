@@ -660,6 +660,12 @@ impl CollisionDispatcher {
         if !b0.is_active() && !b1.is_active() {
             return false;
         }
+        // A parked vehicle on the ground: neither gives way, so nobody uses
+        // where they touch, and finding it out is most of what a street
+        // full of them costs.
+        if b0.is_static_or_kinematic_object() && b1.is_static_or_kinematic_object() {
+            return false;
+        }
         let empty = ConstraintArena::default();
         let arena = constraints.unwrap_or(&empty);
         if !check_collide_with(|id| obj(objects, id), arena, body0, body1) {

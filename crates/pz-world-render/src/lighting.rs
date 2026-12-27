@@ -2,7 +2,9 @@
 //! per-frame lighting driver (`LightingJNI.update()` for a player, the
 //! lighting thread's update, and decoding the results).
 
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
+use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -17,6 +19,7 @@ use pz_lighting::jni::{
     SpecialObject, SquareLight, Thumpable, VisionCone, VisionConeInput, Window,
 };
 use pz_lighting::{LightingError, LightingSession};
+use pz_world::sight::{Seen, Sight};
 use pz_world::{IsoGridSquare, ObjectKind};
 
 use crate::hooks::{lighting_barricade, WorldHooks};
@@ -394,6 +397,8 @@ pub struct WorldLighting {
     lamp_keys: HashMap<(i32, i32, i32, u32, usize), u64>,
     next_key: u64,
     levels: FxHashMap<(i32, i32, i32, i32), LitLevel>,
+    /// What [`Self::sight`] made of `levels`, until they change.
+    sights: RefCell<[Option<Rc<Sight>>; 4]>,
     /// `GameTime.lightSourceUpdate`.
     light_source_update: f32,
     /// `LosUtil.cachecleared[player]`.
@@ -449,6 +454,7 @@ impl WorldLighting {
             lamp_keys: HashMap::new(),
             next_key: 1,
             levels: FxHashMap::default(),
+            sights: RefCell::default(),
             light_source_update: 100.0,
             cache_cleared: [true; 4],
             chunk_maps: [None; 4],
@@ -833,6 +839,7 @@ impl WorldLighting {
         for (player, z) in (0..4).flat_map(|p| (-32..32).map(move |z| (p, z))) {
             self.levels.remove(&(player, wx, wy, z));
         }
+        *self.sights.get_mut() = Default::default();
         if let Some(cl) = self.lights.remove(&(wx, wy)) {
             if !cl.rooms.is_empty() || !cl.room_switches.is_empty() {
                 self.lit_rooms = None;
@@ -1190,6 +1197,17 @@ impl WorldLighting {
         Ok(())
     }
 
+    /// Which squares `player` sees and could see: those of
+    /// [`Self::square_light`], for whoever asks for many.
+    pub fn sight(&self, player: i32) -> Option<Rc<Sight>> {
+        let known = &mut self.sights.borrow_mut()[usize::try_from(player).ok().filter(|p| *p < 4)?];
+        let of = |(at, lit): (&(i32, i32, i32, i32), &LitLevel)| {
+            let (can, could) = lit.light.in_sight;
+            ((at.1, at.2, at.3), Seen { can, could })
+        };
+        Some(known.get_or_insert_with(|| Rc::new(Sight::new(self.levels.iter().filter(|(at, _)| at.0 == player).map(of)))).clone())
+    }
+
     /// The decoded light of a square for `player`.
     pub fn square_light(&self, player: i32, x: i32, y: i32, z: i32) -> Option<&SquareLight> {
         let lvl = self
@@ -1380,6 +1398,7 @@ impl WorldLighting {
                     if rr.updated {
                         lvl.version = version();
                     }
+                    self.sights.get_mut()[pi as usize & 3] = None;
                     if rr.invalidate {
                         out.dirty_levels.push((info.wx, info.wy, z));
                     }

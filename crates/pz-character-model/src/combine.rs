@@ -40,7 +40,7 @@ pub fn gpu_command(
         params: c
             .params
             .iter()
-            .map(|p| (p.name.clone(), param_value(p.min, p.max)))
+            .map(|p| (p.name.to_string(), param_value(p.min, p.max)))
             .collect(),
         blend: c.blend,
         rect: c.rect,

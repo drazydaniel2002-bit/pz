@@ -43,6 +43,37 @@ pub struct IngameState {
     right_click_pan: [(f32, f32); MAX_PLAYERS],
     /// When each pan last moved: it eases by time, not by frames drawn.
     pan_updated_at: [Option<std::time::Instant>; MAX_PLAYERS],
+    ui: KeptUi,
+}
+
+/// The interface as it was last drawn. It has a rate of its own (the option
+/// `uiRenderFPS`): the frames in between show it again, without asking every
+/// window how it is.
+#[derive(Default)]
+struct KeptUi {
+    cmds: Vec<pz_render::DrawCmd>,
+    /// When it was drawn and when the last frame was, in milliseconds.
+    drawn_at: i64,
+    frame_at: i64,
+    size: (i32, i32),
+}
+
+/// How often the interface is drawn while the processor does not keep up.
+const BUSY_UI_FPS: i32 = 30;
+
+impl KeptUi {
+    /// A new frame at `now`, on a window of `size`. Whether the interface is
+    /// to be drawn, and whether the next frame may show it again.
+    fn frame(&mut self, now: i64, fps: i32, size: (i32, i32), pressed: bool) -> (bool, bool) {
+        let nearly = 900 / i64::from(fps.max(1));
+        let often = (0..nearly).contains(&(now - self.frame_at));
+        self.frame_at = now;
+        let kept = often && !pressed && !self.cmds.is_empty() && self.size == size && (0..nearly).contains(&(now - self.drawn_at));
+        if !kept {
+            (self.drawn_at, self.size) = (now, size);
+        }
+        (!kept, often)
+    }
 }
 
 /// `SoundManager.instance.setMusicState(name)`.
@@ -514,9 +545,34 @@ impl IngameState {
 
     /// `renderframeui()`.
     fn renderframeui(&mut self, cx: &mut StateCx<'_>, out: &mut DrawList) {
+        // The words over the heads move with the world.
+        pz_lua_api::bind_text::draw_text_from_game_world();
+        pz_ui::with_ui(|m| m.sprite.lower_into(out));
+        pz_ui::with_ui(|m| m.sprite.clear());
+        let (fps, size) = {
+            let core = pz_lua_api::bind_core::shared_core();
+            let core = core.borrow();
+            (core.get_option_ui_render_fps(), (core.width, core.height))
+        };
+        let fps = if crate::effort::short_of_time() > 0.5 { fps.min(BUSY_UI_FPS) } else { fps };
+        // While something is dragged or pressed it follows the mouse.
+        let pressed = pz_input::with_input(|i| i.buttons_down.iter().any(|b| *b));
+        let (due, often) = self.ui.frame(pz_ui::manager::now_ms(), fps, size, pressed);
+        if !due {
+            out.cmds.extend(self.ui.cmds.iter().cloned());
+            return;
+        }
+        let from = out.cmds.len();
+        self.draw_ui(cx, out);
+        self.ui.cmds.clear();
+        if often {
+            self.ui.cmds.extend(out.cmds[from..].iter().cloned());
+        }
+    }
+
+    fn draw_ui(&mut self, cx: &mut StateCx<'_>, out: &mut DrawList) {
         // Clear previous UI frame's area highlights before the new UI pass queues them.
         pz_lua_api::bind_area_highlights::clear();
-        pz_lua_api::bind_text::draw_text_from_game_world();
         // TODO(port): `SkyBox.draw`.
         IsoWorld::with_zombies_at_hand(cx.world.as_mut(), || pz_ui::UIManager::render(&mut cx.lua.thread));
         let all_asleep = {
@@ -582,6 +638,7 @@ impl GameState for IngameState {
             if let Err(error) = w.activate_streamed_chunks(cx.lua) {
                 w.errors.push(error);
             }
+            w.fill_new_chunks(cx.lua, None);
             w.hand_off_events();
             w.process_pending_vehicle_chunks(cx.lua);
             w.load_vehicles_in_meta(cx.lua);

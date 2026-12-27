@@ -1047,6 +1047,8 @@ fn gizmo_value(g: Option<GizmoRef>) -> Value {
     let Some(g) = g else { return Value::Nil };
     OBJECTS.with(|o| {
         let mut o = o.borrow_mut();
+        // The value itself holds one: with no other, the scene let it go.
+        o.retain(|(w, _)| w.strong_count() > 1);
         if let Some((_, v)) = o
             .iter()
             .find(|(w, _)| w.upgrade().is_some_and(|x| Rc::ptr_eq(&x, &g)))

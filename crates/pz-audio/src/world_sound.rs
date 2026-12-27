@@ -164,6 +164,9 @@ pub struct Listener {
     pub sound_source_target: Option<u64>,
     /// `IsoAnimal.isWild()`.
     pub wild: bool,
+    /// How many frames ago it last listened. It hears what sounded since,
+    /// and what still sounds.
+    pub waited: i32,
 }
 
 /// The listener's current square.
@@ -213,7 +216,13 @@ pub struct WorldSoundManager {
     pub sound_list: Vec<SoundId>,
     /// `IsoChunk.soundList` of each loaded chunk the manager has touched.
     chunk_lists: HashMap<(i32, i32), Vec<SoundId>>,
+    /// The most frames a [`Listener`] goes without listening: a sound that
+    /// is over is kept that long for them. Up to [`LIFE`] changes nothing.
+    pub longest_wait: i32,
 }
+
+/// `WorldSound.life` of a new one: the frames it lasts.
+const LIFE: i32 = 16;
 
 impl WorldSoundManager {
     pub fn new() -> Self {
@@ -306,7 +315,7 @@ impl WorldSoundManager {
     ) {
         self.pool[i] = WorldSound {
             source,
-            life: 16,
+            life: LIFE,
             radius,
             stress_humans: f & flags::STRESS_HUMANS != 0,
             stress_zombies: f & flags::STRESS_ZOMBIES != 0,
@@ -554,6 +563,11 @@ impl WorldSoundManager {
         }
     }
 
+    /// Whether `s` still sounds for `l`, or for anybody.
+    fn sounds(s: &WorldSound, l: Option<&Listener>) -> bool {
+        s.life >= LIFE - l.map_or(LIFE, |l| l.waited.max(LIFE))
+    }
+
     /// `getSoundZomb(zombie)`.
     pub fn get_sound_zomb(&self, world: &dyn SoundWorld, zombie: &Listener) -> Option<SoundId> {
         let target = zombie.sound_source_target?;
@@ -562,7 +576,7 @@ impl WorldSoundManager {
         }
         self.list_for(world, Some(zombie)).iter().copied().find(|id| {
             let s = &self.pool[id.0];
-            s.source.map(|src| src.id) == Some(target) && s.stress_zombies
+            s.source.map(|src| src.id) == Some(target) && s.stress_zombies && Self::sounds(s, Some(zombie))
         })
     }
 
@@ -575,7 +589,7 @@ impl WorldSoundManager {
         let mut loudest_volume = 0.0f32;
         for &id in self.list_for(world, Some(animal)) {
             let s = &self.pool[id.0];
-            if !s.stress_humans && !s.stress_animals {
+            if !s.stress_humans && !s.stress_animals || !Self::sounds(s, Some(animal)) {
                 continue;
             }
             let d = dist_sq(
@@ -640,7 +654,7 @@ impl WorldSoundManager {
         let mult = Self::zombie_hearing_multiplier(zombie);
         for &id in self.list_for(world, zombie) {
             let s = &self.pool[id.0];
-            if !s.stress_zombies || s.radius == 0 {
+            if !s.stress_zombies || s.radius == 0 || !Self::sounds(s, zombie) {
                 continue;
             }
             let d = dist_sq(
@@ -752,7 +766,7 @@ impl WorldSoundManager {
         let mut ret = 0.0f32;
         for id in &self.sound_list {
             let s = &self.pool[id.0];
-            if !s.stress_humans || s.radius == 0 {
+            if !s.stress_humans || s.radius == 0 || !Self::sounds(s, None) {
                 continue;
             }
             let dist = (s.x as f32 - x as f32).abs() + (s.y as f32 - y as f32).abs();
@@ -772,18 +786,20 @@ impl WorldSoundManager {
         world: &dyn SoundWorld,
         active_chunks: impl IntoIterator<Item = (i32, i32)>,
     ) {
+        // Nothing is left of a sound this many frames after its end.
+        let over = -(self.longest_wait - LIFE).max(0);
         if !world.is_server() {
             for c in active_chunks {
                 if let Some(list) = self.chunk_lists.get_mut(&c) {
                     let pool = &self.pool;
-                    list.retain(|id| pool[id.0].life > 0);
+                    list.retain(|id| pool[id.0].life > over);
                 }
             }
         }
         let mut n = 0;
         while n < self.sound_list.len() {
             let id = self.sound_list[n];
-            if self.pool[id.0].life <= 0 {
+            if self.pool[id.0].life <= over {
                 self.sound_list.remove(n);
                 self.release(id.0);
                 continue;
@@ -859,6 +875,7 @@ mod tests {
             hearing_scale: 1.0,
             sound_source_target: None,
             wild: false,
+            waited: 1,
         }
     }
 
@@ -980,6 +997,24 @@ mod tests {
         assert!(m.chunk_sounds(1, 1).is_empty());
         // Released sounds are reused.
         assert_eq!(m.add_sound(&mut w, None, 5, 5, 0, 5, 10), Some(id));
+    }
+
+    /// One that listens every hundred frames hears a shot too, once; one
+    /// that listens in every frame, for as long as always.
+    #[test]
+    fn who_listens_seldom_hears_what_it_missed() {
+        let mut w = TestWorld::default();
+        let mut m = WorldSoundManager { longest_wait: 100, ..Default::default() };
+        m.add_sound_flags(&mut w, None, 0, 0, 0, 50, 50, 0.0, 1.0, flags::STRESS_ZOMBIES).unwrap();
+        let often = zombie(5.0, 5.0);
+        let seldom = Listener { waited: 100, ..zombie(5.0, 5.0) };
+        let hears = |m: &WorldSoundManager, l: &Listener| m.get_biggest_sound_zomb(&TestWorld::default(), 5, 5, 0, true, Some(l)).sound.is_some();
+        for frame in 0..150 {
+            assert_eq!(hears(&m, &often), frame <= 16, "{frame}");
+            assert_eq!(hears(&m, &seldom), frame <= 100, "{frame}");
+            m.update(&w, [(0, 0), (-1, 0), (0, -1), (-1, -1)]);
+        }
+        assert!(m.sound_list.is_empty());
     }
 
     #[test]

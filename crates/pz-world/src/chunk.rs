@@ -800,6 +800,13 @@ impl IsoChunk {
     pub fn get_grid_square_mut(&mut self, x: i32, y: i32, z: i32) -> Option<SquareRef> {
         self.get_grid_square(x, y, z)
     }
+    /// Whether there is a square there, without going to it.
+    pub fn has_grid_square(&self, x: i32, y: i32, z: i32) -> bool {
+        (0..8).contains(&x)
+            && (0..8).contains(&y)
+            && (self.min_level..=self.max_level).contains(&z)
+            && self.squares[(z - self.min_level) as usize][(y * 8 + x) as usize].is_some()
+    }
     /// Move whole square slots from a terminally retired chunk to its host's
     /// retry queue. Only call after its last possible save. The square bodies
     /// are never borrowed, cleared or reset by this ownership transfer.
@@ -1388,6 +1395,12 @@ impl IsoCell {
         self.chunks
             .get(&(wx, wy))?
             .get_grid_square(x - wx * 8, y - wy * 8, z)
+    }
+
+    /// Whether [`Self::get_grid_square`] finds one.
+    pub fn has_grid_square(&self, x: i32, y: i32, z: i32) -> bool {
+        let (wx, wy) = (x.div_euclid(8), y.div_euclid(8));
+        self.chunks.get(&(wx, wy)).is_some_and(|c| c.has_grid_square(x - wx * 8, y - wy * 8, z))
     }
 }
 

@@ -9,10 +9,10 @@
 //! `getHeadSquare()` is only set while a zombie climbs through a window and
 //! is not ported, so `couldSeeHeadSquare` and `canSeeHeadSquare` are false.
 
-use std::collections::HashSet;
-
+use rustc_hash::FxHashSet;
 use pz_scripts::{ScriptManager, ScriptResult};
 
+use crate::character::spot::InSight;
 use crate::character::state::StateCx;
 use crate::character::states::ids;
 use crate::character::zombie::math::{distance_manhatten, distance_to, distance_to_squared, fastfloor};
@@ -60,16 +60,20 @@ impl<I: 'static> GameCharacter<I> {
         let view_dist = cx.ctx.view_dist();
         let (sm, chars) = (cx.sm, cx.chars);
         let Some(p) = cx.world.character_mut(viewer) else { return Ok(false) };
-        let p: &GameCharacter<I> = p;
         let dist = dist_to_proper(self.vars.x, self.vars.y, p.vars.x, p.vars.y);
         if dist > view_dist {
             return Ok(false);
         }
+        // Most of a horde is where nobody looks: that is all for them.
+        let (mut can_see, could_see) = cx.world.square_sees(my_sq, index);
+        if !can_see && !could_see {
+            return Ok(false);
+        }
+        let Some(p) = cx.world.character_mut(viewer) else { return Ok(false) };
+        let p: &GameCharacter<I> = p;
         let range = p.detection_range(sm, chars)?;
         let p_sq = p.current_square_xyz();
         let mut dot = p.dot_with_forward_direction(self.vars.x, self.vars.y);
-        let could_see = cx.world.square_could_see(my_sq, index);
-        let mut can_see = cx.world.square_can_see(my_sq, index);
         if !can_see && could_see {
             can_see = dist < range;
         }
@@ -122,6 +126,13 @@ struct Counts {
     nearby_not_moving: i32,
 }
 
+/// The ones farther than this, in squares, take turns to notice the player
+/// when there are more than [`AT_ONCE`] of them.
+const FAR: f32 = 12.0;
+/// How many of them a frame, and the most frames between two turns of one.
+const AT_ONCE: usize = 100;
+const LONGEST: u32 = 8;
+
 /// `IsoPlayer.updateLOS()` for the local player `id`, which the world's
 /// character list holds while this runs, so that `TestZombieSpotPlayer`'s
 /// `zombie.spotted(player)` reaches it. `IsoPlayer.update` runs it after
@@ -148,7 +159,9 @@ pub fn update_player_los<I: 'static>(id: i32, cx: &mut StateCx<'_, I>) -> Script
     let ghost = p.is_ghost_mode(ctx);
     let range = p.detection_range(sm, chars)?;
     // Membership only: a horde makes the list long.
-    let mut last_spotted: HashSet<i32> = p.player.last_spotted.iter().copied().collect();
+    let mut last_spotted: FxHashSet<i32> = p.player.last_spotted.iter().copied().collect();
+    p.player.notice_turn = p.player.notice_turn.wrapping_add(1);
+    let turn = p.player.notice_turn;
     let mut closest = p.player.closest_zombie;
     let player_room = cx.world.square_room(p_sq);
     let mut n = Counts::default();
@@ -158,27 +171,58 @@ pub fn update_player_los<I: 'static>(id: i32, cx: &mut StateCx<'_, I>) -> Script
     // vehicles are skipped), without those on a square the player neither
     // sees nor could see: nothing below is for them.
     let in_sight = cx.world.characters_in_sight(index);
-    for (i, &oid) in in_sight.iter().enumerate() {
-        cx.world.expect(in_sight.get(i + 2).copied(), in_sight.get(i + 5).copied());
+    let far = |o: &InSight| o.zombie && distance_to(o.x, o.y, px, py) >= FAR;
+    // Of a horde in sight each of the ones far away notices the player
+    // every few frames, all those frames at once: as likely as before.
+    let turns = if ctx.advance_frames(1.0) {
+        (in_sight.iter().filter(|o| far(o)).count().div_ceil(AT_ONCE) as u32).clamp(1, LONGEST)
+    } else {
+        1
+    };
+    let waits = |o: &InSight| turns > 1 && far(o) && (o.id as u32).wrapping_add(turn) % turns != 0;
+    let mut soon = in_sight.iter().filter(|o| !waits(o)).map(|o| o.id).skip(2);
+    let mut later = in_sight.iter().filter(|o| !waits(o)).map(|o| o.id).skip(5);
+    for o in &in_sight {
+        let oid = o.id;
+        let (ox, oy, oz) = (o.x, o.y, o.z);
+        let (can_see, could_see) = (o.can, o.could);
+        let zombie = o.zombie;
+        if waits(o) {
+            // What follows for one that is not close.
+            if !asleep && can_see && o.visible {
+                n.seen_zombie = true;
+                n.music_visible += 1;
+                if o.target == Some(id) {
+                    if o.moving {
+                        n.distant_moving += 1;
+                    } else {
+                        n.distant_not_moving += 1;
+                    }
+                }
+                spotted.push((oid, true));
+            }
+            if (!asleep && can_see || could_see) && !o.on_floor {
+                closest = closest.min(distance_manhatten(ox, oy, px, py));
+            }
+            continue;
+        }
+        cx.world.expect(soon.next(), later.next());
         if oid == id {
             spotted.push((id, false));
             continue;
         }
-        let Some(o) = cx.world.character_mut(oid) else { continue };
-        let (ox, oy, oz) = (o.vars.x, o.vars.y, o.vars.z);
         let dist = distance_to(ox, oy, px, py);
-        let Some(o_sq) = o.current_square_xyz() else { continue };
+        let Some(o_sq) = o.square() else { continue };
         // isSeeEveryone(): the debug option is off.
-        let zombie = o.is_zombie();
-        if zombie && o.zombie.is_reanimated_for_grapple_only() {
+        if zombie && cx.world.character_mut(oid).is_none_or(|o| o.zombie.is_reanimated_for_grapple_only()) {
             continue;
         }
         // A client's invisible characters: network.
-        let (can_see, could_see) = cx.world.square_sees(o_sq, index);
+        let frames = if turns > 1 && far(o) { turns as f32 } else { 1.0 };
         // ServerOptions.hidePlayersBehindYou is true by default, so a
         // player is tested like the others.
         if !asleep && (can_see || dist < range && could_see) {
-            test_zombie_spot_player(id, (px, py), oid, &mut closest, cx)?;
+            test_zombie_spot_player(id, (px, py), oid, frames, &mut closest, cx)?;
             let on_stairs = cx.world.square(o_sq.0, o_sq.1, o_sq.2).is_some_and(|s| s.has_stairs);
             let o_room = cx.world.square_room(o_sq);
             let Some(o) = cx.world.character_mut(oid) else { continue };
@@ -220,7 +264,7 @@ pub fn update_player_los<I: 'static>(id: i32, cx: &mut StateCx<'_, I>) -> Script
                 n.visible += 2;
             }
         } else if could_see {
-            test_zombie_spot_player(id, (px, py), oid, &mut closest, cx)?;
+            test_zombie_spot_player(id, (px, py), oid, frames, &mut closest, cx)?;
         }
     }
     let Some(p) = cx.world.character_mut(id) else { return Ok(()) };
@@ -280,16 +324,23 @@ pub fn update_player_los<I: 'static>(id: i32, cx: &mut StateCx<'_, I>) -> Script
 
 /// `TestZombieSpotPlayer(o)` (not on a server): `o.spotted(player,
 /// false)`, which only a zombie does something for, then the closest
-/// standing zombie by `DistTo`.
+/// standing zombie by `DistTo`. It has not looked for `frames` frames.
 fn test_zombie_spot_player<I: 'static>(
     player: i32,
     (px, py): (f32, f32),
     o: i32,
+    frames: f32,
     closest: &mut f32,
     cx: &mut StateCx<'_, I>,
 ) -> ScriptResult {
     let Some(mut z) = cx.world.take_character(o) else { return Ok(()) };
+    if frames != 1.0 {
+        cx.ctx.advance_frames(frames);
+    }
     let spotted = if z.is_zombie() { z.spotted(player, false, cx).map(|_| ()) } else { Ok(()) };
+    if frames != 1.0 {
+        cx.ctx.advance_frames(1.0);
+    }
     let (zombie, x, y, on_floor) = (z.is_zombie(), z.vars.x, z.vars.y, z.vars.on_floor);
     cx.world.put_character(z);
     spotted?;

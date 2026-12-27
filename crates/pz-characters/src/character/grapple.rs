@@ -11,10 +11,15 @@ use std::rc::Rc;
 /// Value-like zombie state with an explicit shared view for the actual
 /// grapple endpoint. Cloning ZombieFields must copy its value, not alias it.
 #[derive(Debug, Default)]
-pub(crate) struct ZombieFlag(Rc<Cell<bool>>);
+pub(crate) struct ZombieFlag {
+    /// Only this writes: the value is here too, where every zombie looks on
+    /// every turn.
+    value: Cell<bool>,
+    shared: Rc<Cell<bool>>,
+}
 impl Clone for ZombieFlag {
     fn clone(&self) -> Self {
-        Self(Rc::new(Cell::new(self.get())))
+        Self { value: self.value.clone(), shared: Rc::new(Cell::new(self.get())) }
     }
 }
 impl PartialEq for ZombieFlag {
@@ -24,13 +29,14 @@ impl PartialEq for ZombieFlag {
 }
 impl ZombieFlag {
     pub(crate) fn get(&self) -> bool {
-        self.0.get()
+        self.value.get()
     }
     pub(crate) fn set(&self, value: bool) {
-        self.0.set(value);
+        self.value.set(value);
+        self.shared.set(value);
     }
     pub(super) fn shared(&self) -> Rc<Cell<bool>> {
-        self.0.clone()
+        self.shared.clone()
     }
 }
 

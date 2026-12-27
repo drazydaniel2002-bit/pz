@@ -111,7 +111,7 @@ impl std::error::Error for FontError {}
 #[derive(Debug, Default)]
 pub struct AngelCodeFont {
     /// Indexed by UTF-16 code unit, `max id + 1` long.
-    pub chars: Vec<Option<CharDef>>,
+    pub chars: Vec<Option<Box<CharDef>>>,
     line_height: i32,
     font_image: Option<Texture>,
     pages: HashMap<i16, Texture>,
@@ -299,7 +299,7 @@ impl AngelCodeFont {
         self.chars = vec![None; max_char as usize + 1];
         for def in char_defs {
             let id = def.id as usize;
-            self.chars[id] = Some(def);
+            self.chars[id] = Some(def.into());
         }
         for (key, values) in kerning {
             let def = usize::try_from(key)
@@ -380,7 +380,7 @@ impl AngelCodeFont {
     }
 
     fn char_def(&self, id: u16) -> Option<&CharDef> {
-        self.chars.get(id as usize).and_then(Option::as_ref)
+        self.chars.get(id as usize)?.as_deref()
     }
 
     /// `getLineHeight()`: the tallest `height + yoffset` of any non-space
@@ -546,7 +546,7 @@ impl AngelCodeFont {
             }
             // The original indexes chars['?'] unchecked; a font with fewer
             // than 64 glyph slots would throw there instead of skipping.
-            let Some(def) = self.chars.get(id).and_then(Option::as_ref) else {
+            let Some(def) = self.chars.get(id).and_then(Option::as_deref) else {
                 continue;
             };
             if let Some(l) = last {

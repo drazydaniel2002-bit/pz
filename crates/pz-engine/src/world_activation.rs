@@ -81,7 +81,75 @@ fn furnish(object: &pz_world::IsoObjectRef, ctx: Option<&dyn pz_entity::EntityCo
     }
 }
 
+/// A chunk new on the map whose furniture has no loot yet.
+pub(crate) struct Unfilled {
+    chunk: (i32, i32),
+    /// How many of its squares have it, levels then x then y.
+    done: i32,
+}
+
+/// A chunk this near a player gets its loot at once.
+const FILL_NOW: i32 = 3;
+
 impl IsoWorld {
+    /// This frame's share of the loot of the chunks that came to the edge of
+    /// the map. A block of flats has so much furniture that filling it in one
+    /// go shows as a jerk; one that a player could get to does not wait.
+    pub(crate) fn fill_new_chunks_in_time(&mut self, lua: &mut LuaManager) {
+        if self.unfilled.is_empty() {
+            return;
+        }
+        let players: Vec<(i32, i32)> = crate::world_update::local_players()
+            .into_iter()
+            .flatten()
+            .map(|p| {
+                let v = &p.borrow().vars;
+                let chunk = |c: f32| (c as i32).div_euclid(pz_world::chunk::CHUNK_WIDTH);
+                (chunk(v.x), chunk(v.y))
+            })
+            .collect();
+        let near = |u: &Unfilled| {
+            players.iter().any(|p| (p.0 - u.chunk.0).abs() <= FILL_NOW && (p.1 - u.chunk.1).abs() <= FILL_NOW)
+        };
+        // Those that cannot wait go first, and all the squares of them.
+        self.unfilled.make_contiguous().sort_by_key(|u| !near(u));
+        let now = self.unfilled.iter().take_while(|u| near(u)).count();
+        if now > 0 {
+            let later = self.unfilled.split_off(now);
+            self.fill_new_chunks(lua, None);
+            self.unfilled = later;
+        }
+        let time = 1.0 + 0.15 * self.unfilled.len() as f64;
+        self.fill_new_chunks(lua, Some(std::time::Duration::from_secs_f64(time / 1000.0)));
+    }
+
+    /// `loadGridSquareIfNeeded` for the squares of the chunks that wait for
+    /// it, until `time` is over.
+    pub(crate) fn fill_new_chunks(&mut self, lua: &mut LuaManager, time: Option<std::time::Duration>) {
+        let start = std::time::Instant::now();
+        while let Some(next) = self.unfilled.front_mut() {
+            let (wx, wy) = next.chunk;
+            // One that has left the map gets it when it comes back.
+            let levels = with_world(|w| {
+                let chunk = w.cell.as_ref()?.chunks.get(&(wx, wy))?;
+                Some((chunk.min_level, chunk.max_level))
+            });
+            let w = pz_world::chunk::CHUNK_WIDTH;
+            let Some(z) = levels.map(|(min, max)| (min + next.done / (w * w), max)).filter(|(z, max)| z <= max).map(|l| l.0) else {
+                self.unfilled.pop_front();
+                continue;
+            };
+            let (x, y) = (wx * w + next.done / w % w, wy * w + next.done % w);
+            next.done += 1;
+            if let Err(e) = pz_lua_api::bind_item_picker::load_gridsquare(&mut lua.thread, x, y, z) {
+                eprintln!("LoadGridsquare {x},{y},{z}: {e}");
+            }
+            if time.is_some_and(|time| start.elapsed() >= time) {
+                break;
+            }
+        }
+    }
+
     /// Drain prepared chunks before subsequent world observers. No arbitrary
     /// callback is invoked inside with_stream or the WORLD/sprite guards.
     pub(crate) fn activate_streamed_chunks(&mut self, lua: &mut LuaManager) -> Result<(), String> {
@@ -389,29 +457,9 @@ impl IsoWorld {
                             // each square, levels then x then y; it logs an
                             // exception and goes on.
                             let (wx, wy) = (cursor.wx, cursor.wy);
-                            let levels = with_world(|w| {
-                                let chunk = w.cell.as_ref()?.chunks.get(&(wx, wy))?;
-                                Some((chunk.min_level, chunk.max_level))
-                            });
-                            if let Some((min, max)) = levels {
-                                let w = pz_world::chunk::CHUNK_WIDTH;
-                                for z in min..=max {
-                                    for x in 0..w {
-                                        for y in 0..w {
-                                            let (x, y) = (wx * w + x, wy * w + y);
-                                            if let Err(e) =
-                                                pz_lua_api::bind_item_picker::load_gridsquare(
-                                                    &mut lua.thread,
-                                                    x,
-                                                    y,
-                                                    z,
-                                                )
-                                            {
-                                                eprintln!("LoadGridsquare {x},{y},{z}: {e}");
-                                            }
-                                        }
-                                    }
-                                }
+                            self.unfilled.push_back(Unfilled { chunk: (wx, wy), done: 0 });
+                            if self.streamer_time.is_none() {
+                                self.fill_new_chunks(lua, None);
                             }
                             self.with_stream(|streamer, cell, ctx| {
                                 streamer.process_next_pending_load_grid_square(cell, ctx)

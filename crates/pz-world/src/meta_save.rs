@@ -139,6 +139,7 @@ impl MetaCells {
 
     /// `savePart(output, 0, …)`: always the current version.
     pub fn write(&self, out: &mut Vec<u8>) {
+        out.reserve(24 + self.cells.iter().map(|(rooms, buildings)| 8 + rooms.len() * 10 + buildings.len() * 23).sum::<usize>());
         out.extend_from_slice(&MAGIC);
         out.put_i32(WORLD_VERSION);
         out.put_i32(self.min_x);
@@ -249,6 +250,8 @@ impl IsoMetaGrid {
                 let mut rooms = Vec::new();
                 let mut buildings = Vec::new();
                 if let Some(cell) = self.get_cell(x, y).filter(|c| c.info.is_some()) {
+                    rooms.reserve_exact(cell.room_list.len());
+                    buildings.reserve_exact(cell.buildings.len());
                     for idx in &cell.room_list {
                         let r = &self.room_defs[idx.0 as usize];
                         if r.user_defined {

@@ -16,14 +16,20 @@ struct Spent {
 const LONG: f64 = 200.0;
 /// How many of them are told.
 const TOLD: u32 = 200;
+/// Frames that show as a jerk at 30 and at 20 pictures a second.
+const JERKS: [f64; 2] = [33.4, 50.0];
 
 thread_local! {
     static ON: Cell<bool> = const { Cell::new(false) };
     /// What the parts inside the running one have taken.
     static INSIDE: Cell<f64> = const { Cell::new(0.0) };
     static LONG_ONES: Cell<u32> = const { Cell::new(0) };
+    /// How many took longer than each of [`JERKS`], and the longest.
+    static JERKY: Cell<([u32; 2], f64)> = const { Cell::new(([0; 2], 0.0)) };
     static BEGUN: Cell<Option<Instant>> = const { Cell::new(None) };
     static SPENT: RefCell<(u32, Vec<Spent>)> = const { RefCell::new((0, Vec::new())) };
+    /// How many of each thing there were, over all the frames.
+    static COUNTED: RefCell<Vec<(&'static str, u64)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Starts counting, from nothing.
@@ -31,8 +37,24 @@ pub fn start() {
     ON.set(true);
     INSIDE.set(0.0);
     LONG_ONES.set(0);
+    JERKY.set(([0; 2], 0.0));
     BEGUN.set(Some(Instant::now()));
     SPENT.with(|s| *s.borrow_mut() = (0, Vec::new()));
+    COUNTED.with(|c| c.borrow_mut().clear());
+}
+
+/// This frame had `n` of the things called `name`.
+pub fn count(name: &'static str, n: usize) {
+    if !ON.get() || n == 0 {
+        return;
+    }
+    COUNTED.with(|c| {
+        let c = &mut *c.borrow_mut();
+        match c.iter_mut().find(|(k, _)| *k == name) {
+            Some((_, sum)) => *sum += n as u64,
+            None => c.push((name, n as u64)),
+        }
+    });
 }
 
 /// The frame ended. One that kept the player waiting is told, with the parts
@@ -42,6 +64,9 @@ pub fn end_of_frame() {
     let line = SPENT.with(|s| {
         let parts = &mut s.borrow_mut().1;
         let total: f64 = parts.iter().map(|p| p.now).sum();
+        let (mut jerky, worst) = JERKY.get();
+        jerky.iter_mut().zip(JERKS).for_each(|(n, at)| *n += u32::from(total > at));
+        JERKY.set((jerky, worst.max(total)));
         let mut line = None;
         if total >= LONG && LONG_ONES.get() < TOLD {
             LONG_ONES.set(LONG_ONES.get() + 1);
@@ -104,7 +129,11 @@ pub fn summary() -> Option<String> {
             .filter(|p| p.ms / each >= 0.005 || p.worst >= 5.0)
             .map(|p| format!("{} {:.2} ({:.1})", p.name, p.ms / each, p.worst))
             .collect();
-        Some(format!("{total:.2} ms per frame in {frames} frames: {}", list.join(", ")))
+        let counted: Vec<String> =
+            COUNTED.with(|c| c.borrow().iter().map(|(name, n)| format!("{name} {:.0}", *n as f64 / each)).collect());
+        let counted = if counted.is_empty() { String::new() } else { format!("; {}", counted.join(", ")) };
+        let ([slow, slower], worst) = JERKY.get();
+        Some(format!("{total:.2} ms per frame in {frames} frames ({slow} over 33 ms, {slower} over 50, the longest {worst:.0}): {}{counted}", list.join(", ")))
     })
 }
 
@@ -120,9 +149,11 @@ mod tests {
             wait(4);
             of("dentro", || wait(30));
         });
+        count("zombis", 30);
         frame();
         let told = summary().expect("one frame went by");
         assert!(told.find("dentro") < told.find("fuera"), "{told}");
+        assert!(told.ends_with("; zombis 30"), "{told}");
         ON.set(false);
         of("nada", || ());
         assert!(!summary().unwrap_or_default().contains("nada"));

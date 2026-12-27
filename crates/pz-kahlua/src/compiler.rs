@@ -463,7 +463,7 @@ impl LexState {
     }
 
     fn newstring(bytes: &[u8]) -> Rc<str> {
-        Rc::from(String::from_utf8_lossy(bytes).as_ref())
+        crate::value::name(&String::from_utf8_lossy(bytes))
     }
 
     fn inclinenumber(&mut self) -> R<()> {

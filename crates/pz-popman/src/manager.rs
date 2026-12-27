@@ -353,6 +353,10 @@ pub trait PopulationHost {
     fn die(&mut self, z: Self::Zombie);
     /// `removeFromWorld(); removeFromSquare()`.
     fn remove_zombie(&mut self, z: Self::Zombie);
+    /// [`Self::remove_zombie`] for each of them.
+    fn remove_zombies(&mut self, zombies: &[Self::Zombie]) {
+        zombies.iter().for_each(|z| self.remove_zombie(*z));
+    }
 }
 
 /// `ChooseGameInfo.SpawnOrigin`.
@@ -576,6 +580,7 @@ impl<H: Copy + Eq> ZombiePopulationManager<H> {
             return;
         }
         self.library.tell(move |n| n.n_load_chunk(wx, wy, false));
+        let mut leave = Vec::with_capacity(zombies.len());
         for cz in zombies {
             let z = &cz.info;
             if z.reanimated_player {
@@ -592,8 +597,9 @@ impl<H: Copy + Eq> ZombiePopulationManager<H> {
                 (INVALID_PATH_XY, INVALID_PATH_XY)
             };
             self.add_zombie(z, state, (px, py));
-            host.remove_zombie(z.handle);
+            leave.push(z.handle);
         }
+        host.remove_zombies(&leave);
         self.new_chunks.remove(&(wy << 16 | wx));
     }
 

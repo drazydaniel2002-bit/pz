@@ -136,6 +136,16 @@ pub struct NewGameSetup {
     pub seed: String,
 }
 
+/// See [`IsoWorld::hot_saved`].
+#[derive(Default)]
+pub(crate) struct HotSaved {
+    pub at: Option<std::time::Instant>,
+    /// The rooms and zones of the whole map.
+    pub map_at: Option<std::time::Instant>,
+    /// Chunks have been written since.
+    pub wanted: bool,
+}
+
 /// `IsoWorld.instance` and the world singletons `IsoWorld.init` creates.
 pub struct IsoWorld {
     pub game_dir: PathBuf,
@@ -191,6 +201,10 @@ pub struct IsoWorld {
     /// The thread that writes the chunks and the hot save (`None`: the game
     /// waits for the disk).
     pub(crate) files: Option<std::sync::Arc<pz_jobs::files::Files>>,
+    /// The chunks whose furniture waits for its loot.
+    pub(crate) unfilled: std::collections::VecDeque<crate::world_activation::Unfilled>,
+    /// When the world's other files were last saved with the chunks.
+    pub(crate) hot_saved: HotSaved,
     /// A failed native activation stops subsequent handoffs and retains the
     /// actual cursor/receiver for diagnostics and an explicit load abort.
     pub failed_chunk_activation:
@@ -409,6 +423,8 @@ impl IsoWorld {
             streamer: None,
             streamer_time: crate::world_update::STREAMER_TIME_PER_FRAME,
             files: None,
+            unfilled: Default::default(),
+            hot_saved: HotSaved::default(),
             failed_chunk_activation: None,
             meta_world: MetaWorld::default(),
             spawned_zones: SpawnedZombieZones::default(),
@@ -886,6 +902,12 @@ impl IsoWorld {
                 Some(SquareLighting { light_level: light.light_level_value(), mean: light.light_mean(), vis: light.vis })
             },
         )));
+        let render = Rc::downgrade(&self.render);
+        pz_lua_api::bind_world::square_queries::install_sight(Some(Box::new(move |player| {
+            let render = render.upgrade()?;
+            let render = render.try_borrow().ok()?;
+            render.as_ref()?.lighting.sight(player)
+        })));
         // `ItemPickerJava.Parse()` (with `InitSandboxLootSettings()`,
         // which the original runs a few steps later from the same
         // options).

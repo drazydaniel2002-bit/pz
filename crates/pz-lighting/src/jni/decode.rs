@@ -372,6 +372,8 @@ pub struct ChunkLevelLight {
     /// World level.
     pub z: i32,
     pub squares: Vec<SquareLight>,
+    /// The squares the player can see and could see, bit `x + y * 8`.
+    pub in_sight: (u64, u64),
 }
 
 /// What [`ChunkLevelLight::refresh`] found.
@@ -389,7 +391,7 @@ pub struct LevelRefresh {
 
 impl ChunkLevelLight {
     pub fn new(wx: i32, wy: i32, z: i32) -> ChunkLevelLight {
-        ChunkLevelLight { wx, wy, z, squares: vec![SquareLight::default(); 64] }
+        ChunkLevelLight { wx, wy, z, squares: vec![SquareLight::default(); 64], in_sight: (0, 0) }
     }
 
     /// Runs [`SquareLight::update_fbo`] for every square that `exists`.
@@ -417,6 +419,11 @@ impl ChunkLevelLight {
             if r.first_seen {
                 out.first_seen.push(i);
             }
+        }
+        self.in_sight = (0, 0);
+        for (i, s) in self.squares.iter().enumerate() {
+            self.in_sight.0 |= u64::from(s.can_see()) << i;
+            self.in_sight.1 |= u64::from(s.could_see()) << i;
         }
         Ok(out)
     }

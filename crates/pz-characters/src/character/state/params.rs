@@ -3,7 +3,6 @@
 //! `IsoGameCharacter.getStateMachineParams(stateClass)`).
 
 use std::any::Any;
-use rustc_hash::FxHashMap;
 
 use super::StateId;
 
@@ -39,7 +38,14 @@ impl<T: Clone + 'static> Param<T> {
     /// `get(owner, defaultSupplier)`.
     pub fn get_or(&self, params: &mut StateParams, default: impl FnOnce() -> T) -> T {
         let map = params.map_mut(self.state);
-        let v = map.entry(self.name).or_insert_with(|| Box::new(default()));
+        let at = match map.position(self.name) {
+            Some(at) => at,
+            None => {
+                map.0.push((self.name, Box::new(default())));
+                map.0.len() - 1
+            }
+        };
+        let v = &mut map.0[at].1;
         match v.downcast_ref::<T>() {
             Some(t) => t.clone(),
             // A value of another type under the same name: the original's
@@ -54,56 +60,96 @@ impl<T: Clone + 'static> Param<T> {
 
     /// The stored value without storing the default.
     pub fn peek(&self, params: &StateParams) -> Option<T> {
-        params.maps.get(&self.state)?.get(self.name)?.downcast_ref::<T>().cloned()
+        let map = params.map(self.state)?;
+        map.0[map.position(self.name)?].1.downcast_ref::<T>().cloned()
     }
 
     /// `set(owner, value)`.
     pub fn set(&self, params: &mut StateParams, v: T) {
-        params.map_mut(self.state).insert(self.name, Box::new(v));
+        let map = params.map_mut(self.state);
+        match map.position(self.name) {
+            // Over the last one when it can: most are set on every turn.
+            Some(at) => match map.0[at].1.downcast_mut::<T>() {
+                Some(old) => *old = v,
+                None => map.0[at].1 = Box::new(v),
+            },
+            None => map.0.push((self.name, Box::new(v))),
+        }
     }
 
     /// `remove(owner)`.
     pub fn remove(&self, params: &mut StateParams) -> Option<T> {
-        params.maps.get_mut(&self.state)?.remove(self.name).and_then(|b| b.downcast::<T>().ok()).map(|b| *b)
+        let at = params.position(self.state)?;
+        let map = &mut params.maps[at].1;
+        let v = map.0.remove(map.position(self.name)?).1;
+        v.downcast::<T>().ok().map(|b| *b)
+    }
+}
+
+/// The parameters of one state class: a handful, asked for by every zombie
+/// on every turn, so they are in a list.
+#[derive(Default)]
+struct Values(Vec<(&'static str, Box<dyn Any>)>);
+
+/// Nearly always the very same text, not another one that says the same.
+fn same(a: &str, b: &str) -> bool {
+    std::ptr::eq(a, b) || a == b
+}
+
+impl Values {
+    fn position(&self, name: &str) -> Option<usize> {
+        self.0.iter().position(|(n, _)| same(n, name))
     }
 }
 
 /// The per-character parameter maps, one per state class.
 #[derive(Default)]
 pub struct StateParams {
-    maps: FxHashMap<StateId, FxHashMap<&'static str, Box<dyn Any>>>,
+    maps: Vec<(StateId, Values)>,
 }
 
 impl std::fmt::Debug for StateParams {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut m = f.debug_map();
         for (k, v) in &self.maps {
-            m.entry(&k.0, &v.keys().collect::<Vec<_>>());
+            m.entry(&k.0, &v.0.iter().map(|(n, _)| n).collect::<Vec<_>>());
         }
         m.finish()
     }
 }
 
 impl StateParams {
-    fn map_mut(&mut self, state: StateId) -> &mut FxHashMap<&'static str, Box<dyn Any>> {
-        self.maps.entry(state).or_default()
+    fn position(&self, state: StateId) -> Option<usize> {
+        self.maps.iter().position(|(s, _)| same(s.0, state.0))
+    }
+
+    fn map(&self, state: StateId) -> Option<&Values> {
+        self.position(state).map(|i| &self.maps[i].1)
+    }
+
+    fn map_mut(&mut self, state: StateId) -> &mut Values {
+        let at = self.position(state).unwrap_or_else(|| {
+            self.maps.push((state, Values::default()));
+            self.maps.len() - 1
+        });
+        &mut self.maps[at].1
     }
 
     /// `IsoGameCharacter.clear(stateClass)`.
     pub fn clear(&mut self, state: StateId) {
-        if let Some(m) = self.maps.get_mut(&state) {
-            m.clear();
+        if let Some(at) = self.position(state) {
+            self.maps[at].1.0.clear();
         }
     }
 
     /// Whether `state` has a value under `name`.
     pub fn contains(&self, state: StateId, name: &str) -> bool {
-        self.maps.get(&state).is_some_and(|m| m.contains_key(name))
+        self.map(state).is_some_and(|m| m.position(name).is_some())
     }
 
     /// The number of values stored for `state`.
     pub fn len(&self, state: StateId) -> usize {
-        self.maps.get(&state).map_or(0, |m| m.len())
+        self.map(state).map_or(0, |m| m.0.len())
     }
 
     pub fn is_empty(&self, state: StateId) -> bool {
