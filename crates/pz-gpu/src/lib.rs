@@ -942,7 +942,10 @@ impl Gpu {
         let Some((clock, governor)) = &mut self.dynamic else { return };
         let mut changed = false;
         while let Some(ms) = clock.read() {
-            changed |= governor.frame(ms);
+            if governor.frame(ms) {
+                clock.forget();
+                changed = true;
+            }
         }
         if changed {
             let scale = governor.scale();

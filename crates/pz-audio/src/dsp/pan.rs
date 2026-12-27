@@ -201,10 +201,14 @@ impl Dsp for Pan {
     fn process(&mut self, buf: &mut [f32], channels: usize) {
         let (l, r) = self.stereo_gains();
         let (from_l, from_r) = self.last.replace((l, r)).unwrap_or((l, r));
-        for frame in buf.chunks_exact_mut(channels) {
-            let m = frame.iter().sum::<f32>() / channels as f32;
-            for (c, s) in frame.iter_mut().enumerate() {
-                *s = if c < 2 { m } else { 0.0 };
+        if channels == 2 {
+            buf.as_chunks_mut::<2>().0.iter_mut().for_each(|f| *f = [(f[0] + f[1]) / 2.0; 2]);
+        } else {
+            for frame in buf.chunks_exact_mut(channels) {
+                let m = frame.iter().sum::<f32>() / channels as f32;
+                for (c, s) in frame.iter_mut().enumerate() {
+                    *s = if c < 2 { m } else { 0.0 };
+                }
             }
         }
         if channels >= 2 {
@@ -212,5 +216,17 @@ impl Dsp for Pan {
         } else {
             super::ramp(buf, 1, [(from_l + from_r) * 0.5; 2], [(l + r) * 0.5; 2]);
         }
+    }
+
+    fn mutes(&self) -> bool {
+        self.last.unwrap_or_default() == (0.0, 0.0) && self.stereo_gains() == (0.0, 0.0)
+    }
+
+    fn settled(&self) -> bool {
+        true
+    }
+
+    fn rest(&mut self) {
+        self.last = Some(self.stereo_gains());
     }
 }

@@ -56,13 +56,28 @@ impl Dsp for Compressor {
     fn process(&mut self, buf: &mut [f32], channels: usize) {
         let slope = 1.0 - 1.0 / self.ratio.max(1.0);
         let (attack, release) = (coefficient(self.attack_ms), coefficient(self.release_ms));
+        let (threshold, makeup) = (gain_of(self.threshold_db), gain_of(self.makeup_db));
         for frame in buf.chunks_exact_mut(channels) {
-            let level = 20.0 * peak(frame).max(1.0e-6).log10();
+            let top = peak(frame);
+            if top <= threshold && self.reduction < 1.0e-5 {
+                self.reduction = 0.0;
+                frame.iter_mut().for_each(|s| *s *= makeup);
+                continue;
+            }
+            let level = 20.0 * top.max(1.0e-6).log10();
             let wanted = (level - self.threshold_db).max(0.0) * slope;
             self.reduction += (wanted - self.reduction) * if wanted > self.reduction { attack } else { release };
             let gain = gain_of(self.makeup_db - self.reduction);
             frame.iter_mut().for_each(|s| *s *= gain);
         }
+    }
+
+    fn settled(&self) -> bool {
+        self.reduction == 0.0
+    }
+
+    fn rest(&mut self) {
+        self.reduction = 0.0;
     }
 }
 
@@ -128,6 +143,11 @@ impl Dsp for Limiter {
             }
             self.at = next;
         }
+    }
+
+    fn rest(&mut self) {
+        // It starts again as new.
+        self.held.clear();
     }
 }
 

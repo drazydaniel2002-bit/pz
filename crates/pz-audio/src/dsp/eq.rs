@@ -15,7 +15,8 @@ struct Band {
     gain_db: f32,
 }
 
-/// One second-order section and what it remembers of each channel.
+/// One second-order section and the two things it remembers, of the left and
+/// the right.
 #[derive(Debug, Clone, Default)]
 struct Section {
     b: [f32; 3],
@@ -23,24 +24,73 @@ struct Section {
     memory: [[f32; 2]; 2],
 }
 
-impl Section {
-    fn run(&mut self, buf: &mut [f32], channels: usize) {
-        for frame in buf.chunks_exact_mut(channels) {
-            for (s, m) in frame.iter_mut().zip(&mut self.memory) {
-                let x = *s;
-                let y = self.b[0] * x + m[0];
-                m[0] = self.b[1] * x - self.a[0] * y + m[1];
-                m[1] = self.b[2] * x - self.a[1] * y;
-                *s = y;
-            }
+/// The sections of a whole equalizer, one after another on each frame. They
+/// are run together because a section has to wait for its own last frame:
+/// meanwhile the next ones work on the ones before.
+fn run<const N: usize>(sections: &mut [Section; N], buf: &mut [f32]) {
+    let each = |v: f32| Pair::new([v; 2]);
+    let b = sections.each_ref().map(|s| s.b.map(each));
+    let a = sections.each_ref().map(|s| s.a.map(each));
+    let mut m = sections.each_ref().map(|s| s.memory.map(Pair::new));
+    for frame in buf.as_chunks_mut::<2>().0 {
+        let mut x = Pair::new(*frame);
+        for n in 0..N {
+            let y = b[n][0].by(x).plus(m[n][0]);
+            m[n][0] = b[n][1].by(x).less(a[n][0].by(y)).plus(m[n][1]);
+            m[n][1] = b[n][2].by(x).less(a[n][1].by(y));
+            x = y;
         }
-        for m in self.memory.iter_mut().flatten() {
-            // What is left of a sound long gone only costs time.
-            if m.abs() < 1.0e-15 || !m.is_finite() {
-                *m = 0.0;
-            }
-        }
+        *frame = x.get();
     }
+    for (s, m) in sections.iter_mut().zip(m) {
+        // What is left of a sound long gone only costs time.
+        s.memory = m.map(|m| m.get().map(|m| if m.abs() < 1.0e-15 || !m.is_finite() { 0.0 } else { m }));
+    }
+}
+
+/// The left and the right, worked on at once.
+#[cfg(target_arch = "x86_64")]
+#[derive(Clone, Copy)]
+struct Pair(std::arch::x86_64::__m128);
+
+#[cfg(target_arch = "x86_64")]
+impl Pair {
+    // SAFETY (all of them): SSE2 is part of x86_64.
+    #[inline(always)]
+    fn new(v: [f32; 2]) -> Pair { unsafe { Pair(std::arch::x86_64::_mm_setr_ps(v[0], v[1], 0.0, 0.0)) } }
+    #[inline(always)]
+    fn get(self) -> [f32; 2] {
+        let mut out = [0.0; 4];
+        unsafe { std::arch::x86_64::_mm_storeu_ps(out.as_mut_ptr(), self.0) };
+        [out[0], out[1]]
+    }
+    #[inline(always)]
+    fn by(self, o: Pair) -> Pair { unsafe { Pair(std::arch::x86_64::_mm_mul_ps(self.0, o.0)) } }
+    #[inline(always)]
+    fn plus(self, o: Pair) -> Pair { unsafe { Pair(std::arch::x86_64::_mm_add_ps(self.0, o.0)) } }
+    #[inline(always)]
+    fn less(self, o: Pair) -> Pair { unsafe { Pair(std::arch::x86_64::_mm_sub_ps(self.0, o.0)) } }
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+#[derive(Clone, Copy)]
+struct Pair([f32; 2]);
+
+#[cfg(not(target_arch = "x86_64"))]
+impl Pair {
+    fn new(v: [f32; 2]) -> Pair { Pair(v) }
+    fn get(self) -> [f32; 2] { self.0 }
+    fn by(self, o: Pair) -> Pair { Pair([self.0[0] * o.0[0], self.0[1] * o.0[1]]) }
+    fn plus(self, o: Pair) -> Pair { Pair([self.0[0] + o.0[0], self.0[1] + o.0[1]]) }
+    fn less(self, o: Pair) -> Pair { Pair([self.0[0] - o.0[0], self.0[1] - o.0[1]]) }
+}
+
+fn run_all(sections: &mut [Section], buf: &mut [f32]) {
+    let (fours, rest) = sections.as_chunks_mut::<4>();
+    fours.iter_mut().for_each(|s| run(s, buf));
+    let (twos, rest) = rest.as_chunks_mut::<2>();
+    twos.iter_mut().for_each(|s| run(s, buf));
+    rest.as_chunks_mut::<1>().0.iter_mut().for_each(|s| run(s, buf));
 }
 
 /// The sections of a band: `(b, a)`, already divided by `a0`.
@@ -96,7 +146,9 @@ fn sections(band: Band) -> Vec<([f32; 3], [f32; 2])> {
 pub struct MultibandEq {
     bands: [Band; BANDS],
     made: [Option<Band>; BANDS],
-    sections: [Vec<Section>; BANDS],
+    /// Those of every band in a row, and how many each has.
+    sections: Vec<Section>,
+    counts: [usize; BANDS],
 }
 
 impl MultibandEq {
@@ -105,7 +157,8 @@ impl MultibandEq {
         MultibandEq {
             bands: std::array::from_fn(|b| Band { kind: param(b * 4) as i32, hz: param(b * 4 + 1), q: param(b * 4 + 2), gain_db: param(b * 4 + 3) }),
             made: [None; BANDS],
-            sections: Default::default(),
+            sections: Vec::new(),
+            counts: [0; BANDS],
         }
     }
 }
@@ -125,21 +178,36 @@ impl Dsp for MultibandEq {
         if channels > 2 {
             return;
         }
-        for ((band, made), run) in self.bands.iter().zip(&mut self.made).zip(&mut self.sections) {
+        let mut from = 0;
+        for ((band, made), count) in self.bands.iter().zip(&mut self.made).zip(&mut self.counts) {
             if *made != Some(*band) {
                 let new = sections(*band);
-                run.resize(new.len(), Section::default());
-                for (section, (b, a)) in run.iter_mut().zip(new) {
-                    // The memory stays: automation must not click.
-                    (section.b, section.a) = (b, a);
-                }
+                // The memory stays: automation must not click.
+                let mut memory = self.sections[from..from + *count].iter().map(|s| s.memory).collect::<Vec<_>>();
+                memory.resize(new.len(), Default::default());
+                let many = new.len();
+                let new = new.into_iter().zip(memory).map(|((b, a), memory)| Section { b, a, memory });
+                self.sections.splice(from..from + *count, new);
+                *count = many;
                 *made = Some(*band);
             }
-            for section in run {
-                section.run(buf, channels);
-            }
+            from += *count;
+        }
+        if channels == 2 {
+            run_all(&mut self.sections, buf);
+        } else {
+            let mut both: Vec<f32> = buf.iter().flat_map(|s| [*s, *s]).collect();
+            run_all(&mut self.sections, &mut both);
+            buf.iter_mut().zip(both.chunks_exact(2)).for_each(|(s, b)| *s = b[0]);
         }
     }
+
+    fn settled(&self) -> bool {
+        self.sections.iter().all(|s| s.memory == [[0.0; 2]; 2])
+    }
+
+    // At rest it keeps what it remembers: going on from there is closer to
+    // what it would have been than from nothing.
 }
 
 #[cfg(test)]

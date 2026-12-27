@@ -378,7 +378,8 @@ fn worn_clothing_defends_and_weighs() {
         t.tags = vec![spiked.location.to_string()];
     }, |s| s.blood_clothing_type = Some(vec!["Hands".into()]));
     give_item(&sm, &mut c, ItemClass::Clothing, "Mittens", 11, |t| t.scratch_defense = 40.0, |s| {
-        s.blood_clothing_type = Some(vec!["Hand_L".into()])
+        s.blood_clothing_type = Some(vec!["Hand_L".into()]);
+        s.weapon_hit_armour_sound = Some("ArmourMeleeHitLeather".into());
     });
     c.items.wear_in_order(&[10, 11]);
     // No visuals yet: nothing is worn as far as the visuals go.
@@ -408,7 +409,8 @@ fn worn_clothing_defends_and_weighs() {
         ctx.rec.events.borrow().clone(),
         [
             "AddHoleFromZombieAttacks { part: 0, scratch_or_bite: false }",
-            "WeaponHitArmourSound { part: 0, bullet: false }"
+            "WeaponHitArmourSound { part: 0, bullet: false }",
+            "PlaySound(\"ArmourMeleeHitLeather\")"
         ]
     );
     assert_eq!(c.body_damage.parts[0].scratch_time, 0.0);

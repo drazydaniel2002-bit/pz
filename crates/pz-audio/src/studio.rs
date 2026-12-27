@@ -54,6 +54,8 @@ pub struct Studio {
     /// How many times each event started since last asked, and how loud the
     /// loudest was.
     heard: BTreeMap<Guid, (usize, f32)>,
+    /// Works on what nobody hears too: for the tests.
+    thorough: bool,
     muted_buses: HashSet<Guid>,
     /// Buses whose events stand still.
     paused_buses: HashSet<Guid>,
@@ -320,6 +322,9 @@ pub struct EventInstance {
     pub world_position: [f32; 3],
     /// Runtime state of the event's own bus effects.
     dsps: HashMap<Guid, Option<Box<dyn crate::dsp::Dsp>>>,
+    /// Its buses that were told what this block wants of them: the level, and
+    /// whether nothing comes out.
+    tuned: Vec<(Guid, f32, bool)>,
     /// Local parameter values by parameter GUID.
     params: HashMap<Guid, f32>,
     /// Track in the owning event that receives this nested event.
@@ -355,6 +360,14 @@ pub fn hold(studio: &std::sync::Mutex<Studio>) -> std::sync::MutexGuard<'_, Stud
 }
 
 impl EventInstance {
+    /// A block in which nothing came out of `bus`, whose level is `level`.
+    fn rest(&mut self, bus: &crate::bank::Bus, level: f32) {
+        for fx in bus.body.effects.iter().chain(&bus.body.effects_2) {
+            if let Some(Some(d)) = self.dsps.get_mut(fx) { d.rest(); }
+        }
+        self.levels.insert(bus.id, level);
+    }
+
     /// Stops it, what it plays on its way out.
     fn end(&mut self, immediate: bool) {
         self.state = PlaybackState::Stopped;
@@ -403,6 +416,7 @@ impl Studio {
             samples: Decoding::new(setups),
             vca_volumes: HashMap::new(),
             heard: BTreeMap::new(),
+            thorough: false,
             muted_buses: HashSet::new(),
             paused_buses: HashSet::new(),
             instances: BTreeMap::new(),
@@ -916,6 +930,7 @@ impl Studio {
             parent: None,
             world_position: [0.0; 3],
             dsps: HashMap::new(),
+            tuned: Vec::new(),
             params: HashMap::new(),
             parent_track: Guid::NULL,
             start_delay: 0,
@@ -1380,6 +1395,40 @@ impl Studio {
         }
     }
 
+    /// Tells a bus's effects what this block wants of them. Its level, and
+    /// whether nothing comes out of it, whatever goes in.
+    fn tune_bus(&mut self, id: InstanceId, e: &Event, bus: &crate::bank::Bus, rel: [f32; 3]) -> (f32, bool) {
+        if let Some(t) = self.instances[&id].tuned.iter().find(|t| t.0 == bus.id) { return (t.1, t.2); }
+        let inputs = self.controller_inputs(id, e, rel);
+        let mut mute = false;
+        for fx in bus.body.effects.iter().chain(&bus.body.effects_2) {
+            let effect = self.banks.iter().find_map(|b| b.model.effects.get(fx));
+            if !self.instances[&id].dsps.contains_key(fx) {
+                let made = effect.filter(|x| !x.bypass).and_then(|x| crate::dsp::from_effect(x, SAMPLE_RATE, self.distances(id, e)));
+                self.instances.get_mut(&id).unwrap().dsps.insert(*fx, made);
+            }
+            if !matches!(self.instances[&id].dsps.get(fx), Some(Some(_))) { continue; }
+            let auto: Vec<(usize, f32)> = (0..effect.map_or(0, |x| x.params.len()))
+                .filter_map(|i| Some((i, self.automated(fx, crate::bank::property::EFFECT_PARAMETER + i as u32, &inputs)?)))
+                .collect();
+            if let Some(Some(d)) = self.instances.get_mut(&id).unwrap().dsps.get_mut(fx) {
+                for (i, v) in &auto {
+                    d.set_param(*i, *v);
+                }
+                d.set_position(rel);
+                mute |= d.mutes();
+            }
+        }
+        let vol = self
+            .automated(&bus.id, crate::bank::property::VOLUME, &inputs)
+            .unwrap_or(bus.body.volume_db);
+        let v = db_to_gain(vol) * self.controlled_gain(bus);
+        let inst = self.instances.get_mut(&id).unwrap();
+        mute |= v == 0.0 && inst.levels.get(&bus.id).is_none_or(|l| *l == 0.0);
+        inst.tuned.push((bus.id, v, mute));
+        (v, mute)
+    }
+
     fn event_bus_effects(
         &mut self,
         id: InstanceId,
@@ -1388,57 +1437,59 @@ impl Studio {
         buf: &mut [f32],
         rel: [f32; 3],
     ) {
-        let inputs = self.controller_inputs(id, e, rel);
-        for fx in bus.body.effects.iter().chain(&bus.body.effects_2) {
-            let n = self
-                .banks
-                .iter()
-                .find_map(|b| b.model.effects.get(fx))
-                .map_or(0, |x| x.params.len());
-            let auto: Vec<(usize, f32)> = (0..n)
-                .filter_map(|i| {
-                    Some((
-                        i,
-                        self.automated(
-                            fx,
-                            crate::bank::property::EFFECT_PARAMETER + i as u32,
-                            &inputs,
-                        )?,
-                    ))
-                })
-                .collect();
-            if !self.instances[&id].dsps.contains_key(fx) {
-                let made = self
-                    .banks
-                    .iter()
-                    .find_map(|b| b.model.effects.get(fx))
-                    .and_then(|x| {
-                        if x.bypass {
-                            None
-                        } else {
-                            crate::dsp::from_effect(
-                                x,
-                                SAMPLE_RATE,
-                                self.distances(id, e),
-                            )
-                        }
-                    });
-                self.instances.get_mut(&id).unwrap().dsps.insert(*fx, made);
-            }
-            if let Some(Some(d)) = self.instances.get_mut(&id).unwrap().dsps.get_mut(fx) {
-                for (i, v) in &auto {
-                    d.set_param(*i, *v);
-                }
-                d.set_position(rel);
-                d.process(buf, 2);
-            }
+        let (v, mute) = self.tune_bus(id, e, bus, rel);
+        let silent = buf.iter().all(|s| *s == 0.0);
+        let inst = self.instances.get_mut(&id).unwrap();
+        let chain = || bus.body.effects.iter().chain(&bus.body.effects_2);
+        // What nobody hears is not worth its work.
+        if !self.thorough && (mute || silent && chain().all(|fx| inst.dsps.get(fx).and_then(|d| d.as_ref()).is_none_or(|d| d.settled()))) {
+            if !silent { buf.fill(0.0); }
+            inst.rest(bus, v);
+            return;
         }
-        let vol = self
-            .automated(&bus.id, crate::bank::property::VOLUME, &inputs)
-            .unwrap_or(bus.body.volume_db);
-        let v = db_to_gain(vol) * self.controlled_gain(bus);
-        let from = self.instances.get_mut(&id).unwrap().levels.insert(bus.id, v).unwrap_or(v);
+        for fx in chain() {
+            if let Some(Some(d)) = inst.dsps.get_mut(fx) { d.process(buf, 2); }
+        }
+        let from = inst.levels.insert(bus.id, v).unwrap_or(v);
         crate::dsp::ramp(buf, 2, [from; 2], [v; 2]);
+    }
+
+    /// Whether what goes into a bus of an event is lost on its way out of it.
+    fn way_is_mute(&mut self, id: InstanceId, e: &Event, bus: Guid, rel: [f32; 3]) -> bool {
+        let mut at = bus;
+        for _ in 0..64 {
+            let bus = self.find_bus(&at).map(|(_, b)| b.clone());
+            if let Some(bus) = &bus {
+                if self.tune_bus(id, e, bus, rel).1 { return true; }
+            }
+            if at == e.master_bus { return false; }
+            at = bus.map(|b| b.output.target).filter(|t| *t != Guid::NULL).unwrap_or(e.master_bus);
+        }
+        false
+    }
+
+    /// Of the events with something to say and those they are in, the ones
+    /// nobody hears: too far, or turned down by the rain that does not fall.
+    fn unheard(&mut self, ids: Vec<InstanceId>) -> HashSet<InstanceId> {
+        let mut all = std::collections::BTreeSet::new();
+        for id in ids {
+            let mut at = Some(id);
+            while let Some(id) = at.filter(|id| all.insert(*id)) { at = self.instances[&id].parent; }
+        }
+        let mut unheard = HashSet::new();
+        for id in all {
+            let i = &self.instances[&id];
+            let (bank, event, owner, track) = (i.bank, i.event, i.parent, i.parent_track);
+            let rel = self.relative_of(id);
+            let lost = owner.is_some_and(|p| {
+                let i = &self.instances[&p];
+                let e = self.banks[i.bank].model.events[&i.event].clone();
+                unheard.contains(&p) || self.way_is_mute(p, &e, track, rel)
+            });
+            let e = self.banks[bank].model.events[&event].clone();
+            if lost || self.way_is_mute(id, &e, e.master_bus, rel) { unheard.insert(id); }
+        }
+        unheard
     }
 
     /// Number of buses between `id` and the root master bus.
@@ -1782,7 +1833,17 @@ impl Studio {
         // Child instances have higher IDs. Mix them first, into the track
         // that owns the event instrument. This lets the parent's spatializer,
         // automation and volume act on its own voices and its children together.
+        self.instances.values_mut().for_each(|i| i.tuned.clear());
+        let unheard = if self.thorough { HashSet::new() } else { self.unheard(event_tracks.keys().copied().collect::<Vec<_>>()) };
         while let Some((id, tracks)) = event_tracks.pop_last() {
+            if unheard.contains(&id) {
+                let i = self.instances.get_mut(&id).unwrap();
+                i.last_gain = Some(i.gain);
+                i.dsps.values_mut().flatten().for_each(|d| d.rest());
+                for (bus, level, _) in &i.tuned { i.levels.insert(*bus, *level); }
+                if i.parent.is_none() { self.heard.entry(i.event).or_default(); }
+                continue;
+            }
             let instance = &self.instances[&id];
             let event = self.banks[instance.bank].model.events[&instance.event].clone();
             let parent = instance.parent;
@@ -2680,6 +2741,117 @@ mod music_tests {
             for id in mine { s.release(id); }
             for _ in 0..40 { s.mix(&mut block); }
             assert!(s.instances.is_empty(), "seed {seed}: {} left", s.instances.len());
+        }
+    }
+
+    /// A street full of sounds, in banks as large as the game's.
+    fn crowd(sounds: u32) -> Studio {
+        use crate::bank::{effect_type, CurvePoint, Curve, Effect, ParamValue, Property};
+        let mut model = BankModel::default();
+        let bus = |id: u32, to: u32, effects: &[u32]| {
+            let output = Output { target: g(to), speaker_mode: 0, unknown: 0 };
+            (g(id), (BusKind::Group, Bus { id: g(id), output, body: BusBody { effects: effects.iter().map(|&e| g(e)).collect(), ..Default::default() } }))
+        };
+        let effect = |id: u32, kind: u32, params: Vec<f32>| {
+            (g(id), Effect { id: g(id), kind, params: params.into_iter().map(ParamValue::Float).collect(), bypass: false })
+        };
+        // What is not played but is looked through.
+        for n in 0..16_000u32 {
+            let id = 0x100_0000 + n * 0x9E37;
+            model.instruments.extend([wave(id, 0, 0, &[])]);
+            if n % 2 == 0 { model.buses.extend([bus(id, 1, &[])]); model.effects.extend([effect(id, effect_type::FADER, vec![0.0])]); }
+            if n % 3 == 0 { model.events.extend([event(id, 0, &[], 1)]); }
+        }
+        model.curves.insert(g(700), Curve { id: g(700), controller: g(701), points: vec![
+            CurvePoint { x: 0.0, y: -10.0, shape: 0.0, flags: 0 }, CurvePoint { x: 10.0, y: 0.0, shape: 0.0, flags: 0 }] });
+        model.sheet_controllers.insert(g(SHEET), vec![g(701)]);
+        model.parameter_sheets.insert(g(SHEET), ParameterSheet { id: g(SHEET), parameter: g(DANGER), instruments: vec![], unknown: 0 });
+        let line = |id: u32, instruments: &[u32]| (g(id), Timeline {
+            id: g(id), instruments: instruments.iter().map(|&n| Placement { instrument: g(n), start: 0, length: 1 << 30 }).collect(),
+            instruments_2: vec![], sustain: vec![], markers: vec![], tempos: vec![],
+        });
+        let bands = [[1.0, 4000.0, 0.7, 0.0], [7.0, 200.0, 0.7, 3.0], [8.0, 3000.0, 0.7, -4.0], [9.0, 1000.0, 1.0, 2.0], [1.0, 9000.0, 0.7, 0.0]];
+        // Each sound: four events in one, of which one is heard and two have
+        // ended.
+        for k in 0..sounds {
+            let id = |n: u32| 0x40_0000 + k * 0x100 + n;
+            for part in 0..5 {
+                let e = id(part * 0x10);
+                let master = 9000 + e;
+                let (_, mut made) = event(e, 0, &[SHEET], e + 1);
+                (made.min_distance, made.max_distance) = (1.0, 40.0);
+                model.events.insert(g(e), made);
+                model.buses.extend([bus(master, 0, &[e + 5, e + 6]), bus(e + 2, master, &[e + 3, e + 4]), bus(e + 7, master, &[e + 8])]);
+                model.effects.extend([
+                    effect(e + 3, effect_type::MULTIBAND_EQ, bands.concat()), effect(e + 4, effect_type::FADER, vec![-3.0]),
+                    effect(e + 5, if part == 0 { effect_type::PAN } else { effect_type::FADER }, vec![0.0]), effect(e + 6, effect_type::FADER, vec![0.0]),
+                    effect(e + 8, effect_type::FADER, vec![0.0]),
+                ]);
+                model.properties.insert(g(e + 4), vec![Property { property: 1000, unknown_a: 0, unknown_b: 0, mapping: Guid::NULL, curves: vec![g(700)], modulators: vec![] }]);
+                if part == 0 {
+                    let parts: Vec<u32> = (1..5).map(|p| id(0x90 + p)).collect();
+                    model.instruments.extend((1..5).map(|p| instrument(id(0x90 + p), 0, InstrumentKind::Event { event: g(id(p * 0x10)), raw: vec![] }, &[])));
+                    model.timelines.extend([line(e + 1, &parts)]);
+                } else {
+                    let (n, mut w) = wave(e + 9, part % 4, if part == 1 { -1 } else { 2 }, &[]);
+                    w.base.output = Some(Output { target: g(e + 2), speaker_mode: 0, unknown: 0 });
+                    model.instruments.insert(n, w);
+                    model.timelines.extend([line(e + 1, &[e + 9])]);
+                }
+            }
+        }
+        let mut s = studio("steady", 30_000, model);
+        for k in 0..sounds {
+            let i = s.create_instance(g(0x40_0000 + k * 0x100)).unwrap();
+            s.set_position(i, [k as f32 * 0.5 + 1.0, 2.0, 0.0]);
+            s.start(i);
+        }
+        s
+    }
+
+    /// What is not worked on because nobody hears it is not missed.
+    #[test]
+    fn silence_costs_nothing_and_changes_nothing() {
+        let (mut quick, mut thorough) = (crowd(12), crowd(12));
+        thorough.thorough = true;
+        let (mut a, mut b) = (vec![0.0; 2048], vec![0.0; 2048]);
+        let (mut most, mut loudest) = (0f32, 0f32);
+        for block in 0..160 {
+            // Some walk out of hearing and back.
+            let far = if block / 30 % 2 == 1 { 60.0 } else { 0.0 };
+            for s in [&mut quick, &mut thorough] {
+                let ids: Vec<InstanceId> = s.instances.iter().filter(|(_, i)| i.parent.is_none()).map(|(id, _)| *id).collect();
+                for (n, id) in ids.into_iter().enumerate() {
+                    s.set_position(id, [n as f32 * 0.5 + 1.0 + if n % 3 == 0 { far } else { 0.0 }, 2.0, 0.0]);
+                }
+                s.set_global_parameter("Danger", (block / 10 % 10) as f32);
+            }
+            a.fill(0.0);
+            b.fill(0.0);
+            quick.mix(&mut a);
+            thorough.mix(&mut b);
+            for (a, b) in a.iter().zip(&b) { (most, loudest) = (most.max((a - b).abs()), loudest.max(b.abs())); }
+        }
+        assert!(loudest > 0.01, "{loudest}");
+        // Only while one comes back, as its filters find their place again.
+        assert!(most < loudest * 0.02, "{most} of {loudest}");
+    }
+
+    /// `cargo test --release -p pz-audio crowd_cost -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn crowd_cost() {
+        for sounds in [5, 20, 40] {
+            let mut s = crowd(sounds);
+            let mut block = vec![0.0; 2048];
+            let mut mix = |blocks: u32| {
+                let at = std::time::Instant::now();
+                for _ in 0..blocks { block.fill(0.0); s.mix(&mut block); }
+                at.elapsed().as_secs_f64() * 1000.0 / f64::from(blocks)
+            };
+            let new = mix(100);
+            let later = mix(300);
+            println!("{sounds} sounds: {new:.3} ms a block, {later:.3} later: {:.1} % of a core", later / (1024.0 / 48.0) * 100.0);
         }
     }
 }

@@ -25,6 +25,7 @@ const LEVELS: i32 = 1;
 /// So many at once, and so many of the same: a supermarket is a wall of
 /// fridges.
 const PLACES: usize = 10;
+const FEW_PLACES: usize = 6;
 const ALIKE: usize = 3;
 /// How often it is decided who has a place.
 const CHOICE: Duration = Duration::from_millis(250);
@@ -136,7 +137,7 @@ fn distance(players: &[[f32; 3]], s: &Source) -> Option<f32> {
 
 /// Who gets a place: the nearest that sound, not too many alike. One that
 /// already has it keeps it unless another is clearly nearer.
-fn choose<'a>(all: impl Iterator<Item = &'a Source>, players: &[[f32; 3]], has: impl Fn(&Source) -> bool,
+fn choose<'a>(all: impl Iterator<Item = &'a Source>, places: usize, players: &[[f32; 3]], has: impl Fn(&Source) -> bool,
     mut sounds: impl FnMut(&Source) -> bool) -> Vec<&'a Source> {
     let mut near: Vec<(f32, &Source)> = all.filter_map(|s| {
         distance(players, s).map(|d| (if has(s) { d * 0.7 } else { d }, s))
@@ -144,7 +145,7 @@ fn choose<'a>(all: impl Iterator<Item = &'a Source>, players: &[[f32; 3]], has: 
     near.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.at.cmp(&b.1.at)));
     let mut chosen: Vec<&Source> = Vec::new();
     for (_, s) in near {
-        if chosen.len() == PLACES { break; }
+        if chosen.len() == places { break; }
         // The hums of the fridges are six.
         let family = |s: &Source| s.sound.trim_end_matches(|c: char| ('A'..='F').contains(&c)).to_string();
         if chosen.iter().filter(|c| family(c) == family(s)).count() < ALIKE && sounds(s) { chosen.push(s); }
@@ -163,7 +164,7 @@ impl ObjectSounds {
         self.chosen = Some(Instant::now());
         let playing = &self.playing;
         let mut power: HashMap<Pos, bool> = HashMap::new();
-        let chosen = choose(self.chunks.values().flatten(), &players,
+        let chosen = choose(self.chunks.values().flatten(), if crate::zombie_sounds::few_threads() { FEW_PLACES } else { PLACES }, &players,
             |s| playing.iter().any(|p| p.at == s.at && p.sound == s.sound),
             |s| match s.needs {
                 Needs::Nothing => true,
@@ -278,16 +279,16 @@ mod tests {
         all.push(source(15, 0, 0, "ClockAmbiance", Needs::Nothing));
         all.push(source(0, 30, 0, "ClockAmbiance", Needs::Nothing));
         all.push(source(0, 1, 5, "ClockAmbiance", Needs::Nothing));
-        let chosen = choose(all.iter(), &player, |_| false, |_| true);
+        let chosen = choose(all.iter(), PLACES, &player, |_| false, |_| true);
         let at: Vec<i32> = chosen.iter().map(|s| s.at.0).collect();
         assert_eq!(at, [1, 2, 3, 15], "three fridges and the clock within hearing");
         // Without power the fridges are silent, and take no place.
-        let chosen = choose(all.iter(), &player, |_| false, |s| s.needs != Needs::Power);
+        let chosen = choose(all.iter(), PLACES, &player, |_| false, |s| s.needs != Needs::Power);
         assert_eq!(chosen.len(), 1);
         // The fourth, already humming, stays: it is not that much further.
-        let chosen = choose(all.iter(), &player, |s| s.at.0 == 4, |_| true);
+        let chosen = choose(all.iter(), PLACES, &player, |s| s.at.0 == 4, |_| true);
         assert!(!chosen.iter().any(|s| s.at.0 == 4), "a third further is clearly further");
-        let chosen = choose(all.iter(), &[[-9.5, 0.5, 0.0]], |s| s.at.0 == 4, |_| true);
+        let chosen = choose(all.iter(), PLACES, &[[-9.5, 0.5, 0.0]], |s| s.at.0 == 4, |_| true);
         assert!(chosen.iter().any(|s| s.at.0 == 4));
     }
 

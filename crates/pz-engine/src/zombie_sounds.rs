@@ -22,6 +22,8 @@ const NOISE_RANGE: f32 = 40.0;
 
 /// How many voices, steps, blows and other noises there are at once.
 const VOICES: usize = 20;
+/// Voices on a processor of four threads or fewer, that has enough to do.
+const FEW_VOICES: usize = 12;
 const PLACES: [usize; 3] = [12, 10, 12];
 /// As many as this start in one frame, of each kind.
 const STARTS: usize = 3;
@@ -99,6 +101,11 @@ struct Voice {
     state: f32,
     distance: f32,
     gone: Option<Instant>,
+}
+
+pub(crate) fn few_threads() -> bool {
+    static FEW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FEW.get_or_init(|| std::thread::available_parallelism().is_ok_and(|n| n.get() <= 4))
 }
 
 #[derive(Default)]
@@ -186,19 +193,20 @@ impl ZombieSounds {
         self.looked = to;
         if to < zombies.len() { return Vec::new(); }
         self.looked = 0;
+        let voices = if few_threads() { FEW_VOICES } else { VOICES };
         let mut near = std::mem::take(&mut self.near);
         // Who speaks keeps its voice unless another is much closer.
         for n in near.iter_mut().filter(|n| self.voices.iter().any(|v| v.zombie == n.1 && v.gone.is_none())) { n.0 *= 0.6; }
-        if near.len() > VOICES {
-            near.select_nth_unstable_by(VOICES - 1, |a, b| a.0.total_cmp(&b.0));
-            near.truncate(VOICES);
+        if near.len() > voices {
+            near.select_nth_unstable_by(voices - 1, |a, b| a.0.total_cmp(&b.0));
+            near.truncate(voices);
         }
         // Who died is not among them, and has something to say yet.
         let died = |v: &Voice| !zombies.get(v.index).is_some_and(|z| z.id == v.zombie && !z.is_dead());
         for v in self.voices.iter_mut().filter(|v| v.gone.is_none() && !near.iter().any(|n| n.1 == v.zombie)) {
             if !died(v) { v.gone = Some(Instant::now()); }
         }
-        let free = VOICES.saturating_sub(self.voices.iter().filter(|v| v.gone.is_none()).count());
+        let free = voices.saturating_sub(self.voices.iter().filter(|v| v.gone.is_none()).count());
         near.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
         near.iter().filter(|n| !self.voices.iter().any(|v| v.zombie == n.1)).take(free).map(|n| (n.2, n.1)).collect()
     }
@@ -281,5 +289,44 @@ impl ZombieSounds {
         pz_lua_api::bind_audio::sound_system().borrow_mut().with_world_emitters(|_, ctx| {
             for e in all.voices.iter().map(|v| &v.emitter).chain(all.places.iter().flatten()) { e.borrow_mut().stop_all(ctx); }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pz_characters::character::CharacterKind;
+
+    fn crowd(at: &[f32]) -> Vec<Box<LuaGameCharacter>> {
+        let sm = pz_lua_api::bind_registry::shared_script_manager();
+        at.iter().enumerate().map(|(i, &x)| {
+            let mut z = LuaGameCharacter::new(&sm, CharacterKind::Zombie);
+            (z.id, z.health, z.vars.x) = (100 + i as i32, 1.0, x);
+            Box::new(z)
+        }).collect()
+    }
+
+    /// Every zombie is looked at within so many frames, and then it is known.
+    fn chosen(sounds: &mut ZombieSounds, zombies: &[Box<LuaGameCharacter>]) -> Vec<i32> {
+        (0..=FRAMES).map(|_| sounds.choose(zombies, &[[0.0; 3]])).find(|c| !c.is_empty()).unwrap_or_default().iter().map(|c| c.1).collect()
+    }
+
+    #[test]
+    fn the_nearest_zombies_of_a_horde_speak() {
+        let many: Vec<f32> = (0..3000).map(|i| 1.0 + ((i * 7) % 3000) as f32 * 0.05).collect();
+        let mut zombies = crowd(&many);
+        zombies[0].health = 0.0;
+        let mut sounds = ZombieSounds::default();
+        let who = chosen(&mut sounds, &zombies);
+        let most = if few_threads() { FEW_VOICES } else { VOICES };
+        assert_eq!(who.len(), most, "as many as there are voices, however many they are");
+        let at = |id: i32| many[(id - 100) as usize];
+        assert!(who.iter().all(|&id| at(id) <= 1.0 + (most + 1) as f32 * 0.05), "{who:?}");
+        assert!(!who.contains(&100), "the dead say nothing");
+        assert!(chosen(&mut ZombieSounds::default(), &crowd(&[VOICE_RANGE + 1.0])).is_empty(), "too far");
+        // Who is after someone is heard before one a little nearer.
+        let mut two = crowd(&[10.0, 12.0]);
+        two[1].vars.target = Some(1);
+        assert_eq!(chosen(&mut ZombieSounds::default(), &two), [101, 100]);
     }
 }

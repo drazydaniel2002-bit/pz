@@ -19,13 +19,30 @@ pub trait Dsp: Send {
 
     /// Set a float parameter by its `FMOD_DSP_<TYPE>_*` index (automation).
     fn set_param(&mut self, _index: usize, _value: f32) {}
+
+    /// Whether silence comes out whatever goes in, from the last block on.
+    fn mutes(&self) -> bool {
+        false
+    }
+
+    /// Whether silence that goes in comes out as such: nothing is left of
+    /// what it heard before.
+    fn settled(&self) -> bool {
+        false
+    }
+
+    /// Instead of `process`, for a block nobody hears.
+    fn rest(&mut self) {}
 }
 
 /// Multiply a block by a gain for each side that goes from one value to
 /// another: a level that jumps from block to block is heard as a buzz.
 pub fn ramp(buf: &mut [f32], channels: usize, from: [f32; 2], to: [f32; 2]) {
     if from == to {
-        if to != [1.0; 2] {
+        if to == [1.0; 2] { return; }
+        if to[0] == to[1] {
+            buf.iter_mut().for_each(|s| *s *= to[0]);
+        } else {
             for frame in buf.chunks_exact_mut(channels) {
                 for (c, s) in frame.iter_mut().enumerate() {
                     *s *= to[c.min(1)];
@@ -35,6 +52,14 @@ pub fn ramp(buf: &mut [f32], channels: usize, from: [f32; 2], to: [f32; 2]) {
         return;
     }
     let step = 1.0 / (buf.len() / channels).max(1) as f32;
+    if channels == 2 {
+        let by = [to[0] - from[0], to[1] - from[1]];
+        for (i, frame) in buf.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            let t = (i as i32 + 1) as f32 * step;
+            *frame = [frame[0] * (from[0] + by[0] * t), frame[1] * (from[1] + by[1] * t)];
+        }
+        return;
+    }
     for (i, frame) in buf.chunks_exact_mut(channels).enumerate() {
         let t = (i + 1) as f32 * step;
         for (c, s) in frame.iter_mut().enumerate() {

@@ -2281,6 +2281,15 @@ impl<I: 'static> GameCharacter<I> {
         }
     }
 
+    /// `playWeaponHitArmourSound(part, bullet)`: what covers that part of
+    /// the body is heard.
+    fn armour_is_hit(&self, sm: &ScriptManager, ctx: &dyn SimContext, part: i32, bullet: bool) {
+        ctx.event(SimEvent::WeaponHitArmourSound { part, bullet });
+        if let Some(sound) = self.items.hit_armour_sound(sm, part, bullet) {
+            ctx.event(SimEvent::PlaySound(sound));
+        }
+    }
+
     /// `BodyDamage.DamageFromWeapon(weapon, part)`; `owner` is
     /// `weapon.getUsingPlayer()`. The owner's `spikePart` calls are the
     /// owner's.
@@ -2318,7 +2327,7 @@ impl<I: 'static> GameCharacter<I> {
             }
             self.items.add_hole_from_zombie_attacks(sm, ctx, part_index as usize, false);
             ctx.event(SimEvent::AddHoleFromZombieAttacks { part: part_index, scratch_or_bite: false });
-            ctx.event(SimEvent::WeaponHitArmourSound { part: part_index, bullet });
+            self.armour_is_hit(sm, ctx, part_index, bullet);
             return Ok(());
         }
         self.items.add_hole(sm, ctx, part_index as usize, false);
@@ -2389,7 +2398,7 @@ impl<I: 'static> GameCharacter<I> {
             }
         }
         self.apply_damage_from_weapon(sm, chars, ctx, part_index, damage, damage_type, pain)?;
-        ctx.event(SimEvent::WeaponHitArmourSound { part: part_index, bullet });
+        self.armour_is_hit(sm, ctx, part_index, bullet);
         Ok(())
     }
 

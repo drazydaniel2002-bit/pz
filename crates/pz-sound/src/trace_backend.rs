@@ -193,3 +193,44 @@ impl AudioBackend for TraceBackend {
         self.say(&format!("vca {vca} volume {volume}"));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    #[derive(Clone, Default)]
+    struct Paper(Rc<RefCell<Vec<u8>>>);
+
+    impl Write for Paper {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.borrow_mut().write(b)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn what_would_be_heard_is_written_down() {
+        let paper = Paper::default();
+        let mut b = TraceBackend::new(Box::new(paper.clone()));
+        let d = b.event_description("event:/Zombie/Voice/MaleA").unwrap();
+        let i = b.create_event_instance(&d);
+        b.instance_set_3d_position(i, 3.0, 4.0, 0.0);
+        b.instance_set_parameter_by_name(i, "ZombieState", 3.0);
+        assert!(b.instance_playback_state(i) == PlaybackState::Stopped);
+        b.instance_start(i);
+        assert!(b.instance_playback_state(i) == PlaybackState::Playing);
+        b.instance_set_parameter_by_name(i, "ZombieState", 3.0);
+        b.instance_set_parameter_by_name(i, "ZombieState", 5.0);
+        b.instance_stop(i, true);
+        let said = String::from_utf8(paper.0.borrow().clone()).unwrap();
+        let lines: Vec<&str> = said.lines().map(|l| l[8..].trim()).collect();
+        assert_eq!(lines, [
+            "start 1 event:/Zombie/Voice/MaleA volume 1.00, 5.0 away: ZombieState 3",
+            "1 event:/Zombie/Voice/MaleA: ZombieState 5",
+            "stop 1 event:/Zombie/Voice/MaleA",
+        ], "{said}");
+    }
+}

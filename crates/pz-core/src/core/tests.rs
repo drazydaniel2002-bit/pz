@@ -582,3 +582,31 @@ fn frame_capture_only_drains_screenshots_in_call_order() {
     assert!(!core.screenshot_requested());
     assert_eq!(core.take_requests(), [CoreRequest::VSync(false), CoreRequest::Exit]);
 }
+
+/// The wheel asks for the next level, and the camera goes there without a
+/// leap and without passing it.
+#[test]
+fn the_camera_reaches_the_zoom_it_was_told() {
+    let levels = vec![2.5, 1.0, 0.5];
+    let mut b = OffscreenBuffer { zoom_levels: Some(levels), ..Default::default() };
+    b.do_zoom_scroll(0, 1);
+    assert_eq!((b.zoom[0], b.target_zoom[0]), (1.0, 2.5));
+    let mut last = 1.0;
+    let mut frames = 0;
+    while b.zoom[0] != 2.5 {
+        b.update_zoom(0, 1.0 / 60.0);
+        assert!(b.zoom[0] > last && b.zoom[0] <= 2.5, "{last} {}", b.zoom[0]);
+        assert!(b.zoom[0] - last < 0.2, "a leap from {last} to {}", b.zoom[0]);
+        last = b.zoom[0];
+        frames += 1;
+        assert!(frames < 120, "two seconds are too many");
+    }
+    b.do_zoom_scroll(0, -1);
+    b.update_zoom(0, 1.0 / 60.0);
+    assert!(b.zoom[0] < 2.5);
+    // The other players' stay.
+    assert_eq!(b.zoom[1], 1.0);
+    b.zoom_enabled = false;
+    b.update_zoom(0, 1.0 / 60.0);
+    assert_eq!(b.zoom[0], 1.0);
+}

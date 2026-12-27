@@ -450,6 +450,20 @@ impl CharacterItems {
         self.body_part_has_tag(sm, part, "SPIKED_BEHIND")
     }
 
+    /// What the outermost piece on `part` that says something says when it is
+    /// hit.
+    pub fn hit_armour_sound(&self, sm: &ScriptManager, part: i32, bullet: bool) -> Option<String> {
+        self.item_visuals().into_iter().rev().find_map(|item| {
+            let item = &*item.borrow();
+            if !is_clothing(item) || !covered_parts(sm, item)?.iter().any(|&p| p as i32 == part) {
+                return None;
+            }
+            let script = script_item(sm, item)?;
+            let script = script.borrow();
+            if bullet { script.bullet_hit_armour_sound.clone() } else { script.weapon_hit_armour_sound.clone() }
+        })
+    }
+
     /// `getBodyPartClothingDefense(part, bite, bullet)`.
     pub fn body_part_clothing_defense(&self, sm: &ScriptManager, part: i32, bite: bool, bullet: bool) -> f32 {
         let mut result = 0.0f32;

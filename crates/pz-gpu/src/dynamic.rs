@@ -10,15 +10,24 @@ use std::time::Duration;
 
 use crate::MIN_WORLD_SCALE;
 
-/// Frames on their way to the card at once.
-const SLOTS: usize = 4;
+/// Frames whose times are not known yet.
+const SLOTS: usize = 8;
+/// Frames before a frame is asked how long it took. A card driven through
+/// an OpenGL before 4.4 answers only once it has drawn it, and the
+/// processor would wait for that in every frame.
+const LATER: u64 = 4;
 const FREE: u8 = 0;
-const SENT: u8 = 1;
-const HERE: u8 = 2;
+/// Its commands are on their way.
+const DRAWN: u8 = 1;
+/// It has been asked for its times.
+const SENT: u8 = 2;
+const HERE: u8 = 3;
 
 struct Slot {
     buffer: wgpu::Buffer,
     state: Arc<AtomicU8>,
+    /// The frame it is of.
+    frame: u64,
 }
 
 /// The times of a frame that is about to be sent.
@@ -46,6 +55,12 @@ pub(crate) struct Clock {
     oldest: usize,
     /// The one being recorded.
     recording: Option<usize>,
+    /// The one being asked for.
+    asking: Option<usize>,
+    /// Frames so far.
+    frame: u64,
+    /// The last one whose time does not matter any more.
+    forgotten: u64,
     /// Nanoseconds of a tick.
     period: f32,
 }
@@ -61,57 +76,84 @@ impl Clock {
             return None;
         }
         let buffer = |usage| device.create_buffer(&wgpu::BufferDescriptor { label: Some("frame times"), size: 16, usage, mapped_at_creation: false });
-        let slot = |_| Slot { buffer: buffer(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ), state: Arc::new(AtomicU8::new(FREE)) };
+        let slot = |_| Slot { buffer: buffer(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ), state: Arc::new(AtomicU8::new(FREE)), frame: 0 };
         Some(Clock {
-            queries: device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("frame times"), ty: wgpu::QueryType::Timestamp, count: 2 }),
+            queries: device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("frame times"), ty: wgpu::QueryType::Timestamp, count: 2 * SLOTS as u32 }),
             resolved: buffer(wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC),
             slots: (0..SLOTS).map(slot).collect(),
             oldest: 0,
             recording: None,
+            asking: None,
+            frame: 0,
+            forgotten: 0,
             period: queue.get_timestamp_period(),
         })
     }
 
     /// Before a frame's commands.
     pub(crate) fn start(&mut self, enc: &mut wgpu::CommandEncoder) {
-        let next = (0..SLOTS).map(|i| (self.oldest + i) % SLOTS).find(|&i| self.slots[i].state.load(Ordering::Acquire) == FREE);
+        self.frame += 1;
+        let next = self.in_order().find(|&i| self.is(i, FREE));
         self.recording = next;
-        if next.is_some() {
-            enc.write_timestamp(&self.queries, 0);
+        if let Some(i) = next {
+            self.slots[i].frame = self.frame;
+            enc.write_timestamp(&self.queries, 2 * i as u32);
         }
     }
 
     /// After them.
     pub(crate) fn stop(&mut self, enc: &mut wgpu::CommandEncoder) {
-        if let Some(i) = self.recording {
-            enc.write_timestamp(&self.queries, 1);
-            enc.resolve_query_set(&self.queries, 0..2, &self.resolved, 0);
+        if let Some(i) = self.recording.take() {
+            enc.write_timestamp(&self.queries, 2 * i as u32 + 1);
+            self.slots[i].state.store(DRAWN, Ordering::Release);
+        }
+        self.asking = self.in_order().find(|&i| self.is(i, DRAWN)).filter(|&i| self.slots[i].frame + LATER <= self.frame);
+        if let Some(i) = self.asking {
+            let first = 2 * i as u32;
+            enc.resolve_query_set(&self.queries, first..first + 2, &self.resolved, 0);
             enc.copy_buffer_to_buffer(&self.resolved, 0, &self.slots[i].buffer, 0, 16);
         }
     }
 
-    /// What there is to do with it once the frame is sent.
+    /// What there is to do with them once the frame is sent.
     pub(crate) fn times(&mut self) -> Option<Times> {
-        let slot = &self.slots[self.recording.take()?];
+        let slot = &self.slots[self.asking.take()?];
         slot.state.store(SENT, Ordering::Release);
         Some(Times { buffer: slot.buffer.clone(), state: slot.state.clone() })
+    }
+
+    fn in_order(&self) -> impl Iterator<Item = usize> {
+        let oldest = self.oldest;
+        (0..SLOTS).map(move |i| (oldest + i) % SLOTS)
+    }
+
+    fn is(&self, slot: usize, state: u8) -> bool {
+        self.slots[slot].state.load(Ordering::Acquire) == state
+    }
+
+    /// The frames so far were not like those to come.
+    pub(crate) fn forget(&mut self) {
+        self.forgotten = self.frame;
     }
 
     /// The time of a frame that has been drawn, if there is one not read
     /// yet, in milliseconds.
     pub(crate) fn read(&mut self) -> Option<f32> {
-        let slot = &self.slots[self.oldest];
-        if slot.state.load(Ordering::Acquire) != HERE {
-            return None;
+        while self.is(self.oldest, HERE) {
+            let slot = &self.slots[self.oldest];
+            let frame = slot.frame;
+            let ticks = slot.buffer.get_mapped_range(..).ok().and_then(|bytes| {
+                let at = |i: usize| Some(u64::from_le_bytes(bytes.get(i..i + 8)?.try_into().ok()?));
+                at(8)?.checked_sub(at(0)?)
+            });
+            slot.buffer.unmap();
+            slot.state.store(FREE, Ordering::Release);
+            self.oldest = (self.oldest + 1) % SLOTS;
+            if let (true, Some(ticks)) = (frame > self.forgotten, ticks) {
+                return Some(ticks as f32 * self.period / 1e6);
+            }
         }
-        let ticks = slot.buffer.get_mapped_range(..).ok().and_then(|bytes| {
-            let at = |i: usize| Some(u64::from_le_bytes(bytes.get(i..i + 8)?.try_into().ok()?));
-            at(8)?.checked_sub(at(0)?)
-        });
-        slot.buffer.unmap();
-        slot.state.store(FREE, Ordering::Release);
-        self.oldest = (self.oldest + 1) % SLOTS;
-        Some(ticks? as f32 * self.period / 1e6)
+        None
     }
 }
 
