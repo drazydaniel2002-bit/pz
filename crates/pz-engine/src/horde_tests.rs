@@ -709,3 +709,72 @@ fn a_horde_gets_as_far_taking_turns() {
     }
     assert!(fewer * 2 < updates, "{fewer} updates of {updates}");
 }
+
+/// A blow begins once the player has moved, and it is there that it is told
+/// from a stomp: who is on the floor has to be seen then too.
+#[test]
+fn a_player_stomps_on_who_is_on_the_floor() {
+    let mut h = Horde::new(1);
+    h.world.action_groups.insert(ActionGroup::from_xml(
+        "player",
+        Some("<actiongroup><initial>idle</initial></actiongroup>"),
+        &[(
+            "idle",
+            &[("s.xml", "<transition><transitionTo>stomp</transitionTo><conditions><isTrue>bDoStomp</isTrue></conditions></transition>")],
+        ), ("stomp", &[])],
+    ));
+    let mut p = Phases::default();
+    h.frame(&mut p);
+    let player = crate::world_update::local_players()[0].clone().unwrap();
+    {
+        let z = &mut h.world.zombies[0];
+        place(z, CENTRE + 0.4, CENTRE);
+        z.vars.on_floor = true;
+        let mut p = player.borrow_mut();
+        place(&mut p, CENTRE, CENTRE);
+        p.set_forward_direction(1.0, 0.0);
+        (p.vars.do_shove, p.vars.aim_at_floor) = (true, true);
+    }
+    let id = h.world.zombies[0].id;
+    h.world.postupdate_characters(&mut h.lua, &FrameSim::capture()).unwrap();
+    let p = player.borrow();
+    assert_eq!(p.current_state_name().as_deref(), Some("SwipeStatePlayer"));
+    assert_eq!(p.vars.target_on_ground, Some(id));
+    assert!(p.vars.shove_stomp_anim, "it hurts, as a shove does not");
+}
+
+/// A zombie that only heard something hits the door in its way, as one that
+/// sees somebody does.
+#[test]
+fn a_zombie_after_a_noise_hits_the_door_in_its_way() {
+    let mut h = Horde::new(1);
+    let (x, y) = (CENTRE as i32 + 4, CENTRE as i32);
+    with_world(|w| {
+        let sq = w.cell.as_ref().unwrap().get_grid_square(x, y, 0).unwrap();
+        let mut sq = sq.borrow_mut();
+        let id = sq.new_object_id();
+        let door = pz_world::objects::IsoDoor { north: false, health: 500, max_health: 500, ..Default::default() };
+        sq.objects.push(pz_world::ObjectSlot::new(IsoObject::new(id, ObjectKind::Door(door), None)));
+        sq.special_objects.push(id);
+    });
+    let mut p = Phases::default();
+    h.frame(&mut p);
+    // Nobody it could see.
+    pz_lua_api::bind_players::set_player(0, None);
+    let z = &mut h.world.zombies[0];
+    place(z, x as f32 + 0.6, y as f32 + 0.5);
+    z.set_forward_direction(-1.0, 0.0);
+    z.zombie.bonus_spot_time = 0.0;
+    z.vars.target = None;
+    z.vars.time_since_seen_flesh = 1000.0;
+    z.zombie.delayed_sound = (x - 3, y, 0);
+    (z.zombie.sound_react_delay, z.zombie.time_since_respond_to_sound) = (0.0, 100.0);
+    let mut hit = false;
+    for _ in 0..240 {
+        h.frame(&mut p);
+        hit |= h.world.zombies[0].zombie.thump_target.is_some();
+        if hit { break; }
+    }
+    let z = &h.world.zombies[0];
+    assert!(hit, "{:?} at {} of {x}, {:?}", z.current_state_name(), z.vars.x, h.world.errors);
+}

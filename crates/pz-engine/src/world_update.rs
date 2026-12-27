@@ -1968,18 +1968,20 @@ impl IsoWorld {
         // Each player's events go to Lua with that player (its state
         // changes here can kill it: `PlayerFallDownState.enter`).
         for p in local_players().into_iter().flatten().filter(|p| !p.borrow().vars.died_body) {
-            let IsoWorld { sprites, states_runtime, models, floor_world, .. } = self;
-            let Some(sprites) = sprites.as_mut() else {
-                return Ok(());
-            };
+            let prey = self.lend_prey();
+            let IsoWorld { sprites, states_runtime, models, floor_world, zombies, pathfind, .. } = self;
             let from = sim.events.borrow().len();
-            let result = with_states(sprites, states_runtime, models.as_mut(), sim, floor_world.as_ref(), |w| {
+            // With the zombies: a blow begins here, and it is a stomp if one
+            // of them is on the floor. And with the paths: what someone bumps
+            // into depends on where they are going.
+            let result = sprites.as_mut().and_then(|sprites| with_states_characters_and_path(sprites, states_runtime, LentModels::lend(models.as_mut()), sim, floor_world.as_ref(), Some(zombies), pathfind.as_mut(), None, |w| {
                 let chars = chars.borrow();
                 pz_lua_api::bind_players::set_player_instance(Some(p.clone()));
                 let mut cx = StateCx::new(&sm, &chars, sim, &mut *w);
                 p.borrow_mut().postupdate_player(&mut cx);
                 cx.state_result()
-            });
+            }));
+            self.return_prey(prey);
             let died = died_since(sim, from);
             if let Some(Err(error)) = result {
                 return self.finish_state_host_fault(lua, Some(&p), sim, Vec::new(), error);
@@ -1997,14 +1999,16 @@ impl IsoWorld {
         let turns = self.horde.turns_of(&self.zombies);
         let players: Vec<LuaGameCharacterRef> = local_players().into_iter().flatten().collect();
         let lent = self.lend_players(&players);
-        let IsoWorld { sprites, states_runtime, zombies, models, floor_world, horde, zombie_sounds, .. } = self;
-        let result = sprites.as_mut().and_then(|sprites| with_states_and_characters(
+        let IsoWorld { sprites, states_runtime, zombies, models, floor_world, horde, zombie_sounds, pathfind, .. } = self;
+        let result = sprites.as_mut().and_then(|sprites| with_states_characters_and_path(
             sprites,
             states_runtime,
-            models.as_mut(),
+            LentModels::lend(models.as_mut()),
             sim,
             floor_world.as_ref(),
             Some(zombies),
+            pathfind.as_mut(),
+            None,
             |w| {
                 let chars = chars.borrow();
                 let started = std::time::Instant::now();

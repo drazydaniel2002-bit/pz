@@ -517,6 +517,12 @@ golpear y que la rueda no movía la cámara.
   fotograma y suenan como mucho 10 a la vez (6 con 4 hilos o menos).
 - **Golpear y empujar.** Faltaban el arma de las manos vacías (`Base.BareHands`), el silbido del arma, el golpe en la
   cabeza o el cuerpo, el de las armaduras, y el tiempo que un zombi tarda en reponerse.
+- **Pisar y rematar en el suelo.** El golpe empieza después de moverse, y en ese momento el motor no le enseñaba los
+  zombis al jugador: con uno caído a los pies la animación era la del pisotón, pero el golpe se quedaba en un empujón al
+  aire. Lo mismo con el bate. Lo vigila `a_player_stomps_on_who_is_on_the_floor` (`pz-engine/src/horde_tests.rs`).
+- **Las puertas.** Un zombi que va hacia un ruido se paraba delante de una puerta cerrada, porque al chocar con ella no
+  sabía adónde iba. Ahora la golpea, igual que el que persigue a alguien. Lo vigila
+  `a_zombie_after_a_noise_hits_the_door_in_its_way`.
 - **Correr.** Las medias vueltas daban vuelta y media: al esqueleto de las personas le faltaban los huesos que giran el
   tronco y los que cambian de padre. Un paso dicho a la vez por dos animaciones mezcladas sonaba dos veces.
 - **El zoom** iba a su destino de golpe o no iba. Ahora la rueda pide un nivel y la cámara llega en una quinta de segundo.
