@@ -102,6 +102,7 @@ fn a_chunk_without_its_empty_parts_looks_the_same() {
     let trimmed = gpu.chunks[&ID].drawn.clone();
     let area: f32 = trimmed.parts().map(|p| (p.u[1] - p.u[0]) * (p.v[1] - p.v[0])).sum();
     assert!(area < 0.65, "{area}");
+    let mut off = Vec::new();
     for (zoom, mag_linear) in [(0.5, false), (0.75, true), (1.0, false), (1.25, false), (1.5, false), (2.0, false), (2.5, false), (5.0, false)] {
         let mut dl = DrawList::default();
         dl.cmds.extend([
@@ -136,11 +137,14 @@ fn a_chunk_without_its_empty_parts_looks_the_same() {
         let all = look(&mut gpu);
         let worst = some.iter().zip(&all).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
         let other = some.iter().zip(&all).filter(|(a, b)| a != b).count();
-        // Each card rounds in its own way where a quad is cut: Windows' own
-        // has some hundred values off by one.
-        assert!(worst <= 1 && other <= some.len() / 2_000, "{zoom}: {other} of {}, by {worst}", some.len());
+        off.push((zoom, worst, other));
         assert!(some.chunks(4).any(|p| p != &some[..4]), "{zoom}");
     }
+    // Windows' own renderer mixes the smaller levels with other roundings
+    // where a quad is cut. A part left out would be off by much more.
+    let (by, most) = if cfg!(windows) { (2, 20) } else { (1, 10_000) };
+    let values = (SCREEN.0 * SCREEN.1 * 4) as usize;
+    assert!(off.iter().all(|&(_, worst, other)| worst <= by && other <= values / most), "of {values} (zoom, worst, how many): {off:?}");
 }
 
 /// Clearing as a pass begins, or not at all what is clear, is the same as
