@@ -1005,7 +1005,7 @@ mod tests {
     fn who_listens_seldom_hears_what_it_missed() {
         let mut w = TestWorld::default();
         let mut m = WorldSoundManager { longest_wait: 100, ..Default::default() };
-        m.add_sound_flags(&mut w, None, 0, 0, 0, 50, 50, 0.0, 1.0, flags::STRESS_ZOMBIES).unwrap();
+        m.add_sound_flags(&mut w, None, 0, 0, 0, 50, 50, 0.0, 1.0, false, false, false, false, flags::STRESS_ZOMBIES).unwrap();
         let often = zombie(5.0, 5.0);
         let seldom = Listener { waited: 100, ..zombie(5.0, 5.0) };
         let hears = |m: &WorldSoundManager, l: &Listener| m.get_biggest_sound_zomb(&TestWorld::default(), 5, 5, 0, true, Some(l)).sound.is_some();

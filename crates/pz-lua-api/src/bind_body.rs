@@ -98,6 +98,18 @@ pub fn body_part_value(chr: &LuaGameCharacterRef, index: usize) -> Value {
     })
 }
 
+/// Lets go of the objects of a character that is gone.
+pub(crate) fn forget_character(chr: &LuaGameCharacterRef) {
+    let owner = Rc::as_ptr(chr) as usize;
+    let gone: Vec<Value> = HANDLES.with(|h| {
+        let mut handles = h.borrow_mut();
+        let Some(body) = handles.remove(&(false, owner, 0)) else { return Vec::new() };
+        let parts: Vec<_> = handles.keys().filter(|id| id.1 == owner).copied().collect();
+        parts.iter().filter_map(|id| handles.remove(id)).chain([body]).collect()
+    });
+    drop(gone);
+}
+
 fn float_arg(c: &NativeCall<'_>, i: usize) -> f32 {
     num_arg(c, i) as f32
 }

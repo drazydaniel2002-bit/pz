@@ -97,7 +97,10 @@ fn tidy(zombies: &CharacterList<LuaItem>) {
         ids.iter().filter_map(|id| cells.remove(id)).collect()
     });
     ALIVE.set(known - gone.len());
-    gone.iter().for_each(forget_character);
+    for chr in &gone {
+        forget_character(chr);
+        crate::bind_body::forget_character(chr);
+    }
 }
 
 /// The body of a zombie Lua made, for the engine's list. Its Lua object

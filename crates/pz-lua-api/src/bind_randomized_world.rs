@@ -200,6 +200,14 @@ pub fn register(thread: &mut Thread, getters: &[(String, String)]) {
     register_with_items(thread, getters, &[]);
 }
 
+/// The receiver, which may be of a class that extends the base.
+fn this_base(c: &pz_kahlua::NativeCall<'_>) -> pz_kahlua::LuaResult<()> {
+    match c.arg(0) {
+        Value::Object(o) if o.as_any().is::<LuaRBBasic>() => Ok(()),
+        _ => crate::expose::this::<LuaRandomizedWorldBase>(c).map(|_| ()),
+    }
+}
+
 /// [`register`] with explicit `get*ClutterItem()` mappings read from
 /// `projectzomboid.jar` (falling back to `<getter>Item` for every clutter list
 /// getter not already listed).
@@ -212,7 +220,7 @@ pub fn register_with_items(
     for (method, field) in getters {
         let field = field.clone();
         b.method(method, move |c| {
-            crate::expose::this::<LuaRandomizedWorldBase>(c)?;
+            this_base(c)?;
             Ok(c.push(Value::Object(list_of(&field))))
         });
     }
@@ -225,7 +233,7 @@ pub fn register_with_items(
     }
     for (method, field) in registered_items {
         b.method(&method, move |c| {
-            crate::expose::this::<LuaRandomizedWorldBase>(c)?;
+            this_base(c)?;
             let v = match clutter_item(&field) {
                 Some(s) => Value::str(&s),
                 None => Value::Nil,

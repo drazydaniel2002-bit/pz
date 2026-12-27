@@ -201,8 +201,8 @@ fn no_item_gets_more_than_the_bound_of_the_chances() {
     let mut some = |max: f32| rand.next(10_000) as f32 / 10_000.0 * max;
     let mut tight = 0;
     for _ in 0..400 {
-        for (_, modifier) in l.modifiers.iter_mut() {
-            *modifier = some(4.0);
+        for (ty, _) in item_picker::LOOT_TYPES {
+            l.modifiers.insert(ty, some(4.0));
         }
         l.generator_spawning = some(9.0) as i32;
         l.zombies = some(7.0) as i32;

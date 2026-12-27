@@ -171,6 +171,54 @@ Lo que cambia:
 De paso, al repasar las peticiones del que camina solo (`path_mover.rs`): abre las puertas cerradas de su camino si no
 están con llave, y se gira hacia la ventana o el coche; antes se pedía y nadie lo hacía.
 
+### Repartir la horda y no pintar de más (versión 18)
+
+La misma prueba, con los 18 180 zombis persiguiendo al jugador. Milisegundos de juego por fotograma, sin contar lo que tarda
+el procesador en hacer de tarjeta gráfica (en un equipo de verdad lo hace la gráfica):
+
+| Caso | Versión 17 | Versión 18 |
+| --- | --- | --- |
+| 18 180 persiguiendo | 33,2 ms | @CAZA@ |
+| 18 180 quietos | unos 30 ms | @QUIETOS@ |
+| Cruzar mapa nuevo sin parar, sin horda | sin medir | @MAPA@ |
+| Memoria del proceso, con la horda | 7,9 GB | 3,0 GB |
+
+**Procesador**
+
+- `pz-jobs` (`gather`, `change`, `gather_some`): lo que se hace con cada zombi de la lista (a quién le toca, quién se ve,
+  quién roza a quién) va repartido entre los núcleos, siempre con el mismo resultado que uno por uno.
+- `sight.rs`, `spot.rs`: lo que ve cada jugador se apunta una vez por fotograma en bits, y no se pregunta casilla a casilla.
+- `zombie_turns.rs`: el que solo piensa (quieto y sin nadie a la vista) no pasa por la animación, y el que camina donde
+  nadie lo ve sigue andando sin ella hasta 0,9 o 1,8 s.
+- `effort.rs`: si el equipo no llega a su ritmo durante un rato, los menús se repintan menos y la horda espera algo más. En
+  cuanto le sobra tiempo, vuelve a lo normal.
+- Los menús se dibujan de nuevo solo si algo cambió (`KeptUi`).
+- Quitar un trozo de mapa con la horda encima buscaba a cada zombi por toda la lista: ahora van todos de una vez
+  (`remove_zombies`). El guardado automático reparte el mapa y lo demás en momentos distintos.
+
+**Gráfica**. Se midió qué se pintaba en cada pasada, y en una pantalla de 0,92 millones de píxeles se tocaban unos 16,5:
+
+- `drawn.rs`: cada trozo de mapa es una imagen de 1024 × 1024 casi vacía, y se ponen unas treinta por fotograma. Se
+  apunta dónde hay algo y solo se pinta eso: de 6,7 a 1,5 millones de píxeles.
+- `Wipe`: los siete borrados de pantalla entera los hace la gráfica al empezar la pasada, sin pintar nada.
+- `vispoly.wgsl`: el oscurecido de lo que no se ve leía 25 texeles por píxel de una textura sin transparencia, y la suma
+  siempre daba 1. Fuera.
+- `screen.wgsl`: el grano de la imagen (un tercio de un nivel de color, de 256) pide un seno por píxel en vez de doce. Con las
+  gafas de visión nocturna, donde sí se ve, es el de siempre.
+- Las copias pequeñas de cada trozo se hacen cuando la cámara está lo bastante lejos para usarlas; antes, diez por trozo
+  siempre.
+
+Cruzando mapa nuevo, un fotograma con todo (dibujado por el procesador) pasa de 135 a 76 ms.
+
+**Memoria**
+
+- Los mapas de profundidad van en un canal en vez de cuatro, y lo que casi todos los zombis tienen igual se guarda una vez
+  (`Alike`).
+- Las texturas destruidas (el mapa del mundo, los vídeos) no se borraban de la tarjeta. Un coche cuya textura llegaba tarde
+  se quedaba sin ella.
+- Cuatro listas de la parte de Lua crecían sin fin (los mensajes del chat, los marcadores del mundo, los ejes del editor y
+  los golpes).
+
 ### Equipos con poca memoria
 
 - **Texturas**: van comprimidas (DXT5, como en el juego original): 5,3 MB por hoja en vez de 21,3. Se preparan en otros

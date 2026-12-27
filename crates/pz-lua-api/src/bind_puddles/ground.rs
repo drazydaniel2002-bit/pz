@@ -160,22 +160,26 @@ fn compute_level(
     if !low_quality {
         return Ok(perlin_level(uv, dir, size));
     }
-    let Some(texture) = pz_render::get_shared_texture_ref("media/textures/puddles_hm.png")
-        .map_err(crate::bind_render::texture_error)?
-    else {
-        return Ok(-1.0);
-    };
-    let handle =
-        pz_render::try_texture_descriptor(&texture).map_err(crate::bind_render::texture_error)?;
-    let textures = crate::bind_render::textures();
-    let textures = textures
-        .try_borrow()
-        .map_err(|_| borrowed("texture pixels"))?;
-    let image = handle
-        .id
-        .and_then(|id| textures.data(id))
-        .and_then(|d| d.image.as_ref());
+    let image = heights();
     Ok(image
-        .and_then(|image| texture_level(uv, dir, size, image))
+        .and_then(|image| texture_level(uv, dir, size, &image))
         .unwrap_or(-1.0))
+}
+
+const HEIGHTS: &str = "media/textures/puddles_hm.png";
+
+thread_local! {
+    /// The pixels of [`HEIGHTS`], once they have been found.
+    static KEPT: std::cell::OnceCell<std::rc::Rc<pz_render::ImageData>> = const { std::cell::OnceCell::new() };
+}
+
+/// The texture that draws the puddles, to know where they are. The one that
+/// is drawn has its pixels only on the card, so it is read once more.
+fn heights() -> Option<std::rc::Rc<pz_render::ImageData>> {
+    KEPT.with(|kept| {
+        if kept.get().is_none() {
+            let _ = kept.set(std::rc::Rc::new(crate::bind_render::read_image(HEIGHTS)?));
+        }
+        kept.get().cloned()
+    })
 }

@@ -77,11 +77,12 @@ pub(super) fn register_seat_place(thread: &mut Thread) {
         }
         .ok_or_else(|| pz_kahlua::LuaError::runtime("expected VehicleScript.Position receiver"))
     }
-    b.method("getOffset", |c| {
+    // The positions of a script itself are handles into it.
+    b.method_unless::<crate::bind_scripts::ScriptHandle>("getOffset", |c| {
         let v = place(c, |p| vector3f_value([p.0.offset.x, p.0.offset.y, p.0.offset.z]))?;
         Ok(c.push(v))
     });
-    b.method("getArea", |c| {
+    b.method_unless::<crate::bind_scripts::ScriptHandle>("getArea", |c| {
         let v = place(c, |p| p.0.area.as_deref().map_or(Value::Nil, Value::str))?;
         Ok(c.push(v))
     });

@@ -237,12 +237,17 @@ fn owner_value(component: &ComponentRef) -> LuaResult<Value> {
     ))
 }
 
+/// `getOwner()` of the `FluidContainer` a method is called on.
+pub(crate) fn owner_of(c: &NativeCall<'_>) -> LuaResult<Value> {
+    owner_value(&component(c)?)
+}
+
 pub fn register(thread: &mut Thread) {
     pz_inventory::component_host::install_item_fluid_observer(Some(
         crate::bind_item_container::on_fluid_update,
     ));
     let base = expose_class(thread, COMPONENT_CLASS, None);
-    base.method("getOwner", |c| Ok(c.push(owner_value(&component(c)?)?)));
+    base.method("getOwner", |c| Ok(c.push(owner_of(c)?)));
     let fluid = expose_class(thread, FLUID_CONTAINER_CLASS, Some(COMPONENT_CLASS));
     fluid.method("getCapacity", |c| {
         Ok(c.push(capacity(&component(c)?)? as f64))

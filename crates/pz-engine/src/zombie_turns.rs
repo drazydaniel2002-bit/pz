@@ -443,6 +443,10 @@ impl IsoWorld {
             let more = 1.0 + 0.5 * crate::effort::short_of_time();
             waits[WALKING].iter_mut().for_each(|w| *w *= more);
         }
+        if stretch.seen == NOTCHES {
+            // Nor so: four frames for those in sight instead of three.
+            waits[1..HIDDEN].iter_mut().for_each(|w| *w *= 1.0 + 0.34 * crate::effort::short_of_time());
+        }
         let mut told = std::mem::take(&mut self.horde.told);
         // SAFETY: of each it reads plain values and changes only its turn.
         unsafe {

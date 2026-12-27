@@ -666,11 +666,13 @@ mod tests {
         let b = p.borrow_mut();
         assert_eq!(ChatPlayer::get_x(&*p), 0.0);
         drop(b);
-        // Players' slots and character values attach an element.
+        // Players' slots and character values attach an element; a zombie
+        // has none until it needs it.
         let z = new_chr(CharacterKind::Zombie, 0.0, 0.0);
-        assert!(z.borrow().chat.element.is_none());
         crate::bind_character_sim::character_value(&z);
-        assert!(z.borrow().chat.element.is_some());
+        assert!(z.borrow().chat.element.is_none());
+        let el = chat_element(&z);
+        assert!(z.borrow().chat.element.is_some() && Rc::ptr_eq(&el, &chat_element(&z)));
         let players = CharacterChatPlayers;
         assert_eq!(players.num_players(), 1);
         assert!(players.player(0).is_some() && players.player(1).is_none() && players.instance().is_some());

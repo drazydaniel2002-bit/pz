@@ -677,7 +677,7 @@ pub fn register(thread: &mut Thread) {
     });
 }
 
-fn register_list(thread: &mut Thread) {
+pub(crate) fn register_list(thread: &mut Thread) {
     let b = expose_class(thread, ARRAY_LIST, None);
     b.ctor(|c| {
         // `new ArrayList()`, `new ArrayList(int)`, `new ArrayList(Collection)`.

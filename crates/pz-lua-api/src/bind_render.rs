@@ -132,6 +132,13 @@ pub fn install_texture_capture(fs: Rc<RefCell<GameFs>>) {
     retired.push_payload(Box::new((old_fs, old_provider)));
     pz_inventory::component_host::retire_components(retired);
 }
+/// The pixels of an image of the game, for who has to look at them: those of
+/// a texture go to the card and are gone.
+pub fn read_image(path: &str) -> Option<pz_render::ImageData> {
+    let file = FS.with(|fs| fs.try_borrow().ok()?.as_ref()?.try_borrow().ok()?.resolve(path).map(|p| p.to_path_buf()))?;
+    let input = std::io::BufReader::new(std::fs::File::open(file).ok()?);
+    pz_render::ImageData::from_png(input, false).map_err(|e| eprintln!("{path}: {e}")).ok()
+}
 fn get<R>(c: &NativeCall<'_>, f: impl FnOnce(&Texture) -> R) -> pz_kahlua::LuaResult<R> {
     with_this::<LuaTexture, _>(c, |t| {
         t.0.try_borrow()

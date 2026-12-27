@@ -373,18 +373,6 @@ impl LuaObject for FreeRect {
     }
 }
 
-/// A `java.util.ArrayList` returned by a getter (a snapshot of the list).
-struct JavaList(Vec<Value>);
-
-impl LuaObject for JavaList {
-    fn class_name(&self) -> &str {
-        "java.util.ArrayList"
-    }
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-}
-
 fn obj(key: Key) -> Value {
     HANDLES.with(|h| {
         let mut h = h.borrow_mut();
@@ -407,8 +395,9 @@ fn opt(key: Option<Key>) -> Value {
     key.map_or(Value::Nil, obj)
 }
 
+/// A `java.util.ArrayList` returned by a getter (a snapshot of the list).
 fn list(items: impl IntoIterator<Item = Value>) -> Value {
-    Value::Object(Rc::new(JavaList(items.into_iter().collect())))
+    crate::bind_java_util::list_value(items.into_iter().collect())
 }
 
 fn long(v: i64) -> Value {
@@ -677,75 +666,11 @@ fn register_world(thread: &mut Thread, drag_event: Option<Rc<RefCell<crate::even
     lua_world::register_zone(thread);
 }
 
-/// Instance metatable for the lists getters return, unless another module
-/// already exposes `java.util.ArrayList`.
+/// The methods of the lists getters return, unless they are there already.
 fn register_array_list(thread: &mut Thread) {
-    if !thread
-        .class_metatables
-        .get_str("java.util.ArrayList")
-        .is_nil()
-    {
-        return;
+    if thread.class_metatables.get_str(crate::bind_java_util::ARRAY_LIST).is_nil() {
+        crate::bind_java_util::register_list(thread);
     }
-    let meta = TableRef::new();
-    let methods = TableRef::new();
-    meta.set_str("__index", methods.clone());
-    thread.class_metatables.set_str("java.util.ArrayList", meta);
-    let this =
-        |c: &NativeCall<'_>| -> LuaResult<Rc<dyn LuaObject>> { crate::expose::this::<JavaList>(c) };
-    let items = |o: &Rc<dyn LuaObject>| o.as_any().downcast_ref::<JavaList>().unwrap().0.clone();
-    type Body = Rc<dyn Fn(&mut NativeCall<'_>) -> LuaResult<usize>>;
-    let add = |name: &str, f: Body| {
-        methods.set_str(
-            name,
-            Value::Native(NativeFunction::new(name, move |c| f(c))),
-        );
-    };
-    add(
-        "size",
-        Rc::new(move |c| {
-            let n = items(&this(c)?).len() as i32;
-            Ok(c.push(n))
-        }),
-    );
-    add(
-        "isEmpty",
-        Rc::new(move |c| {
-            let e = items(&this(c)?).is_empty();
-            Ok(c.push(e))
-        }),
-    );
-    add(
-        "get",
-        Rc::new(move |c| {
-            let v = items(&this(c)?);
-            let i = int_arg(c, 1);
-            let r = usize::try_from(i).ok().and_then(|i| v.get(i).cloned());
-            match r {
-                Some(x) => Ok(c.push(x)),
-                None => Err(index_oob(i as i64, v.len())),
-            }
-        }),
-    );
-    add(
-        "contains",
-        Rc::new(move |c| {
-            let x = c.arg(1);
-            let r = items(&this(c)?).iter().any(|v| v.raw_equals(&x));
-            Ok(c.push(r))
-        }),
-    );
-    add(
-        "indexOf",
-        Rc::new(move |c| {
-            let x = c.arg(1);
-            let r = items(&this(c)?)
-                .iter()
-                .position(|v| v.raw_equals(&x))
-                .map_or(-1, |i| i as i32);
-            Ok(c.push(r))
-        }),
-    );
 }
 
 // ---------------------------------------------------------------- RoomDef

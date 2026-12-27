@@ -64,11 +64,12 @@ fn early_real_script_capture_and_lua_share_actual_mutable_texture_with_real_pixe
     let descriptor = pz_render::try_texture_descriptor(&actual).unwrap();
     assert_eq!((descriptor.width, descriptor.height), (2, 1));
     let manager = textures();
-    let manager = manager.borrow();
-    let data = manager.data(descriptor.id.unwrap()).unwrap();
-    let image = data.image.as_ref().unwrap();
+    let upload = manager.borrow_mut().data_mut(descriptor.id.unwrap()).unwrap().take_upload().unwrap();
+    assert_eq!(&upload.levels[0][..8], &[255, 0, 0, 255, 0, 0, 255, 0]);
+    // Those are the card's from then on; the image can be read again.
+    let image = read_image("media/textures/Item_ActualCapture.png").unwrap();
     assert_eq!(&image.data.pixels[..8], &[255, 0, 0, 255, 0, 0, 255, 0]);
-    drop(manager);
+    assert!(read_image("media/textures/Nothing.png").is_none());
     actual.0.borrow_mut().offset_x = 23.0;
     let mut lua = LuaManager::init(fs.clone()).unwrap();
     let get = lua.thread.globals().get_str("tryGetTexture");

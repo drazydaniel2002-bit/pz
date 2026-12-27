@@ -92,7 +92,13 @@ pub(super) fn register(t: &mut Thread) {
     b.method("isValid", |c| Ok(c.push(true)));
     for name in ["getGameEntity", "getOwner"] {
         b.method(name, |c| {
-            let v = part(c, |p| Ok(p.owner.clone()))?;
+            let this = c.arg(0);
+            let own = match &this {
+                Value::Object(o) => o.as_any().downcast_ref::<Part>().map(|p| p.owner.clone()),
+                _ => None,
+            };
+            // What holds a liquid is a part of another kind.
+            let v = own.map_or_else(|| crate::bind_fluid_container::owner_of(c), Ok)?;
             Ok(c.push(v))
         });
     }
