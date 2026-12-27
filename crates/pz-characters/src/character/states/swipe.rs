@@ -68,10 +68,10 @@ pub struct AttackVars {
     pub targets_prone: Vec<HitInfo>,
 }
 
-/// The bare hands (`IsoLivingCharacter.bareHands`, `Base.BareHands`).
+/// The bare hands of a character that was not given any
+/// (`IsoLivingCharacter.bareHands` is `Base.BareHands`, whose reach and
+/// angle are data): [`GameCharacter::bare_hands_weapon`] reads its own.
 pub(crate) fn bare_hands_stats() -> WeaponStats {
-    // Base.BareHands script values are data; the fields combat reads for a
-    // shove only need identity and the flags below.
     WeaponStats {
         id: -1,
         item_type: "BareHands".into(),
@@ -89,6 +89,19 @@ pub(crate) fn bare_hands_stats() -> WeaponStats {
     }
 }
 
+/// `ParameterMeleeHitSurface.Material`: what a blow lands on.
+const SURFACE_BODY: f32 = 1.0;
+const SURFACE_HEAD: f32 = 4.0;
+
+/// `getZombieHitSound()`, or `getHitFloorSound()` for a blow at somebody
+/// lying there.
+fn blow_sound(sm: &pz_scripts::ScriptManager, weapon: &InventoryItem, at_floor: bool) -> Option<String> {
+    let script = crate::character::items::script_item(sm, weapon)?;
+    let script = script.borrow();
+    let floor = if at_floor { script.hit_floor_sound.clone() } else { None };
+    floor.or_else(|| script.hit_sound.clone())
+}
+
 impl<I: 'static> GameCharacter<I> {
     /// The attack weapon (`attackVars.getWeapon`): the primary hand
     /// weapon, else the bare hands.
@@ -101,7 +114,15 @@ impl<I: 'static> GameCharacter<I> {
                 }
             }
         }
-        (bare_hands_stats(), self.bare_hands.clone())
+        self.bare_hands_weapon(sm)
+    }
+
+    /// `bareHands`: what a shove, a stomp and a punch hit with.
+    pub fn bare_hands_weapon(&self, sm: &pz_scripts::ScriptManager) -> (WeaponStats, Option<InventoryItem>) {
+        let stats = self.bare_hands.as_ref().and_then(|item| WeaponStats::of(sm, item));
+        // By id it is nobody's hand item.
+        let stats = stats.map(|w| WeaponStats { id: -1, bare_hands: true, ..w });
+        (stats.unwrap_or_else(bare_hands_stats), self.bare_hands.clone())
     }
 
     /// `getDotWithForwardDirection(x, y)`.
@@ -174,7 +195,7 @@ impl<I: 'static> GameCharacter<I> {
             (st.ballistics_start_position, st.ballistics_end_position)
         };
         let ballistic_hit = |h: &HitInfo| crate::character::firearm::ranged::is_point_within_distance(start, end, [h.x, h.y, h.z], threshold);
-        let bare = bare_hands_stats();
+        let (bare, _) = self.bare_hands_weapon(sm);
         let mut too_close: Option<HitInfo> = None;
         let ids = cx.world.characters_near(self.vars.x, self.vars.y, self.vars.z, range);
         let from = self.square_xyz();
@@ -436,6 +457,16 @@ impl<I: 'static> GameCharacter<I> {
             let Some(item) = weapon_item.as_ref() else { continue };
             let Some(mut target) = cx.world.take_character(h.target) else { continue };
             let damage = target.hit(item, self, damage_split, ignore_damage, range_del, cx);
+            if let Some(sound) = blow_sound(sm, item, self.attack_vars.aim_at_floor) {
+                // `setMeleeHitSurface`: the head or the body.
+                let head = hit_head > 0 || target.vars.last_hit_part == types.index("Head")? as i32;
+                cx.ctx.event(SimEvent::ObstacleSound {
+                    name: sound,
+                    parameter: "MeleeHitSurface",
+                    value: if head { SURFACE_HEAD } else { SURFACE_BODY },
+                    movement_speed: false,
+                });
+            }
             let (health, close_killed, dead) = (target.health, target.vars.close_killed, target.is_dead());
             cx.world.put_character(target);
             let damage = damage?;
@@ -656,7 +687,17 @@ impl<I: 'static> State<I> for SwipeStatePlayer {
         } else if is("PlaySwingSound") {
             if owner.is_local_player(cx.ctx) && !owner.get_variable_boolean("PlayedSwingSound") {
                 owner.set_variable_bool("PlayedSwingSound", true);
-                cx.ctx.event(SimEvent::SwingSound(e.event.parameter_value.clone().unwrap_or_default()));
+                // Nearly every swing leaves it to the weapon.
+                let named = e.event.parameter_value.clone().filter(|s| !s.trim().is_empty());
+                let own = || {
+                    let (_, weapon) = owner.attacking_weapon(cx.sm);
+                    let script = crate::character::items::script_item(cx.sm, &weapon?)?;
+                    let sound = script.borrow().swing_sound.clone();
+                    sound
+                };
+                if let Some(sound) = named.or_else(own) {
+                    cx.ctx.event(SimEvent::SwingSound(sound));
+                }
             }
         } else if is("PlayerVoiceSound") {
             if !owner.get_variable_boolean("PlayerVoiceSound") {

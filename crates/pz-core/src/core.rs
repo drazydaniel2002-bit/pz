@@ -338,6 +338,19 @@ impl OffscreenBuffer {
         self.target_zoom[player] = self.get_next_zoom(player, del);
     }
 
+    /// `update()`: the zoom goes to its target, a level in a fifth of a
+    /// second, and the more it has to go the faster.
+    pub fn update_zoom(&mut self, player: usize, seconds: f32) {
+        if !self.zoom_enabled {
+            self.zoom[player] = 1.0;
+            self.target_zoom[player] = 1.0;
+            return;
+        }
+        let (zoom, target) = (self.zoom[player], self.target_zoom[player]);
+        let step = seconds.clamp(0.0, 0.1) * (0.8 + 4.0 * (target - zoom).abs());
+        self.zoom[player] = if (target - zoom).abs() <= step { target } else { zoom + step.copysign(target - zoom) };
+    }
+
     pub fn get_next_zoom(&self, player: usize, del: i32) -> f32 {
         let Some(levels) = self.zoom_levels.as_ref().filter(|_| self.zoom_enabled) else {
             return 1.0;

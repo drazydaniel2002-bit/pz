@@ -1185,6 +1185,12 @@ impl IsoWorld {
         // `ClimateManager.getInstance().update()` runs with `GameTime.update`
         // in `bind_climate::update_game_time` (`IngameState.UpdateStuff`).
         self.update_world(lua, sim)?;
+        crate::guard::part("los sonidos de los zombis", || self.zombie_sounds.update(&mut self.zombies, sim));
+        crate::guard::part("los sonidos de las cosas", || {
+            let IsoWorld { object_sounds, sprites: Some(sprites), radio: Some(radio), .. } = self else { return };
+            let night = pz_lua_api::bind_climate::shared_game_time().borrow().get_night() > 0.5;
+            object_sounds.update(sprites, night, |at| radio.has_power_at(at, sprites));
+        });
         self.step("los hilos del mundo", |w| w.update_thread(sim))
     }
 
@@ -1608,6 +1614,7 @@ impl IsoWorld {
             if p.borrow().vars.died_body {
                 continue;
             }
+            pz_lua_api::bind_items::give_bare_hands(&p);
             pz_lua_api::bind_players::set_player_instance(Some(p.clone()));
             // `IsoPlayer.updateInternal1`: `UIManager.getMoodleUI(playerIndex)
             // .setCharacter(this)` for the local player.
@@ -1787,6 +1794,7 @@ impl IsoWorld {
             heat_sources,
             hearths,
             horde,
+            zombie_sounds,
             ..
         } = self;
         let mut dying = Vec::new();
@@ -1832,6 +1840,7 @@ impl IsoWorld {
                         if z.turn.share > 0.0 {
                             go_on.push((id, z.turn.share));
                         }
+                        crate::zombie_sounds::listen(sim, from, &mut z, &mut zombie_sounds.noises);
                         StateWorld::<LuaItem>::put_character(w, z);
                         let Some(result) = ran.transpose()? else { continue };
                         if died_since(sim, from) {
@@ -1988,7 +1997,7 @@ impl IsoWorld {
         let turns = self.horde.turns_of(&self.zombies);
         let players: Vec<LuaGameCharacterRef> = local_players().into_iter().flatten().collect();
         let lent = self.lend_players(&players);
-        let IsoWorld { sprites, states_runtime, zombies, models, floor_world, horde, .. } = self;
+        let IsoWorld { sprites, states_runtime, zombies, models, floor_world, horde, zombie_sounds, .. } = self;
         let result = sprites.as_mut().and_then(|sprites| with_states_and_characters(
             sprites,
             states_runtime,
@@ -2014,6 +2023,7 @@ impl IsoWorld {
                         && z.zombie.bonus_spot_time <= 0.0
                         && z.is_current_state_id(pz_characters::character::states::ids::ZOMBIE_IDLE);
                     let zombie_id = z.id;
+                    crate::zombie_sounds::listen(sim, from, &mut z, &mut zombie_sounds.noises);
                     StateWorld::<LuaItem>::put_character(w, z);
                     state.transpose()?;
                     if died_since(sim, from) {
@@ -2484,36 +2494,6 @@ impl IsoWorld {
                         pz_lua_api::bind_audio::sound_system()
                             .borrow_mut()
                             .play_world_clip("GainExperienceLevel", [x, y, z], true);
-                    }
-                }
-                SimEvent::PlayerVoiceSound(name) => {
-                    if let Some(actor) = chr {
-                        let (x, y, z) = {
-                            let c = actor.borrow();
-                            (c.vars.x, c.vars.y, c.vars.z)
-                        };
-                        pz_lua_api::bind_audio::sound_system()
-                            .borrow_mut()
-                            .play_world_clip(name, [x, y, z], true);
-                    }
-                }
-                SimEvent::PlayerVoiceSoundNamed(name) => {
-                    if let Some(actor) = chr {
-                        let (x, y, z) = {
-                            let c = actor.borrow();
-                            (c.vars.x, c.vars.y, c.vars.z)
-                        };
-                        pz_lua_api::bind_audio::sound_system()
-                            .borrow_mut()
-                            .play_world_clip(&name, [x, y, z], true);
-                    }
-                }
-                SimEvent::StopPlayerVoiceSound(name) => {
-                    if let Some(actor) = chr {
-                        let _ = pz_lua_api::bind_eat::apply_audio_event(
-                            actor,
-                            &SimEvent::StopSound(name),
-                        );
                     }
                 }
                 SimEvent::MoodleWiggle(moodle) => {
@@ -3299,7 +3279,7 @@ impl IsoWorld {
         // One view of the world for the whole horde: it finds a character by
         // its id, and making it costs a walk over all of them.
         let shared_models = RefCell::new(models);
-        let IsoWorld { sprites, states_runtime, zombies, floor_world, ragdolls, horde, .. } = self;
+        let IsoWorld { sprites, states_runtime, zombies, floor_world, ragdolls, horde, zombie_sounds, .. } = self;
         let ran = sprites.as_ref().and_then(|sprites| {
             with_states_characters_and_path(
                 sprites,
@@ -3356,6 +3336,8 @@ impl IsoWorld {
                                             break;
                                         }
                                     }
+                                    // Its steps are here.
+                                    crate::zombie_sounds::listen(sim, from, &mut chr, &mut zombie_sounds.noises);
                                     if died_since(sim, from) {
                                         dying.push(chr.id);
                                     }
@@ -5221,6 +5203,8 @@ impl IsoWorld {
     /// `PlayerDB.close` and `VehiclesDB2.Reset` (`world_save::close_stores`).
     pub fn stop(&mut self) {
         self.house_alarms.stop();
+        self.zombie_sounds.stop();
+        self.object_sounds.stop();
         self.fire_sounds.stop_all();
         self.heat_sources.clear();
         if !self.flies_emitters.is_empty() {

@@ -513,7 +513,11 @@ fn player(p: &ClassBuilder) {
     }
     same(p, "playRangedWeaponShootSound", "playSound");
     same(p, "startAttackLoopSound", "playSound");
-    p.method("stopPlayerVoiceSound", |c| Ok(c.push(Value::Num(0.0))));
+    p.method("stopPlayerVoiceSound", |c| {
+        let line = str_arg(c, 1).unwrap_or_default();
+        crate::bind_eat::stop_voice(&chr_of(c)?, &line);
+        Ok(0)
+    });
     p.method("DoAttack", |c| {
         let this = c.arg(0);
         call_or(c.thread, &this, "setInitiateAttack", &[Value::Bool(true)], Value::Nil)?;

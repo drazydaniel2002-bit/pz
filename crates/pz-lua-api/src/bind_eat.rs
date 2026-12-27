@@ -12,6 +12,8 @@
 
 mod footsteps;
 
+pub use footsteps::step_parameters;
+
 use crate::bind_character_sim::{character_value, chr_of, with_ctx, LuaGameCharacterRef, ISO_GAME_CHARACTER_CLASS};
 use crate::bind_characters::shared_characters;
 use crate::bind_items::{item_arg, item_env, ItemOutcome};
@@ -156,6 +158,9 @@ pub fn apply_audio_event(chr: &LuaGameCharacterRef, event: &pz_characters::chara
     match event {
         SimEvent::PlayerFootstep => footsteps::play(chr, "HumanFootstepsCombined")?,
         SimEvent::PlaySound(name) | SimEvent::EmitterPlaySound(name) => { play(chr, name); }
+        SimEvent::PlayerVoiceSound(name) => { voice(chr, name); }
+        SimEvent::PlayerVoiceSoundNamed(name) => { voice(chr, name); }
+        SimEvent::StopPlayerVoiceSound(name) => stop_voice(chr, name),
         SimEvent::StopSound(name) => {
             for_emitters(chr, |e, ctx| e.stop_or_trigger_sound_by_name(name, ctx));
         }
@@ -177,6 +182,38 @@ pub fn apply_audio_event(chr: &LuaGameCharacterRef, event: &pz_characters::chara
         _ => return Ok(false),
     }
     Ok(true)
+}
+
+/// The sound of a voice line: `VoiceMalePainFromBite`.
+fn voice_name(chr: &LuaGameCharacterRef, line: &str) -> Option<String> {
+    let chr = chr.borrow();
+    let descriptor = chr.descriptor.as_ref()?.borrow();
+    let prefix = descriptor.voice_prefix.as_deref().unwrap_or(if descriptor.is_female() { "VoiceFemale" } else { "VoiceMale" });
+    Some(format!("{prefix}{}", line.trim()))
+}
+
+/// `IsoPlayer.stopPlayerVoiceSound(line)`.
+pub fn stop_voice(chr: &LuaGameCharacterRef, line: &str) {
+    let Some(name) = voice_name(chr, line) else { return };
+    for_emitters(chr, |e, ctx| e.stop_or_trigger_sound_by_name(&name, ctx));
+}
+
+/// `IsoPlayer.playerVoiceSound(line)`, with the voice its player chose.
+pub fn voice(chr: &LuaGameCharacterRef, line: &str) -> i64 {
+    let Some(name) = voice_name(chr, line) else { return 0 };
+    let (at, pitch, kind) = {
+        let c = chr.borrow();
+        if c.is_ghost_mode(&*crate::bind_character_sim::current_sim_context()) { return 0; }
+        let voice = c.descriptor.as_ref().map(|d| { let d = d.borrow(); (d.voice_pitch, d.voice_type) }).unwrap_or_default();
+        ([c.vars.x, c.vars.y, c.vars.z], voice.0, voice.1)
+    };
+    with_emitter(chr, |e, ctx| {
+        e.set_pos(at[0], at[1], at[2]);
+        let h = e.play_sound_impl(&name, pz_sound::emitter::ParentObject::None, ctx);
+        e.set_parameter_value_by_name(h, "CharacterVoiceType", kind as f32, ctx);
+        e.set_parameter_value_by_name(h, "CharacterVoicePitch", pitch, ctx);
+        h
+    })
 }
 
 fn handle_arg(c: &NativeCall<'_>, i: usize) -> i64 {

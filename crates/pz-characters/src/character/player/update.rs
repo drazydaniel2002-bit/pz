@@ -1443,6 +1443,7 @@ impl<I: 'static> GameCharacter<I> {
             self.vars.last_y = self.vars.y;
             self.vars.last_z = self.vars.z;
             self.vars.state_event_delay_timer -= fps;
+            self.player.step_rest = (self.player.step_rest - fps).max(0.0);
         }
         self.state_machine_update(cx);
         if cx.has_host_error() { return Ok(()); }

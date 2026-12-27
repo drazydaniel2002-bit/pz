@@ -109,6 +109,12 @@ pub trait EmitterWorld {
     fn square(&self, _x: f32, _y: f32, _z: f32) -> Option<SquareInfo> {
         None
     }
+    /// `ParameterOcclusion`: whether no player can see where a sound is.
+    fn occluded(&self, x: f32, y: f32, z: f32) -> bool {
+        (0..4).all(|i| self.player(i).is_none_or(|p| {
+            p.square.is_some() && self.square(x, y, z).is_some_and(|s| !s.could_see[i])
+        }))
+    }
     /// `metaGrid.getRoomAt(x, y, z) != null`.
     fn meta_room_at(&self, _x: i32, _y: i32, _z: i32) -> bool {
         false
@@ -949,21 +955,7 @@ impl FmodSoundEmitter {
 
     /// `ParameterOcclusion.calculateCurrentValue()`.
     fn calculate_occlusion(&self, world: &dyn EmitterWorld) -> f32 {
-        let mut occ = 1.0f32;
-        for i in 0..4 {
-            let v = match world.player(i) {
-                None => 1.0,
-                Some(p) => {
-                    let sq = world.square(self.x, self.y, self.z);
-                    match (&p.square, sq) {
-                        (Some(_), Some(sq)) if !sq.could_see[i] => 1.0,
-                        _ => 0.0,
-                    }
-                }
-            };
-            occ = occ.min(v);
-        }
-        ((occ * 1000.0) as i32) as f32 / 1000.0
+        if world.occluded(self.x, self.y, self.z) { 1.0 } else { 0.0 }
     }
 
     fn update_occlusion(&mut self, ctx: &mut Ctx) {

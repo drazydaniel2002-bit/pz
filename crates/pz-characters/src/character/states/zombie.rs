@@ -873,6 +873,21 @@ pub fn thump_flag_for_sound(sound: &str) -> i32 {
     }
 }
 
+/// The sound of a `THUMP_FLAG_*`.
+pub fn thump_sound(flag: i32) -> Option<&'static str> {
+    Some(match flag {
+        1 => "ZombieThumpGeneric",
+        2 => "ZombieThumpWindowExtra",
+        3 => "ZombieThumpWindow",
+        4 => "ZombieThumpMetal",
+        5 => "ZombieThumpGarageDoor",
+        6 => "ZombieThumpChainlinkFence",
+        7 => "ZombieThumpMetalPoleFence",
+        8 => "ZombieThumpWood",
+        _ => return None,
+    })
+}
+
 /// `faceThisObject(object)` for a thump target: its facing position.
 pub(crate) fn face_object<I: 'static>(owner: &mut GameCharacter<I>, i: &crate::character::state::ThumpInfo) {
     use crate::character::state::ThumpKind as K;
@@ -1050,7 +1065,8 @@ impl<I: 'static> State<I> for ZombieFallDownState {
             owner.environment.fall_on_front = parse_boolean(e.event.parameter_value.as_deref());
         }
         if is(e, "PlayDeathSound") {
-            cx.ctx.event(SimEvent::PlaySound("PlayDeathSound".into()));
+            owner.vars.do_death_sound = false;
+            owner.play_dead_sound(None, cx.ctx);
         }
     }
 }
@@ -1444,7 +1460,8 @@ impl<I: 'static> State<I> for ZombieHitReactionState {
             }
         }
         if is(e, "PlayDeathSound") {
-            cx.ctx.event(SimEvent::PlaySound("PlayDeathSound".into()));
+            owner.vars.do_death_sound = false;
+            owner.play_dead_sound(None, cx.ctx);
         }
         if is(e, "FallOnFront") {
             owner.environment.fall_on_front = param;

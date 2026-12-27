@@ -415,6 +415,19 @@ pub fn create_item(item_type: &str, use_delta: f32) -> Option<ItemRef> {
         .expect("create_item failed; production callers must use try_create_item")
 }
 
+/// `IsoLivingCharacter`'s constructor makes the `BareHands` every shove,
+/// stomp and punch hits with: without them the blow was dropped after
+/// finding its target.
+pub fn give_bare_hands(chr: &crate::bind_character_sim::LuaGameCharacterRef) {
+    if chr.try_borrow().map_or(true, |c| c.bare_hands.is_some()) {
+        return;
+    }
+    let hands = try_create_item("Base.BareHands", 1.0).ok().flatten().map(|i| i.borrow().clone());
+    if let Ok(mut c) = chr.try_borrow_mut() {
+        c.bare_hands = hands;
+    }
+}
+
 /// The `BareHands` weapon of an unarmed character, one for the session.
 pub fn bare_hands_value(chr: &crate::bind_character_sim::LuaGameCharacterRef) -> Value {
     thread_local! {

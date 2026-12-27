@@ -55,8 +55,21 @@ fn upstairs(chr: &LuaGameCharacterRef) -> LuaResult<bool> {
 }
 
 fn materials(chr: &LuaGameCharacterRef) -> LuaResult<(usize, u8)> {
-    let above = upstairs(chr)?;
-    let Some(square) = current_square(chr)? else {
+    materials_of(current_square(chr)?, upstairs(chr)?)
+}
+
+/// What the step of a zombie at `at` sounds on, for `players` to hear.
+pub fn step_parameters(at: [f32; 3], players: &[[f32; 3]], speed: f32) -> Vec<(&'static str, f32)> {
+    let above = matches!(players, [p] if pz_world::java::fastfloor(p[2]) < pz_world::java::fastfloor(at[2]));
+    let [x, y, z] = at.map(pz_world::java::fastfloor);
+    let square = crate::bind_world::try_with_world_read(|w| Ok(w.cell.as_ref().and_then(|c| c.get_grid_square(x, y, z)))).ok().flatten();
+    let (material, overlay) = materials_of(square, above).unwrap_or((2, 0));
+    // Shoes: what they wear is on them, not in a list of items.
+    vec![("FootstepMaterial", material as f32), ("FootstepMaterial2", f32::from(overlay)), ("ShoeType", 3.0), ("CharacterMovementSpeed", speed)]
+}
+
+fn materials_of(square: Option<pz_world::SquareRef>, above: bool) -> LuaResult<(usize, u8)> {
+    let Some(square) = square else {
         return Ok((if above { 0 } else { 2 }, 0));
     };
     let manager = crate::bind_sprites::manager()?;

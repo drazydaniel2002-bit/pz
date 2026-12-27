@@ -134,6 +134,18 @@ impl EmitterWorld for GameEmitterWorld {
         self.square_at(fastfloor(x), fastfloor(y), fastfloor(z))
     }
 
+    /// Asked for every emitter many times a second: not through what
+    /// [`Self::player_info`] finds out about rooms and zones.
+    fn occluded(&self, x: f32, y: f32, z: f32) -> bool {
+        let (x, y, z) = (fastfloor(x), fastfloor(y), fastfloor(z));
+        let loaded = |(x, y, z)| with_world_state_cell(|w| w.borrow().cell.as_ref().is_some_and(|c| c.get_grid_square(x, y, z).is_some()));
+        (0..crate::bind_players::MAX_PLAYERS).all(|i| crate::bind_players::player(i).is_none_or(|p| {
+            let square = p.borrow().current_square_xyz();
+            square.is_some_and(loaded) && loaded((x, y, z))
+                && crate::bind_world::square_queries::square_vis(i as i32, x, y, z) & 4 == 0
+        }))
+    }
+
     fn meta_room_at(&self, x: i32, y: i32, z: i32) -> bool {
         with_world_state_cell(|w| {
             w.borrow()

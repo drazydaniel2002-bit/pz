@@ -1952,6 +1952,15 @@ pub struct WorldRadio {
 }
 
 impl WorldRadio {
+    /// If something at `at` has electricity: from the grid, or a generator.
+    pub(crate) fn has_power_at(&self, at: (i32, i32, i32), sprites: &Rc<RefCell<IsoSpriteManager>>) -> bool {
+        let Ok(state) = self.state.try_borrow() else { return false };
+        match query_square_power(at, Some(sprites), state.power).0 {
+            MainsPower::Square(Some(p)) => p.grid_power || p.have_electricity,
+            _ => false,
+        }
+    }
+
     /// `ZomboidRadio.getInstance().Init(savedWorldVersion)`.
     #[allow(clippy::too_many_arguments)]
     pub fn init(

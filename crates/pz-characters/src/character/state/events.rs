@@ -6,6 +6,10 @@ use pz_anim::{AnimEventKind, AnimEventRecord};
 use super::StateCx;
 use crate::character::{GameCharacter, SimEvent};
 
+/// Two footsteps closer than this, in thirtieths of a second, are one: a
+/// sprint's are ten apart.
+const SAME_STEP: f32 = 3.0;
+
 /// `Boolean.parseBoolean`.
 fn parse_boolean(s: Option<&str>) -> bool {
     s.is_some_and(|s| s.eq_ignore_ascii_case("true"))
@@ -48,6 +52,11 @@ impl<I: 'static> GameCharacter<I> {
         } else if is("Footstep") {
             let gait = param.unwrap_or("");
             if self.is_player() {
+                // While one gait turns into another both tell the same step.
+                if self.player.step_rest > 0.0 {
+                    return;
+                }
+                self.player.step_rest = SAME_STEP;
                 let volume = self.player_footstep_gait(gait);
                 let in_room = self.path.current_square.and_then(|sq| cx.world.square_room(sq)).is_some();
                 if let Err(error) = self.player_footstep(volume, in_room, cx.sm, cx.chars, cx.ctx) {

@@ -1339,6 +1339,29 @@ impl<I: 'static> GameCharacter<I> {
         self.vars.turn_delta_normal
     }
 
+    /// `onAnimPlayerCreated(player)` of a person or a zombie: the spine's
+    /// bones turn towards where it looks ahead of its legs, and `Bip01`
+    /// gives back the turn an animation makes (a turn around, a zombie that
+    /// hears something), which goes to the character's own angle. Without it
+    /// the body showed both turns: it spun once and a half. A player's legs
+    /// and arms follow the hips and the chest of the blended pose.
+    pub fn on_anim_player_created(player: &mut pz_anim::AnimationPlayer, is_player: bool) {
+        player.set_twist_bones(&["Bip01_Pelvis", "Bip01_Spine", "Bip01_Spine1", "Bip01_Neck", "Bip01_Head"]);
+        player.set_counter_rotation_bone("Bip01");
+        if is_player {
+            for (bone, parent) in [
+                ("Bip01_L_Thigh", "Bip01"),
+                ("Bip01_R_Thigh", "Bip01"),
+                ("Bip01_L_Clavicle", "Bip01_Spine1"),
+                ("Bip01_R_Clavicle", "Bip01_Spine1"),
+                ("Bip01_Prop1", "Bip01_R_Hand"),
+                ("Bip01_Prop2", "Bip01_L_Hand"),
+            ] {
+                player.add_bone_reparent(bone, parent);
+            }
+        }
+    }
+
     /// `getDirectionAngleRadians()`: `Vector2.getDirection` of the forward
     /// direction.
     pub fn direction_angle_radians(&self) -> f32 {

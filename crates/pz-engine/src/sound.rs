@@ -98,6 +98,19 @@ pub fn install(game_dir: &Path, cache_dir: &Path, fs: Rc<RefCell<pz_fs::GameFs>>
     let sound = Sound { output, studio: studio.clone(), said: Instant::now(), times: 0 };
     let backend = backend_with_game_fs(studio, fs.clone());
     let count = backend.parameter_count();
+    install_system(Box::new(backend), count, cache_dir, fs, core);
+    Ok(sound)
+}
+
+/// Writes in `file` every sound the game asks for, in place of playing it.
+pub fn install_trace(file: &Path, cache_dir: &Path, fs: Rc<RefCell<pz_fs::GameFs>>, core: &pz_core::core::Core) -> std::io::Result<()> {
+    let backend = pz_sound::trace_backend::TraceBackend::new(Box::new(std::fs::File::create(file)?));
+    let count = backend.parameter_count();
+    install_system(Box::new(backend), count, cache_dir, fs, core);
+    Ok(())
+}
+
+fn install_system(backend: Box<dyn pz_sound::backend::AudioBackend>, count: usize, cache_dir: &Path, fs: Rc<RefCell<pz_fs::GameFs>>, core: &pz_core::core::Core) {
     let env = pz_sound::game_sounds::SoundEnv {
         server: false,
         client: false,
@@ -106,7 +119,7 @@ pub fn install(game_dir: &Path, cache_dir: &Path, fs: Rc<RefCell<pz_fs::GameFs>>
         advanced_sound_options: false,
         cache_dir: cache_dir.to_path_buf(),
     };
-    let mut system = pz_sound::system::SoundSystem::new(Box::new(backend), env, count);
+    let mut system = pz_sound::system::SoundSystem::new(backend, env, count);
     system.world = Box::new(pz_lua_api::bind_audio::GameEmitterWorld);
     system.rand_next = Box::new(pz_core::random::next);
     system.media_file_exists = Box::new(move |p| fs.borrow().absolute_path(p).is_some());
@@ -117,7 +130,6 @@ pub fn install(game_dir: &Path, cache_dir: &Path, fs: Rc<RefCell<pz_fs::GameFs>>
     }));
     pz_lua_api::bind_audio::install_sound_system(Rc::new(RefCell::new(system)));
     scripts_loaded();
-    Ok(sound)
 }
 
 /// The sound that plays, and how it does, now and then, for the log.
@@ -129,17 +141,17 @@ pub struct Sound {
 }
 
 impl Sound {
-    /// Writes a line every few seconds after the start, then every minute.
+    /// Writes a line every few seconds after the start, then twice a minute.
     pub fn follow(&mut self) {
         let passed = self.said.elapsed();
-        if passed < Duration::from_secs(if self.times < 4 { 10 } else { 60 }) || self.times > 200 {
+        if passed < Duration::from_secs(if self.times < 4 { 10 } else { 30 }) || self.times > 400 {
             return;
         }
         self.said = Instant::now();
         self.times += 1;
         let health = self.output.health();
         let (events, voices, now) = {
-            let studio = pz_audio::studio::hold(&self.studio);
+            let mut studio = pz_audio::studio::hold(&self.studio);
             let (events, voices) = studio.playing();
             (events, voices, studio.now_playing())
         };
@@ -150,7 +162,7 @@ impl Sound {
             health.gaps,
             health.ahead,
         );
-        for line in now.iter().take(24) { println!("audio:   {line}"); }
+        for line in now.iter().take(40) { println!("audio:   {line}"); }
     }
 }
 

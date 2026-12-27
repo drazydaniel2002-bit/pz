@@ -51,6 +51,9 @@ pub struct Studio {
     samples: Decoding,
     /// Volumes the settings give each VCA.
     vca_volumes: HashMap<Guid, f32>,
+    /// How many times each event started since last asked, and how loud the
+    /// loudest was.
+    heard: BTreeMap<Guid, (usize, f32)>,
     muted_buses: HashSet<Guid>,
     /// Buses whose events stand still.
     paused_buses: HashSet<Guid>,
@@ -66,6 +69,8 @@ pub struct Studio {
     /// Global parameter values by parameter GUID.
     /// `commands_of_parameters`, once asked for.
     parameter_commands: Option<Option<u32>>,
+    /// Whether silences are in seconds and not in milliseconds.
+    silence_seconds: Option<bool>,
     /// Where each playlist that all instances share is, and what of the
     /// shuffled ones was played.
     sequence: HashMap<Guid, usize>,
@@ -90,6 +95,8 @@ pub enum PlaybackState {
 
 enum Start {
     Command(crate::bank::Command),
+    /// Nothing, for so many frames.
+    Silence(usize),
     Wave {
         loop_count: i32,
         /// Frames of the sound left out at the start.
@@ -109,6 +116,12 @@ enum Start {
     },
 }
 
+/// How long a silence (`SLNB`: GUID, f32) lasts, in the banks' unit.
+fn silence_length(raw: &[u8]) -> Option<f32> {
+    let v = f32::from_le_bytes(raw.get(16..20)?.try_into().ok()?);
+    (v.is_finite() && v > 0.0).then_some(v)
+}
+
 /// An instrument that plays while its conditions hold: on a parameter sheet,
 /// or on the timeline with conditions of its own.
 struct Trigger {
@@ -116,6 +129,9 @@ struct Trigger {
     conditions: Vec<crate::bank::ParameterRange>,
     /// Who plays now, by the number of its start.
     playing: Option<u32>,
+    /// It plays to its end once started, and again when its conditions hold
+    /// anew, instead of for as long as they do.
+    once: bool,
 }
 
 /// A playlist that goes on with another entry when one ends.
@@ -273,6 +289,8 @@ pub struct EventInstance {
     voices: Vec<Voice>,
     triggers: Vec<Trigger>,
     repeats: Vec<Repeat>,
+    /// Silences of its playlists: the start they belong to, and frames left.
+    rests: Vec<(u32, usize)>,
     /// Number of the next start.
     next_serial: u32,
     /// The start in the parent this nested event belongs to.
@@ -280,6 +298,8 @@ pub struct EventInstance {
     /// Level of the last block, and of each of its buses.
     last_gain: Option<f32>,
     levels: HashMap<Guid, f32>,
+    /// The loudest sample it gave its bus or its owner since last asked.
+    peak: f32,
     gain: f32,
     /// Timeline placements already triggered.
     triggered: Vec<bool>,
@@ -382,6 +402,7 @@ impl Studio {
             banks: Vec::new(),
             samples: Decoding::new(setups),
             vca_volumes: HashMap::new(),
+            heard: BTreeMap::new(),
             muted_buses: HashSet::new(),
             paused_buses: HashSet::new(),
             instances: BTreeMap::new(),
@@ -391,6 +412,7 @@ impl Studio {
             bus_buffers: HashMap::new(),
             listener: [[0.0; 3], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]],
             parameter_commands: None,
+            silence_seconds: None,
             sequence: HashMap::new(),
             played: HashMap::new(),
             global_params: HashMap::new(),
@@ -619,6 +641,14 @@ impl Studio {
         found.is_some()
     }
 
+    /// Where an instance starts to fade with the distance and where it is not
+    /// heard any more: what the game asked for, or what its event says.
+    fn distances(&self, id: InstanceId, e: &Event) -> (f32, f32) {
+        let (min, max) = self.instances[&id].distance_override;
+        let ok = |v: &f32| v.is_finite() && *v >= 0.0;
+        (min.filter(ok).unwrap_or(e.min_distance), max.filter(ok).unwrap_or(e.max_distance))
+    }
+
     /// Current value of a parameter for an instance, computing the built-in
     /// automatic parameters from the 3D position.
     fn parameter_value(
@@ -636,8 +666,9 @@ impl Studio {
             4 => x.atan2(z).to_degrees(),
             5 => y.atan2(horiz).to_degrees(),
             9 => {
-                if e.max_distance > e.min_distance {
-                    ((dist - e.min_distance) / (e.max_distance - e.min_distance)).clamp(0.0, 1.0)
+                let (min, max) = self.distances(id, e);
+                if max > min {
+                    ((dist - min) / (max - min)).clamp(0.0, 1.0)
                 } else {
                     0.0
                 }
@@ -725,6 +756,7 @@ impl Studio {
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         self.banks.push(LoadedBank { file: Arc::new(file), model });
         self.parameter_commands = None;
+        self.silence_seconds = None;
         Ok(())
     }
 
@@ -867,10 +899,12 @@ impl Studio {
             voices: Vec::new(),
             triggers: Vec::new(),
             repeats: Vec::new(),
+            rests: Vec::new(),
             next_serial: 0,
             parent_serial: 0,
             last_gain: None,
             levels: HashMap::new(),
+            peak: 0.0,
             gain: 1.0,
             triggered: vec![false; n],
             placed: vec![None; n],
@@ -909,6 +943,7 @@ impl Studio {
         (i.keys, i.passed, i.sustaining) = (0, None, false);
         i.triggers.clear();
         i.repeats.clear();
+        i.rests.clear();
         i.last_gain = None;
         i.levels.clear();
         i.dsps.clear();
@@ -917,6 +952,7 @@ impl Studio {
         i.state = PlaybackState::Playing;
         i.started = false;
         i.position = 0;
+        self.heard.entry(event).or_default().0 += 1;
     }
 
     pub fn set_volume(&mut self, id: InstanceId, v: f32) {
@@ -1029,7 +1065,10 @@ impl Studio {
                 out.push(Start::Event { event: *event, parameters, track, gain, delay_ms });
             }
             InstrumentKind::Command { raw } => out.extend(crate::bank::Command::parse(raw).ok().map(Start::Command)),
-            _ => {}
+            InstrumentKind::Silence { raw } => out.extend(silence_length(raw).map(|v| {
+                let ms = delay_ms + if self.silences_in_seconds() { v * 1000.0 } else { v };
+                Start::Silence((ms.clamp(0.0, 3.6e6) * SAMPLE_RATE as f32 / 1000.0) as usize)
+            })),
         }
     }
 
@@ -1063,6 +1102,7 @@ impl Studio {
         for start in v {
             match start {
                 Start::Command(command) => self.obey(inst, command),
+                Start::Silence(frames) => self.instances.get_mut(&inst).unwrap().rests.push((serial, frames)),
                 Start::Wave {
                     loop_count,
                     trim,
@@ -1147,6 +1187,20 @@ impl Studio {
         self.parameter_commands.flatten()
     }
 
+    /// The banks do not say what a silence is measured in, but theirs taken
+    /// together tell: half of them would not last over two minutes.
+    fn silences_in_seconds(&mut self) -> bool {
+        if self.silence_seconds.is_none() {
+            let mut all: Vec<f32> = self.banks.iter().flat_map(|b| b.model.instruments.values()).filter_map(|i| match &i.kind {
+                InstrumentKind::Silence { raw } => silence_length(raw),
+                _ => None,
+            }).collect();
+            all.sort_unstable_by(f32::total_cmp);
+            self.silence_seconds = Some(all.get(all.len() / 2).is_none_or(|v| *v < 120.0));
+        }
+        self.silence_seconds == Some(true)
+    }
+
     /// Does what a command instrument of `inst` says.
     fn obey(&mut self, inst: InstanceId, command: crate::bank::Command) {
         let first = self.commands_of_parameters();
@@ -1184,6 +1238,7 @@ impl Studio {
     fn untrigger(&mut self, id: InstanceId, serial: u32) {
         let i = self.instances.get_mut(&id).unwrap();
         i.repeats.retain(|r| r.serial != serial);
+        i.rests.retain(|r| r.0 != serial);
         for v in i.voices.iter_mut().filter(|v| v.serial == serial && v.loops_left != 0) {
             // The loops of a stream are decoded ahead.
             if v.stream.is_some() { v.leave(LONG_FADE); } else { v.loops_left = 0; }
@@ -1201,29 +1256,24 @@ impl Studio {
         conditions.iter().all(|c| self.find_parameter(&c.parameter).is_none_or(|p| c.contains(self.parameter_value(id, p, event, relative))))
     }
 
-    /// Trigger initial one-shots and retain what plays for as long as its
-    /// conditions hold.
-    fn start_parameter_sheets(&mut self, id: InstanceId, event: &Event, offset: usize) {
-        let relative = self.relative_of(id);
+    /// Take note of what the event plays by its parameters alone. A sheet also
+    /// names the instruments of the timeline that depend on its parameter:
+    /// those wait for the timeline to reach them.
+    fn start_parameter_sheets(&mut self, id: InstanceId, event: &Event) {
+        let placed: HashSet<Guid> = self.banks[self.instances[&id].bank].model.timelines.get(&event.timeline).into_iter()
+            .flat_map(|t| t.instruments.iter().chain(&t.instruments_2)).map(|p| p.instrument).chain(event.instruments.iter().copied()).collect();
+        let mut found = Vec::new();
         for sheet_id in &event.parameter_sheets {
             let Some(sheet) = self.banks.iter().find_map(|b| b.model.parameter_sheets.get(sheet_id)) else { continue };
-            let mut sustained = Vec::new();
-            let mut selected = Vec::new();
-            for &key in &sheet.instruments {
+            for &key in sheet.instruments.iter().filter(|key| !placed.contains(key)) {
                 let Some((_, instrument)) = self.find_instrument(&key) else { continue };
                 let conditions = &instrument.base.conditions;
                 if !conditions.iter().any(|c| c.parameter == sheet.parameter) { continue; }
-                if instrument.base.loop_count < 0 || matches!(instrument.kind, InstrumentKind::Event { .. }) {
-                    sustained.push(Trigger { instrument: key, conditions: conditions.clone(), playing: None });
-                } else if self.hold(id, event, conditions, relative) {
-                    selected.push(key);
-                }
-            }
-            self.instances.get_mut(&id).unwrap().triggers.extend(sustained);
-            for key in selected {
-                self.start_instrument(id, key, None, offset);
+                let once = instrument.base.loop_count >= 0 && !matches!(instrument.kind, InstrumentKind::Event { .. });
+                found.push(Trigger { instrument: key, conditions: conditions.clone(), playing: None, once });
             }
         }
+        self.instances.get_mut(&id).unwrap().triggers.extend(found);
     }
 
     /// Starts and stops what depends on the parameters.
@@ -1235,7 +1285,7 @@ impl Studio {
             match (self.hold(id, event, &t.conditions, relative), t.playing) {
                 (true, None) => t.playing = Some(self.start_instrument(id, t.instrument, None, offset)),
                 (false, Some(serial)) => {
-                    self.stop_start(id, serial);
+                    if !t.once { self.stop_start(id, serial); }
                     t.playing = None;
                 }
                 _ => {}
@@ -1248,6 +1298,7 @@ impl Studio {
     fn stop_start(&mut self, id: InstanceId, serial: u32) {
         let i = self.instances.get_mut(&id).unwrap();
         i.repeats.retain(|r| r.serial != serial);
+        i.rests.retain(|r| r.0 != serial);
         for v in i.voices.iter_mut().filter(|v| v.serial == serial) {
             v.leave(if v.clip.long { LONG_FADE } else { FADE });
         }
@@ -1264,7 +1315,7 @@ impl Studio {
         let mut repeats = std::mem::take(&mut self.instances.get_mut(&id).unwrap().repeats);
         repeats.retain_mut(|r| {
             let i = &self.instances[&id];
-            let busy = i.voices.iter().any(|v| v.serial == r.serial)
+            let busy = i.voices.iter().any(|v| v.serial == r.serial) || i.rests.iter().any(|q| q.0 == r.serial)
                 || self.instances.range(id + 1..).any(|(_, c)| c.parent == Some(id) && c.parent_serial == r.serial && c.state != PlaybackState::Stopped);
             if busy { return true; }
             let left = r.until.map(|end| end.saturating_sub(i.position) as usize);
@@ -1273,7 +1324,7 @@ impl Studio {
             self.start_as(r.serial, id, r.instrument, left, 0, 0);
             // One that gives nothing would be asked again for ever.
             let i = &self.instances[&id];
-            i.voices.iter().any(|v| v.serial == r.serial)
+            i.voices.iter().any(|v| v.serial == r.serial) || i.rests.iter().any(|q| q.0 == r.serial)
                 || self.instances.range(id + 1..).any(|(_, c)| c.parent == Some(id) && c.parent_serial == r.serial)
         });
         let i = self.instances.get_mut(&id).unwrap();
@@ -1368,7 +1419,7 @@ impl Studio {
                             crate::dsp::from_effect(
                                 x,
                                 SAMPLE_RATE,
-                                (e.min_distance, e.max_distance),
+                                self.distances(id, e),
                             )
                         }
                     });
@@ -1578,6 +1629,7 @@ impl Studio {
             i.voices.clear();
             i.triggers.clear();
             i.repeats.clear();
+            i.rests.clear();
         }
         self.instances.retain(|_, i| i.parent.is_none() && !i.released);
         self.bus_buffers.clear();
@@ -1626,7 +1678,7 @@ impl Studio {
                 for g in event.instruments.clone() {
                     self.start_instrument(id, g, None, leading_silence);
                 }
-                self.start_parameter_sheets(id, &event, leading_silence);
+                self.start_parameter_sheets(id, &event);
             }
             self.update_triggers(id, &event, leading_silence);
             // Timeline triggers within this block, how far it goes and the
@@ -1705,6 +1757,8 @@ impl Studio {
                 v.play_out(buf, &mut spare, &mut streamed);
             }
             inst.voices.retain(|v| !v.finished());
+            for rest in &mut inst.rests { rest.1 = rest.1.saturating_sub(active_frames); }
+            inst.rests.retain(|rest| rest.1 > 0);
             let now = inst.position + steps;
             inst.position = leap.map_or(now, |(at, to)| to + (now - at));
             if let Some((at, to)) = leap { self.jump(id, &event, at, to); }
@@ -1716,9 +1770,12 @@ impl Studio {
                 .get(&event.timeline)
                 .map_or(0, |t| t.end() as u64);
             // A persistent parameter event can start another layer after silence.
-            let waiting_for_parameter = event.flags & 2 != 0 && !inst.triggers.is_empty();
-            if inst.voices.is_empty() && inst.repeats.is_empty() && inst.position >= end && !waiting_for_parameter && !inst.sustaining {
-                inst.timeline_finished = true;
+            let waiting_for_parameter = event.flags & 2 != 0 && inst.triggers.iter().any(|t| !t.once);
+            if inst.voices.is_empty() && inst.repeats.is_empty() && inst.rests.is_empty() && inst.position >= end && !waiting_for_parameter && !inst.sustaining {
+                // While something nested in it plays, it goes on following its
+                // parameters: the music changes with the state of the game.
+                let nested = self.instances.range(id + 1..).any(|(_, c)| c.parent == Some(id) && c.state != PlaybackState::Stopped);
+                self.instances.get_mut(&id).unwrap().timeline_finished = !nested;
             }
         }
 
@@ -1731,6 +1788,7 @@ impl Studio {
             let parent = instance.parent;
             let target = instance.parent_track;
             let gain = instance.gain;
+            let instance_event = instance.event;
             let mut root = id;
             while let Some(owner) = self.instances[&root].parent { root = owner; }
             let rel = self.relative(self.instances[&root].world_position);
@@ -1742,7 +1800,17 @@ impl Studio {
             };
             let from = self.instances.get_mut(&id).unwrap().last_gain.replace(gain).unwrap_or(gain);
             crate::dsp::ramp(&mut scratch, 2, [from; 2], [gain; 2]);
-            for (o, s) in dst.iter_mut().zip(&scratch) { *o += s; }
+            let mut peak = 0f32;
+            for (o, s) in dst.iter_mut().zip(&scratch) {
+                *o += s;
+                peak = peak.max(s.abs());
+            }
+            let i = self.instances.get_mut(&id).unwrap();
+            i.peak = i.peak.max(peak);
+            if parent.is_none() {
+                let heard = self.heard.entry(instance_event).or_default();
+                heard.1 = heard.1.max(peak * gain);
+            }
         }
         // A parent remains playing until its last nested event finishes.
         let mut playing_parents = HashSet::new();
@@ -1796,12 +1864,14 @@ impl Studio {
                 InstrumentKind::Multi { playlist } => {
                     let of: Vec<String> = playlist.entries.iter().take(4).map(|(g, w)| match self.find_instrument(g).map(|(_, i)| &i.kind) {
                         Some(InstrumentKind::Event { event, .. }) => { if nested.len() < 24 { nested.push(*event); } format!("{} {w}", event_name(event)) }
+                        Some(InstrumentKind::Silence { raw }) => format!("silence of {:?} {w}", silence_length(raw)),
                         Some(other) => format!("{} {w}", format!("{other:?}").split(' ').next().unwrap_or("?").to_lowercase()),
                         None => "?".into(),
                     }).collect();
                     format!("multi {} of {} ({})", playlist.mode, playlist.entries.len(), of.join(", "))
                 }
                 InstrumentKind::Scatterer { playlist, .. } => format!("scatterer of {}", playlist.entries.len()),
+                InstrumentKind::Silence { raw } => format!("silence of {:?}", silence_length(raw)),
                 other => format!("{other:?}").split(' ').next().unwrap_or("?").to_lowercase(),
             };
             out(format!(" {place} {kind} loop {} {} dB{}{} when [{}]", i.base.loop_count, i.base.volume_db,
@@ -1840,18 +1910,55 @@ impl Studio {
         (events, self.instances.values().map(|i| i.voices.len()).sum())
     }
 
-    /// Each event that plays, for the log: where its timeline is, how loud
-    /// and what sounds in it.
-    pub fn now_playing(&self) -> Vec<String> {
+    /// What plays, for the log. The music as it is put together, and the
+    /// rest by name: how many there are, how loud the loudest of them has
+    /// been since last asked, how near the nearest is and what it is told.
+    pub fn now_playing(&mut self) -> Vec<String> {
         let name = |g: &Guid| self.strings.path(g).map_or_else(|| g.to_string(), str::to_string);
-        let mut all: Vec<&InstanceId> = self.instances.iter().filter(|(_, i)| i.state != PlaybackState::Stopped).map(|(id, _)| id).collect();
-        all.sort_unstable();
-        all.iter().map(|id| {
-            let i = &self.instances[id];
-            let silent = i.levels.values().filter(|v| **v < 0.001).count();
-            format!("{}{} at {:.1} s, {} voices, gain {:.2}, {} tracks ({silent} silent){}", if i.parent.is_some() { "- " } else { "" }, name(&i.event),
-                i.position as f32 / SAMPLE_RATE as f32, i.voices.len(), i.gain, i.levels.len(), if i.sustaining { ", waiting" } else { "" })
-        }).collect()
+        let db = |v: f32| 20.0 * v.max(1e-6).log10();
+        let mut lines = Vec::new();
+        let mut others: BTreeMap<String, (usize, usize, f32, f32, InstanceId)> = BTreeMap::new();
+        for (&id, i) in self.instances.iter().filter(|(_, i)| i.state != PlaybackState::Stopped) {
+            let mut root = id;
+            while let Some(owner) = self.instances[&root].parent { root = owner; }
+            let top = name(&self.instances[&root].event);
+            if top.starts_with("event:/Music/") {
+                lines.push(format!("{}{} at {:.1} s, {} voices, {:.0} dB{}", if i.parent.is_some() { "- " } else { "" }, name(&i.event),
+                    i.position as f32 / SAMPLE_RATE as f32, i.voices.len(), db(i.peak), if i.sustaining { ", waiting" } else { "" }));
+                continue;
+            }
+            let [x, y, z] = self.relative(self.instances[&root].world_position);
+            let one = others.entry(top).or_insert((0, 0, 0.0, f32::MAX, root));
+            one.0 += usize::from(root == id);
+            one.1 += i.voices.len();
+            one.2 = one.2.max(if root == id { i.peak } else { 0.0 });
+            let away = (x * x + y * y + z * z).sqrt();
+            if away < one.3 { (one.3, one.4) = (away, root); }
+        }
+        let mut others: Vec<_> = others.into_iter().collect();
+        others.sort_by(|a, b| b.1 .2.total_cmp(&a.1 .2));
+        for (name, (events, voices, peak, away, nearest)) in others {
+            let i = &self.instances[&nearest];
+            let mut told: Vec<String> = i.params.iter().filter_map(|(p, v)| Some(format!("{} {v}", self.find_parameter(p)?.name))).collect();
+            told.sort_unstable();
+            lines.push(format!("{name} x{events}, {voices} voices, {:.0} dB, {away:.1} away, gain {:.2}{}{}", db(peak), i.gain,
+                if told.is_empty() { "" } else { ", " }, told.join(" ")));
+        }
+        for i in self.instances.values_mut() { i.peak = 0.0; }
+        let heard = std::mem::take(&mut self.heard);
+        let name = |g: &Guid| self.strings.path(g).map_or_else(|| g.to_string(), str::to_string);
+        // What has come and gone since: a blow or a step is hardly ever
+        // playing when it is asked.
+        let mut started: Vec<_> = heard.into_iter().filter(|(_, (n, _))| *n > 0).collect();
+        started.sort_by(|a, b| b.1 .1.total_cmp(&a.1 .1));
+        for some in started.chunks(6) {
+            let some: Vec<String> = some.iter().map(|(g, (n, peak))| format!("{} x{n} {}", name(g).trim_start_matches("event:/"),
+                if *peak > 0.0 { format!("{:.0} dB", db(*peak)) } else { "silent".to_string() })).collect();
+            lines.push(format!("started: {}", some.join(", ")));
+        }
+        let volumes: Vec<String> = self.vca_volumes.iter().map(|(g, v)| format!("{} {v:.2}", name(g).trim_start_matches("vca:/Settings_"))).collect();
+        if !volumes.is_empty() { lines.push(format!("volumes: {}", volumes.join(", "))); }
+        lines
     }
 
     /// The kinds of objects in the banks that are not read.
@@ -2250,6 +2357,75 @@ mod music_tests {
         assert_eq!((s.state(id), level(&mut s, id, 6)), (PlaybackState::Stopped, 0.0));
     }
 
+    /// As the game's own `Music/Main` is: it does not persist, its flags say.
+    #[test]
+    fn music_that_does_not_persist_follows_the_game_while_it_plays() {
+        let mut model = BankModel::default();
+        model.events.extend([event(10, 0, &[SHEET], LINE), event(11, 0, &[], 5), event(12, 0, &[], 6), event(13, 0, &[8], 7)]);
+        let nested = |id: u32, of: u32, when: &[(u32, f32, f32)]| instrument(id, 0, InstrumentKind::Event { event: g(of), raw: vec![] }, when);
+        model.instruments.extend([
+            nested(20, 11, &[(STATE, 0.0, 0.0)]), nested(21, 12, &[(STATE, 1.0, 1.0)]), nested(22, 13, &[(STATE, 2.0, 3.0)]),
+            wave(31, 0, -1, &[]), wave(32, 1, -1, &[]), wave(33, 3, -1, &[(STATE, 2.0, 2.0)]),
+        ]);
+        // The sheet of the third names what waits on its timeline.
+        for (sheet, names) in [(SHEET, vec![g(20), g(21), g(22)]), (8, vec![g(33)])] {
+            model.parameter_sheets.insert(g(sheet), ParameterSheet { id: g(sheet), parameter: g(STATE), instruments: names, unknown: 0 });
+        }
+        let line = |id: u32, n: u32, start: u32| Timeline {
+            id: g(id), instruments: vec![Placement { instrument: g(n), start, length: 1 << 30 }], instruments_2: vec![], sustain: vec![], markers: vec![], tempos: vec![],
+        };
+        model.timelines.extend([(g(5), line(5, 31, 0)), (g(6), line(6, 32, 0)), (g(7), line(7, 33, 40960))]);
+        let mut s = studio("steady", 3000, model);
+        let id = s.create_instance(g(10)).unwrap();
+        s.start(id);
+        let menu = level(&mut s, id, 20);
+        assert_eq!(menu, 1000.0);
+        s.set_global_parameter("MusicState", 1.0);
+        assert_eq!(level(&mut s, id, 10), 2.0 * menu);
+        s.set_global_parameter("MusicState", 2.0);
+        // Not before its timeline gets there.
+        assert_eq!(level(&mut s, id, 12), 0.0);
+        assert_eq!(level(&mut s, id, 40), 4.0 * menu);
+        s.set_global_parameter("MusicState", 0.0);
+        assert_eq!(level(&mut s, id, 10), menu);
+        // With nothing for its state it ends, for the game to start it again.
+        s.set_global_parameter("MusicState", 7.0);
+        level(&mut s, id, 10);
+        assert_eq!(s.state(id), PlaybackState::Stopped);
+    }
+
+    /// The timer of a song of the game: silences, and then a command.
+    #[test]
+    fn silences_of_a_list_take_their_time() {
+        for (length, seconds) in [(0.5f32, true), (500.0, false)] {
+            let mut model = BankModel::default();
+            model.events.extend([event(10, 0, &[], LINE)]);
+            model.events.get_mut(&g(10)).unwrap().instruments = vec![g(20)];
+            let silence = |id: u32| {
+                let mut raw = vec![0; 16];
+                raw.extend(length.to_le_bytes());
+                instrument(id, 0, InstrumentKind::Silence { raw }, &[])
+            };
+            let list = Playlist { mode: 0, unknown: 0, entries: vec![(g(21), 1.0), (g(22), 1.0), (g(23), 1.0)] };
+            model.instruments.extend([instrument(20, 2, InstrumentKind::Multi { playlist: list }, &[]), silence(21), silence(22),
+                instrument(23, 0, command(1, g(DANGER), 1.0), &[]), wave(24, 0, -1, &[])]);
+            model.timelines.insert(g(LINE), Timeline {
+                id: g(LINE), instruments: vec![Placement { instrument: g(24), start: 0, length: 1 << 30 }], instruments_2: vec![], sustain: vec![], markers: vec![], tempos: vec![],
+            });
+            let mut s = studio(&format!("silence{seconds}"), 3000, model);
+            let id = s.create_instance(g(10)).unwrap();
+            s.start(id);
+            assert_eq!(s.silences_in_seconds(), seconds);
+            let mut blocks = 0;
+            while s.global_params.get(&g(DANGER)).is_none() && blocks < 200 {
+                level(&mut s, id, 1);
+                blocks += 1;
+            }
+            // A second in all, to the block.
+            assert!((47..=51).contains(&blocks), "{blocks}");
+        }
+    }
+
     #[test]
     fn a_change_of_music_does_not_click() {
         let mut model = BankModel::default();
@@ -2436,7 +2612,8 @@ mod music_tests {
                         ([STATE, DANGER][below(2) as usize], from, from + below(4) as f32)
                     }).collect();
                     let loops = [-1, 0, 0, 2][below(4) as usize];
-                    let kind = match below(8) {
+                    let kind = match below(9) {
+                        8 => InstrumentKind::Silence { raw: [vec![0; 16], (below(30) as f32 / 1000.0).to_le_bytes().to_vec()].concat() },
                         6 | 7 => command(below(5), [g(STATE), g(DANGER), g(11 + e + below(EVENTS)), g(9999)][below(4) as usize], below(12) as f32),
                         0 => InstrumentKind::Single { waveform: g(1000 + below(5)) },
                         1 => InstrumentKind::Multi { playlist: Playlist { mode: 0, unknown: 0, entries: (0..below(4)).map(|_| (g(100 + below(20)), 1.0)).collect() } },

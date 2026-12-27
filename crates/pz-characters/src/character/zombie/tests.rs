@@ -8,7 +8,7 @@ use pz_core::random::Rand;
 use pz_pathfind::mover::PathMover;
 
 use super::super::state::action::ActionGroup;
-use super::super::state::{ActionGroups, StateCx, StateRegistry, StateWorld};
+use super::super::state::{ActionGroups, NullWorld, StateCx, StateRegistry, StateWorld};
 use super::super::states::{ids, zombie as zs};
 use super::super::tests::{fixture, player};
 use super::super::*;
@@ -513,4 +513,30 @@ fn a_player_sees_and_counts_a_zombie_next_to_it() {
     assert_eq!(p.stats.num_visible_zombies, 0);
     assert_eq!(p.stats.num_very_close_zombies(), 0);
     assert_eq!(p.player.spotted_list, vec![1]);
+}
+
+/// What a zombie waits for passes: it gets over a blow, and does not stay
+/// staggering for ever.
+#[test]
+fn a_zombie_gets_over_a_blow() {
+    let (sm, mut chars) = super::super::thermoregulator::body_tests::body_fixture();
+    let ctx = Lore::new(5);
+    let mut z = zombie(&sm, &mut chars, &ctx);
+    z.vars.x = 5.5;
+    z.vars.y = 5.5;
+    z.path.current_square = Some((5, 5, 0));
+    let mut reg = StateRegistry::with_ported();
+    let mut groups = ActionGroups::default();
+    let mut world = NullWorld;
+    let mut cx = StateCx::new(&sm, &chars, &ctx, &mut world);
+    z.vars.state_event_delay_timer = 20.0;
+    z.update_zombie(&mut reg, &mut groups, &mut cx).unwrap();
+    let after = z.vars.state_event_delay_timer;
+    assert!(after < 20.0, "{after}");
+    let step = ctx.thirty_fps_multiplier();
+    for _ in 0..((20.0 / step) as usize + 1) {
+        z.update_zombie(&mut reg, &mut groups, &mut cx).unwrap();
+        if z.vars.state_event_delay_timer <= 0.0 { return; }
+    }
+    panic!("still {} after its time", z.vars.state_event_delay_timer);
 }

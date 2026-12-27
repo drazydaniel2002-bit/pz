@@ -134,7 +134,7 @@ impl<I: 'static> GameCharacter<I> {
                 }
             }
         }
-        (super::super::states::swipe::bare_hands_stats(), self.bare_hands.clone())
+        self.bare_hands_weapon(sm)
     }
 
     /// `getUseHandWeapon().isRackAfterShoot()` (false without one).

@@ -348,6 +348,7 @@ impl WorldModels {
                 format!("character body skeleton is unavailable ({set_name}, female={female})")
             })?;
             let mut player = AnimationPlayer::with_rig(rig);
+            LuaGameCharacter::on_anim_player_created(&mut player, !zombie);
             // Players are read by their own simulation (hands, muzzle).
             if zombie {
                 player.pose_when_asked();

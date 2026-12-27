@@ -187,7 +187,7 @@ impl<I: 'static> GameCharacter<I> {
     }
 
     /// `playDeadSound()` in single player.
-    fn play_dead_sound(&mut self, killer: Option<&Killer>, ctx: &dyn SimContext) {
+    pub(crate) fn play_dead_sound(&mut self, killer: Option<&Killer>, ctx: &dyn SimContext) {
         if self.is_animal() {
             return;
         }

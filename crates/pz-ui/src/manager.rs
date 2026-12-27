@@ -93,6 +93,8 @@ pub struct MouseState {
     pub prev_down: Vec<bool>,
     /// `Mouse.getWheelState()` (delta this frame).
     pub wheel: i32,
+    /// What of [`Self::wheel`] no element took, for the zoom: 1 is away.
+    pub zoom_scroll: i32,
     /// `Mouse.UIBlockButtonDown(btn)`: the UI consumed the press.
     pub ui_blocked: Vec<bool>,
     /// `Mouse.isRightDelay()`.
@@ -115,6 +117,7 @@ impl Default for MouseState {
             down: vec![false; 5],
             prev_down: vec![false; 5],
             wheel: 0,
+            zoom_scroll: 0,
             ui_blocked: vec![false; 5],
             right_delay: false,
             world_only: false,
@@ -546,8 +549,10 @@ impl UIManager {
 
         let wheel = with_ui(|m| m.mouse.wheel);
         let lastwheel = 0;
+        let mut zoom_scroll = 0;
         if wheel != lastwheel {
             let del = if wheel - lastwheel < 0 { 1.0 } else { -1.0 };
+            zoom_scroll = del as i32;
             let uis = Self::get_ui();
             let mut i = uis.len() as isize - 1;
             while i >= 0 {
@@ -555,13 +560,14 @@ impl UIManager {
                 if (ui.is_point_over(mx as f64, my as f64) || ui.is_capture())
                     && ui.on_consume_mouse_wheel(t, del, mx as f64 - ui.get_x(), my as f64 - ui.get_y())
                 {
+                    zoom_scroll = 0;
                     break;
                 }
                 i -= 1;
             }
             Self::trigger(t, "OnMouseWheel", &[n(wheel as f64)]);
-            // TODO(world): Core.doZoomScroll(0, del) when not consumed.
         }
+        with_ui(|m| m.mouse.zoom_scroll = zoom_scroll);
 
         let consumed_move = Self::update_mouse_move(t, mx, my, false);
         // With a player, an unconsumed move picks the object under the

@@ -480,6 +480,9 @@ impl<I: 'static> GameCharacter<I> {
         if self.current_square_xyz().is_some() && !self.is_dead() {
             self.update_seen_visibility(cx)?;
         }
+        // What its state waits for: to get over a blow, to stand up, to go
+        // for a walk.
+        self.vars.state_event_delay_timer -= ctx.thirty_fps_multiplier();
         self.state_machine_update(cx);
         if cx.has_host_error() { return Ok(()); }
         self.update_fire(cx);

@@ -180,6 +180,8 @@ fn launch_core(launch: &Launch) -> crate::failure::EngineResult<Rc<RefCell<Core>
         }
         c.set_cache_dir(&launch.cache_dir);
         let _ = c.load_options();
+        // The levels of the zoom come from the options.
+        c.init_fbos();
     }
     Ok(core)
 }
@@ -358,7 +360,11 @@ impl App {
         self.show_loading(0.4);
         // SoundManager.init / FMODManager.init (windowed runs; headless
         // runs keep the silent system).
-        if self.window.is_some() {
+        if let Some(file) = std::env::var_os("PZ_SOUND_TRACE") {
+            if let Err(e) = crate::sound::install_trace(file.as_ref(), &self.launch.cache_dir, fs.clone(), &self.core.borrow()) {
+                eprintln!("sound: {e}");
+            }
+        } else if self.window.is_some() {
             match crate::sound::install(
                 &self.launch.game_dir,
                 &self.launch.cache_dir,
@@ -545,6 +551,7 @@ impl App {
                 crate::iso_world::IsoWorld::with_zombies_at_hand(self.world.as_mut(), || crate::world_extras::build_cursor(lua))
             });
         }
+        if self.states.current_name() == Some("zombie.gameStates.IngameState") { follow_zoom(&self.core, dt); }
         if let Some(w) = self.window.as_ref() {
             apply_window_requests(w, pz_lua_api::bind_input::take_window_requests());
         }
@@ -884,6 +891,21 @@ impl ApplicationHandler for App {
     }
 }
 
+/// `UIManager.update`'s end and `MultiTextureFBO2.update`: the wheel no menu
+/// took and the zoom keys choose a level, and the zoom goes to it.
+fn follow_zoom(core: &RefCell<pz_core::core::Core>, seconds: f32) {
+    use pz_lua_api::bind_input::{is_key_down_named, was_key_down_named};
+    let mut steps = vec![pz_ui::with_ui(|m| std::mem::take(&mut m.mouse.zoom_scroll))];
+    if !pz_lua_api::bind_climate::is_game_paused() {
+        for (name, by) in [("Zoom in", -1), ("Zoom out", 1)] {
+            if is_key_down_named(name) && !was_key_down_named(name) { steps.push(by); }
+        }
+    }
+    let mut core = core.borrow_mut();
+    for by in steps.into_iter().filter(|by| *by != 0) { core.do_zoom_scroll(0, by); }
+    for player in 0..pz_lua_api::bind_players::MAX_PLAYERS { core.offscreen_buffer.update_zoom(player, seconds); }
+}
+
 /// `Mouse.setXY`, `Mouse.setCursorVisible` and grabbing, as GLFW does
 /// them on the window.
 fn apply_window_requests(w: &Window, requests: Vec<pz_input::WindowRequest>) {
@@ -1048,6 +1070,7 @@ fn run_frames(app: &mut App, frames: u32) -> bool {
                 HeadlessStep::Key(key, status) => pz_input::with_input(|s| s.key(*key, *status)),
                 HeadlessStep::MouseMove(x, y) => pz_input::with_input(|s| s.cursor_moved(*x, *y)),
                 HeadlessStep::MouseButton(button, down) => pz_input::with_input(|s| s.mouse_button(*button as usize, *down)),
+                HeadlessStep::Wheel(steps) => pz_input::with_input(|s| s.scroll(*steps)),
                 HeadlessStep::Png(path) => {
                     let Some(gpu) = app.gpu.as_ref() else { continue };
                     let (w, h) = gpu.size();
@@ -1086,6 +1109,8 @@ enum HeadlessStep {
     Key(i32, i32),
     MouseMove(f64, f64),
     MouseButton(i32, bool),
+    /// Turn the wheel: up is one step closer.
+    Wheel(f64),
     /// Save the last frame as a PNG, and those generated before it.
     Png(String),
 }
@@ -1093,7 +1118,8 @@ enum HeadlessStep {
 /// Development harness: `PZ_HEADLESS_INPUT=<file>` feeds input to the
 /// headless frames, one per line (`#` comments):
 /// `<frame> <lwjgl key> down|up`, `<frame> mouse <x> <y>`,
-/// `<frame> button <n> down|up` or `<frame> png <file>`.
+/// `<frame> button <n> down|up`, `<frame> wheel <steps>` or
+/// `<frame> png <file>`.
 fn headless_input_script() -> Vec<(u32, HeadlessStep)> {
     let Some(path) = std::env::var_os("PZ_HEADLESS_INPUT").filter(|p| !p.is_empty()) else {
         return Vec::new();
@@ -1116,12 +1142,22 @@ fn headless_input_script() -> Vec<(u32, HeadlessStep)> {
             let step = match it.next()? {
                 "mouse" => HeadlessStep::MouseMove(it.next()?.parse().ok()?, it.next()?.parse().ok()?),
                 "button" => HeadlessStep::MouseButton(it.next()?.parse().ok()?, down(it.next()?)? == 1),
+                "wheel" => HeadlessStep::Wheel(it.next()?.parse().ok()?),
                 "png" => HeadlessStep::Png(it.next()?.to_string()),
                 key => HeadlessStep::Key(key.parse().ok()?, down(it.next()?)?),
             };
             Some((frame, step))
         })
         .collect()
+}
+
+/// The clips a character is playing, each with its layer, how much it counts
+/// and how far it is.
+fn playing(app: &App, id: i32) -> String {
+    let Some((player, _)) = app.world.as_ref().and_then(|w| w.models.as_ref()?.animation(id)) else { return String::new() };
+    player.tracks().iter().filter(|t| t.blend_weight() > 0.01).fold(String::new(), |all, t| {
+        all + &format!(" {}#{}:{:.0}%@{:.2}x{:.2}", t.name(), t.layer_depth, t.blend_weight() * 100.0, t.current_time_fraction(), t.speed_delta())
+    })
 }
 
 /// Development harness: `PZ_HEADLESS_TRACE=<n>` prints the local player's
@@ -1131,11 +1167,13 @@ fn trace_frame(app: &App, frame: u32) {
     let player = pz_lua_api::bind_players::player(0).and_then(|p| {
         p.try_borrow().ok().map(|c| {
             format!(
-                "player ({:.2},{:.2},{:.2}) state={}",
+                "player ({:.2},{:.2},{:.2}) state={} zoom={:.2}{}",
                 c.vars.x,
                 c.vars.y,
                 c.vars.z,
-                c.state.action_context.current_state_name()
+                c.state.action_context.current_state_name(),
+                app.core.borrow().get_zoom(0),
+                playing(app, c.id)
             )
         })
     });

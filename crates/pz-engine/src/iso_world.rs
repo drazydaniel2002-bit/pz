@@ -229,6 +229,9 @@ pub struct IsoWorld {
     pub instance_tracker: InstanceTracker,
     pub(crate) ambient_parameters: crate::sound::ambient::AmbientParameters,
     pub(crate) house_alarms: crate::sound::house_alarms::HouseAlarms,
+    /// The voices, steps and blows of the zombies.
+    pub(crate) zombie_sounds: crate::zombie_sounds::ZombieSounds,
+    pub(crate) object_sounds: crate::object_sounds::ObjectSounds,
     pub meta_tracker: Rc<RefCell<MetaTracker>>,
     pub statistics: Statistics,
     /// `ObjectIDManager.getInstance()` (`id_manager_data.bin`).
@@ -438,6 +441,8 @@ impl IsoWorld {
             instance_tracker: InstanceTracker::default(),
             ambient_parameters: Default::default(),
             house_alarms: Default::default(),
+            zombie_sounds: Default::default(),
+            object_sounds: Default::default(),
             meta_tracker: Default::default(),
             statistics: Statistics::default(),
             object_ids: pz_world::ObjectIDManager::new(),

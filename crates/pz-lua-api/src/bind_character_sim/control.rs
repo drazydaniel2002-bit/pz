@@ -569,7 +569,11 @@ pub(super) fn register_player(b: &ClassBuilder) {
             crate::bind_java_util::JavaList::new(Vec::new()),
         ))))
     });
-    b.method("playerVoiceSound", |_c| Ok(0));
+    b.method("playerVoiceSound", |c| {
+        let line = crate::expose::str_arg(c, 1).unwrap_or_default();
+        let h = crate::bind_eat::voice(&chr_of(c)?, &line);
+        Ok(c.push(h as f64))
+    });
     // `setFishingStage(stage)`: the `FishingStage` animation variable, set
     // only when it changes (the client-only fishing state is not entered).
     b.method("setFishingStage", |c| {

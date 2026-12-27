@@ -236,3 +236,107 @@ fn swipe_collision_after_postupdate_uses_the_held_weapon() {
     assert!(z.health < 10.0);
     assert_eq!(z.vars.attacked_by, Some(1));
 }
+
+fn collision_check() -> pz_anim::AnimEventRecord {
+    pz_anim::AnimEventRecord {
+        state_name: None,
+        layer_depth: 0,
+        track: None,
+        event: Rc::new(pz_anim::AnimEvent::named("AttackCollisionCheck", pz_anim::AnimEventTime::Percentage, 0.5)),
+    }
+}
+
+fn zombie_ahead(sm: &pz_scripts::ScriptManager) -> GameCharacter<()> {
+    let mut z: GameCharacter<()> = GameCharacter::new(sm, CharacterKind::Zombie);
+    z.id = 2;
+    z.vars.x = 0.7;
+    z.health = 10.0;
+    z
+}
+
+/// With empty hands the weapon is the character's own `Base.BareHands`: the
+/// zombie takes the shove, and is pushed back unhurt.
+#[test]
+fn a_shove_with_bare_hands_reaches_the_zombie() {
+    let (sm, mut chars) = body_fixture();
+    let mut p = player(&sm, &mut chars);
+    p.id = 1;
+    give_item(&sm, &mut p, ItemClass::Weapon, "BareHands", 9, |t| {
+        t.min_damage = 0.1;
+        t.max_damage = 0.2;
+    }, |s| {
+        s.max_range = 1.1;
+        s.hit_sound = Some("Slap".into());
+    });
+    p.bare_hands = p.items.item(9).map(|i| i.borrow().clone());
+    let (stats, item) = p.bare_hands_weapon(&sm);
+    assert!(stats.bare_hands && stats.id == -1 && item.is_some());
+    assert_eq!(stats.max_range, 1.1, "its reach is the script's");
+    p.set_forward_direction(1.0, 0.0);
+    p.vars.do_shove = true;
+    p.in_players = true;
+    let mut world = World(vec![zombie_ahead(&sm)]);
+    let ctx = Fixed::default();
+    let mut cx = StateCx::new(&sm, &chars, &ctx, &mut world);
+    p.change_state(Some(swipe::instance()), &mut cx);
+    assert!(p.attack_vars.do_shove);
+    p.on_anim_event(&collision_check(), &mut cx);
+    assert_eq!(p.vars.last_hit_count, 1);
+    let z = &world.0[0];
+    assert_eq!((z.vars.attacked_by, z.health), (Some(1), 10.0));
+    assert!(z.vars.stagger_back || z.vars.knocked_down, "it goes back, or down");
+    assert!(ctx.rec.events.borrow().iter().any(|e| e.starts_with("ObstacleSound { name: \"Slap\"")));
+}
+
+/// `PlaySwingSound` names no sound: it is the weapon's; and a blow that
+/// lands sounds too.
+#[test]
+fn a_swing_and_its_blow_are_heard() {
+    let (sm, mut chars) = body_fixture();
+    let mut p = player(&sm, &mut chars);
+    p.id = 1;
+    bat(&sm, &mut p, 5);
+    {
+        let script = super::items::script_item(&sm, &p.items.item(5).unwrap().borrow()).unwrap();
+        let mut script = script.borrow_mut();
+        script.swing_sound = Some("BatSwing".into());
+        script.hit_sound = Some("BatHit".into());
+        script.hit_floor_sound = Some("BatFloor".into());
+    }
+    p.set_forward_direction(1.0, 0.0);
+    p.in_players = true;
+    let mut world = World(vec![zombie_ahead(&sm)]);
+    let ctx = Fixed::default();
+    let mut cx = StateCx::new(&sm, &chars, &ctx, &mut world);
+    p.change_state(Some(swipe::instance()), &mut cx);
+    let mut swing = collision_check();
+    swing.event = Rc::new(pz_anim::AnimEvent::named("PlaySwingSound", pz_anim::AnimEventTime::Percentage, 0.2));
+    p.on_anim_event(&swing, &mut cx);
+    p.on_anim_event(&collision_check(), &mut cx);
+    let events = ctx.rec.events.borrow();
+    assert_eq!(events.iter().filter(|e| *e == "SwingSound(\"BatSwing\")").count(), 1, "{events:?}");
+    assert_eq!(events.iter().filter(|e| e.starts_with("ObstacleSound { name: \"BatHit\", parameter: \"MeleeHitSurface\"")).count(), 1);
+}
+
+/// While a walk turns into a run both animations tell the same step.
+#[test]
+fn a_step_told_twice_is_heard_once() {
+    let (sm, mut chars) = body_fixture();
+    let mut p = player(&sm, &mut chars);
+    p.id = 1;
+    let ctx = Fixed::default();
+    let mut step = |p: &mut GameCharacter<()>, gait: &str| {
+        let mut world = NullWorld;
+        let mut cx = StateCx::new(&sm, &chars, &ctx, &mut world);
+        let mut told = collision_check();
+        let mut event = pz_anim::AnimEvent::named("Footstep", pz_anim::AnimEventTime::Percentage, 0.5);
+        event.parameter_value = Some(gait.into());
+        told.event = Rc::new(event);
+        p.on_anim_event(&told, &mut cx);
+        p.player.sound_movement_speed
+    };
+    assert_eq!(step(&mut p, "run"), 4);
+    assert_eq!(step(&mut p, "walk"), 4, "the same step, told by the walk that goes");
+    p.player.step_rest = 0.0;
+    assert_eq!(step(&mut p, "walk"), 3);
+}
