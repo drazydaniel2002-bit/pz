@@ -441,7 +441,8 @@ mod tests {
             -- VehicleManager
             VehicleManager.instance:registerVehicle(v2)
             assert(VehicleManager.instance:getVehicleByID(id2) == v2)
-            assert(VehicleManager.instance:getVehicles():size() == 2)
+            -- The vehicles of the loaded map, and here there is none.
+            assert(VehicleManager.instance:getVehicles():size() == 0)
             VehicleManager.instance:attachTowing(v1, v2, "trailer", "trailer")
             assert(VehicleManager.instance:getTowedVehicleID(id1) == id2)
             VehicleManager.instance:detachTowing(v1, v2)

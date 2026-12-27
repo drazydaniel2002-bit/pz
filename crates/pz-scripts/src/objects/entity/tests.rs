@@ -373,7 +373,7 @@ fn craft_recipe_component_is_tagged() {
     assert_eq!(recipe.name(), Some("Wall"));
     assert_eq!(recipe.tags(), ["Carpentry", "EntityRecipe"]);
     assert!(recipe.is_buildable_recipe());
-    assert_eq!(c.build_category(), Some("Carpentry"));
+    assert_eq!(c.build_category(), Some("Carpentry".to_string()));
     assert_eq!(recipe.base.full_type().unwrap(), "Base.Wall");
 }
 

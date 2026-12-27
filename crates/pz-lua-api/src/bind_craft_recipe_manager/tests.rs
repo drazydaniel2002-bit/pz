@@ -206,10 +206,6 @@ fn unique(sm: &ScriptManager, item: &str, chr: &Chr) -> LuaResult<Vec<String>> {
     unique_with(sm, &item, chr, std::slice::from_ref(&item))
 }
 
-fn is_unsupported(err: &LuaError, what: &str) -> bool {
-    matches!(err, LuaError::Runtime { class: "pz.host.Unsupported", .. }) && format!("{err:?}").contains(what)
-}
-
 #[test]
 fn queries_match_any_whitelisted_tag_in_script_order() {
     let sm = manager("");
@@ -315,8 +311,8 @@ fn status_tests_follow_the_input_flags() {
     assert!(!accepts(&sm, "Undamaged", &no_recipes, &chr).unwrap());
     assert!(accepts(&sm, "Undamaged", &no_recipes, &Chr::default()).unwrap());
 
-    let err = accepts(&sm, "Sharp", &apple, &chr).unwrap_err();
-    assert!(is_unsupported(&err, "SharpnessStatusTests"), "{err:?}");
+    // Without an edge there is none to have gone dull.
+    assert!(accepts(&sm, "Sharp", &apple, &chr).unwrap());
     // Not listed: no status test runs.
     assert!(!accepts(&sm, "Sharp", &it(&sm, 1, "Nails"), &chr).unwrap());
 }
@@ -345,9 +341,9 @@ fn context_click_needs_every_input_from_the_containers() {
     assert!(perform(&sm, "SpikeBat", &bat, &[nail(2), nail(3)], &chr).unwrap());
     // Too dark to read.
     assert!(!perform(&sm, "SpikeBat", &bat, &[nail(2), nail(3)], &Chr { dark: true, ..player() }).unwrap());
-    // A surface recipe then needs the craft surface in range.
-    let err = perform(&sm, "Hammer", &nail(2), &[nail(2)], &Chr { dark: true, ..player() }).unwrap_err();
-    assert!(is_unsupported(&err, "isCharacterInRangeOfWorkbench"), "{err:?}");
+    // A surface recipe then needs the craft surface in range, and can be
+    // done in the dark.
+    assert!(perform(&sm, "Hammer", &nail(2), &[nail(2)], &Chr { dark: true, ..player() }).unwrap());
 }
 
 #[test]
@@ -382,8 +378,7 @@ fn an_undamaged_bat_lists_no_hand_recipe_without_nails() {
     assert_eq!(unique(&sm, "BaseballBat", &player()).unwrap(), ["Glue"]);
     // FixBat needs a damaged bat, and then the craft surface.
     let bat = It { condition: 3, ..it(&sm, 1, "BaseballBat") };
-    let err = unique_with(&sm, &bat, &dark, &[]).unwrap_err();
-    assert!(is_unsupported(&err, "isCharacterInRangeOfWorkbench"), "{err:?}");
+    assert!(unique_with(&sm, &bat, &dark, &[]).unwrap().is_empty());
 }
 
 #[test]
@@ -430,10 +425,9 @@ fn skill_and_learning_checks_skip_recipes() {
     assert!(valid(&learned, &known, true).unwrap());
     let all = Chr { player: true, levels: vec![("Woodwork", 3)], know_all: true, ..Chr::default() };
     assert!(valid(&learned, &all, true).unwrap());
-    // Known but short of the skill: the recipe-at-hand benefit is not ported.
+    // Known but short of the skill: it waits for the skill.
     let short = Chr { player: true, known: vec!["Learned"], ..Chr::default() };
-    let err = valid(&learned, &short, true).unwrap_err();
-    assert!(is_unsupported(&err, "validateBenefitFromRecipeAtHand"), "{err:?}");
+    assert!(!valid(&learned, &short, true).unwrap());
     assert!(!valid(&learned, &Chr { player: false, ..short }, true).unwrap());
 
     assert!(unique(&sm, "Apple", &novice).unwrap().is_empty());

@@ -1547,8 +1547,10 @@ impl<I: 'static> GameCharacter<I> {
         if self.is_player() && self.asleep {
             return Ok(());
         }
+        // Off the loaded map (carried there faster than it loads) the rest of
+        // the player's update still has to run, or they stay there for good.
         if !self.environment.has_current_square {
-            return Err(npe("getCurrentSquare()"));
+            return Ok(());
         }
         let g = ctx.zomboid_globals();
         let mult = ctx.multiplier() as f64;

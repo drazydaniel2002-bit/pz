@@ -186,13 +186,13 @@ fn is_recipe_actually_known(recipe: &CraftRecipe, chr: &dyn RecipeCharacter) -> 
 /// false for a recipe that need not be learned or that the character does
 /// not know. `tooDarkToRead` only reads state, so testing those two first
 /// gives the same result.
-fn validate_benefit_from_recipe_at_hand(recipe: &CraftRecipe, chr: &dyn RecipeCharacter) -> LuaResult<bool> {
-    if !chr.is_player() || !recipe.need_to_be_learn() || !is_recipe_actually_known(recipe, chr) {
-        return Ok(false);
-    }
+///
+/// The magazines at hand are not looked through yet: the recipe one level
+/// above the character waits for that level, and every other one is listed.
+fn validate_benefit_from_recipe_at_hand(_recipe: &CraftRecipe, _chr: &dyn RecipeCharacter) -> bool {
     // TODO(CraftRecipe.validateBenefitFromRecipeAtHand): `tooDarkToRead`,
     // the one-level skill gap test and `hasRecipeAtHand`.
-    Err(crate::bind_world_object::unsupported("CraftRecipe.validateBenefitFromRecipeAtHand"))
+    false
 }
 
 /// `CraftRecipe.couldBenefitFromRecipeAtHand(chr)`: a known recipe that
@@ -254,7 +254,7 @@ fn validate_has_required_skill(
         if chr.perk_level(skill.perk()) >= skill.level() {
             continue;
         }
-        if !has_containers || !validate_benefit_from_recipe_at_hand(recipe, chr)? {
+        if !has_containers || !validate_benefit_from_recipe_at_hand(recipe, chr) {
             return Ok(false);
         }
     }

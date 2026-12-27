@@ -116,6 +116,19 @@ cientos por las calles:
 - Los huesos de los que se van a ver se colocan entre todos los núcleos.
 - La ropa se monta solo para los que están en pantalla, unos pocos por fotograma.
 
+### La partida de verdad (versión 16)
+
+Las medidas de arriba son con ciudades y hordas inventadas. Con el mapa y el Lua del juego (Louisville, 349 zombis
+alrededor) salió un gasto que ahí no se veía, y casi la mitad del fotograma era copiar cosas:
+
+- Cada zombi copiaba en cada fotograma la tabla entera de vallas dobladas (`bind_bent_fences.rs`): 3,4 ms.
+- Los coches copiaban en cada fotograma la lista de todos los archivos del juego, y leían del disco otra vez la forma de
+  cada uno (`world_vehicles.rs`, `ModelCache`): 4 ms y un tirón por coche.
+- El contorno de cada coche se calculaba otra vez por cada zombi, y la ropa de cada zombi se comparaba prenda a prenda en
+  todos los fotogramas; ahora, solo los coches que están cerca y uno de cada tres fotogramas.
+
+De 21,4 a 12,4 ms por fotograma en la máquina de prueba (4 hilos, con la gráfica hecha por el procesador).
+
 ### Equipos con poca memoria
 
 - **Texturas**: van comprimidas (DXT5, como en el juego original): 5,3 MB por hoja en vez de 21,3. Se preparan en otros
@@ -367,6 +380,8 @@ el tamaño correcto. No es bonito, pero se juega entero.
   lo que dura cada fotograma, `PZ_HEADLESS_LUA` un guion que hace de jugador, `PZ_HEADLESS_INPUT` teclas y ratón, y
   `PZ_HEADLESS_TRACE` apunta la posición. `PZ_HEADLESS_UPSCALE` y `PZ_HEADLESS_IMAGES` dibujan como con DLSS y con imágenes
   generadas.
+- `PZ_HEADLESS_TIMES=60` cuenta desde el fotograma 60 lo que tarda cada parte y lo escribe al final (`frame parts:`). La
+  ventana de verdad lo apunta siempre al cerrar: en `registros\ultimo.log` se ve qué le cuesta a cada equipo.
 - Con `Xvfb` y `xdotool` se prueba la ventana de verdad, desde el menú hasta el mundo.
 - El sonido real no se puede oír así: faltan los bancos.
 

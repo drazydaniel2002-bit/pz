@@ -50,8 +50,9 @@ fn the_constructor_needs_a_player() {
     let mut t = thread_with_player();
     let err = run(&mut t, "return HandcraftLogic.new(nil, nil, nil)").unwrap_err();
     assert!(err.contains("NullPointerException"), "{err}");
-    let err = run(&mut t, "return HandcraftLogic.new(player, nil, nil):getSourceResources()").unwrap_err();
-    assert!(err.contains("HandcraftLogic.getSourceResources"), "{err}");
+    // No bench: no resources of one.
+    let out = run(&mut t, "return HandcraftLogic.new(player, nil, nil):getSourceResources()").unwrap();
+    assert_eq!(out, ["[]"]);
 }
 
 #[test]

@@ -100,6 +100,7 @@ impl Fixture {
             world: Some(world),
             error: None,
             retired_models: Vec::new(),
+            draw_room: Vec::new(),
             last_frame: Instant::now(),
             frame_pacer: FramePacer::new(Instant::now()),
             stats: FrameStats::new(Instant::now()),

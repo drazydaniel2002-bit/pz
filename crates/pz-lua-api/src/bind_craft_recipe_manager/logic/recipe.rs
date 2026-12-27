@@ -406,10 +406,10 @@ pub(in super::super) fn find_craft_surface(thread: &mut Thread, player: &Value, 
     if player.is_nil() {
         return Ok(Value::Nil);
     }
-    let at = |thread: &mut Thread, name: &str| -> LuaResult<i32> {
-        Ok(number(&call(thread, player, name, &[])?)?.floor() as i32)
+    let (x, y, z) = {
+        let chr = character_object(player)?.0.borrow();
+        (chr.vars.x.floor() as i32, chr.vars.y.floor() as i32, chr.vars.z.floor() as i32)
     };
-    let (x, y, z) = (at(thread, "getX")?, at(thread, "getY")?, at(thread, "getZ")?);
     for ring in 0..=radius {
         for sx in x - ring..=x + ring {
             for sy in y - ring..=y + ring {
