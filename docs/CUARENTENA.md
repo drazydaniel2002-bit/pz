@@ -575,7 +575,7 @@ El Defender de un jugador cortó la descarga de `Cuarentena.exe` de la 19: «Cab
 se comprobó:
 
 - La 17, la 18 y la 19, con su motor y la DLL de NVIDIA, analizadas con un Defender con las firmas del mismo día
-  (1.467.203.0) y con ClamAV: nada. La 19, además, pasada por Defender como la baja un navegador: tampoco.
+  (1.467.203.0): nada. La 19, además, con ClamAV y pasada por Defender como la baja un navegador: tampoco.
 - La DLL de dentro es, byte a byte, la del SDK oficial. Entre la 18 y la 19 no cambió nada del launcher ni entró ninguna
   biblioteca nueva.
 
@@ -583,8 +583,8 @@ No se sabe qué le molestó. Sí se quitó lo que más se parece a un virus: has
 programa y una DLL comprimidos, los sacaba al disco y los abría. Desde la 20 son un `.zip` con cada archivo a la vista, y
 el motor lleva su nombre y su versión. La compilación pasa Defender por todo antes de publicar
 (`launcher/herramientas/defender.ps1`), y antes comprueba que detecta el archivo de prueba EICAR; si marca algo, no se
-publica. El flujo «Antivirus» hace lo mismo con una compilación ya hecha. Eso no garantiza que no vuelva a pasar: lo único que lo
-evita del todo es firmar el programa, que se paga.
+publica. El flujo «Antivirus» hace lo mismo con una compilación ya hecha. Eso no garantiza que no
+vuelva a pasar; lo que más ayudaría es firmar el programa, que se paga.
 
 Los launchers hasta la 19 solo saben cambiarse por otro `.exe`: por eso la Release sigue llevando `Cuarentena.exe`, el
 launcher solo, que al abrirse ofrece bajar el motor.
