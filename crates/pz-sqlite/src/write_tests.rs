@@ -805,7 +805,13 @@ fn commits_in_background() {
 fn a_refused_commit_is_tried_again() {
     for pages in [0, 2] {
         let (_a, one) = tmp(&format!("refused-one-{pages}"));
-        traffic(&mut Connection::open(&one).unwrap(), |_, _| {});
+        // The file after each commit that will be refused.
+        let mut whole = std::collections::HashMap::new();
+        traffic(&mut Connection::open(&one).unwrap(), |_, n| {
+            if n % 30 == 11 {
+                whole.insert(n, crate::pager::read_file(&one));
+            }
+        });
         let (_b, path) = tmp(&format!("refused-{pages}"));
         let mut c = Connection::open(&path).unwrap();
         c.commit_in_background().unwrap();
@@ -828,7 +834,10 @@ fn a_refused_commit_is_tried_again() {
                 // Undoing the half that was written takes writing.
                 if let Ok(out) = std::process::Command::new("sqlite3").arg(&copy).arg("PRAGMA integrity_check").output() {
                     assert_eq!(String::from_utf8_lossy(&out.stdout).trim_end(), "ok", "{}", String::from_utf8_lossy(&out.stderr));
-                    assert!(crate::pager::read_file(&copy) == good, "not what there was before");
+                    // `flush` tries it again if it had already been refused
+                    // when it was called.
+                    let left = crate::pager::read_file(&copy);
+                    assert!(left == good || left == whole[&n], "neither what there was before nor all of it");
                 }
             }
         });
