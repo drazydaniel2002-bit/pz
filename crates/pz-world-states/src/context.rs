@@ -180,6 +180,7 @@ impl StatesWorldAdapter<'_> {
             crawling: false,
             strength: 0,
             cognition: 0,
+            vehicle: None,
         }
     }
 

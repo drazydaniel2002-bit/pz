@@ -228,6 +228,25 @@ fn forcing(t: &mut Thread) {
             }
             Ok(0)
         });
+        // `addBarricadesFromCraftRecipe(chr, items, recipeData, opposite)`:
+        // a new barricade with the pieces the recipe used.
+        b.method("addBarricadesFromCraftRecipe", |c| {
+            let (this, chr, items) = (c.arg(0), c.arg(1), c.arg(2));
+            let across = c.arg(4).truthy();
+            let barricade = barricade_on(c.thread, &this, across)?;
+            let n = call_or(c.thread, &items, "size", &[], Value::Num(0.0))?.as_num().unwrap_or(0.0) as i32;
+            for i in 0..n {
+                let item = call_or(c.thread, &items, "get", &[Value::from(i)], Value::Nil)?;
+                let kind = call_or(c.thread, &item, "getType", &[], Value::Nil)?;
+                let piece = match &kind {
+                    Value::Str(s) if s.to_string() == "SheetMetal" => "addMetal",
+                    Value::Str(s) if s.to_string().contains("Bar") => "addMetalBar",
+                    _ => "addPlank",
+                };
+                call_or(c.thread, &barricade, piece, &[chr.clone(), item], Value::Nil)?;
+            }
+            Ok(c.push(barricade))
+        });
         b.method("addBarricadesDebug", |c| {
             let (this, planks, metal) = (c.arg(0), int_arg(c, 1), bool_arg(c, 2));
             let barricade = barricade(c.thread, &this)?;
@@ -240,12 +259,18 @@ fn forcing(t: &mut Thread) {
     }
 }
 fn barricade(t: &mut Thread, object: &Value) -> LuaResult<Value> {
+    barricade_on(t, object, false)
+}
+
+/// The barricade of an opening on its own side, or `across` it; made if it
+/// has none.
+fn barricade_on(t: &mut Thread, object: &Value, across: bool) -> LuaResult<Value> {
     let Value::Table(class) = t.globals().get_str("IsoBarricade") else { return Ok(Value::Nil) };
     let f = class.get_str("AddBarricadeToObject");
     if f.is_nil() {
         return Ok(Value::Nil);
     }
-    t.call1(&f, &[object.clone(), Value::Bool(false)])
+    t.call1(&f, &[object.clone(), Value::Bool(across)])
 }
 
 fn with_built<R>(c: &NativeCall<'_>, f: impl FnOnce(&mut IsoThumpable) -> R) -> LuaResult<Option<R>> {
@@ -300,6 +325,9 @@ fn built(t: &mut Thread) {
     built_set(b, "setHaveFuel", |t, c| t.have_fuel = bool_arg(c, 1));
     built_set(b, "setHoppable", |t, c| t.is_hoppable = bool_arg(c, 1));
     built_set(b, "setCanBeLockByPadlock", |t, c| t.can_be_lock_by_padlock = bool_arg(c, 1));
+    built_get(b, "canBeLockByPadlock", |t| t.can_be_lock_by_padlock.into());
+    built_get(b, "isLockedByPadlock", |t| t.locked_by_padlock.into());
+    built_get(b, "getLockedByCode", |t| Value::from(t.locked_by_code));
     built_set(b, "setLockedByPadlock", |t, c| t.locked_by_padlock = bool_arg(c, 1));
     built_set(b, "setLockedByCode", |t, c| t.locked_by_code = int_arg(c, 1));
     built_set(b, "setPaintable", |t, c| t.paintable = bool_arg(c, 1));
@@ -406,6 +434,11 @@ fn floor(t: &mut Thread) {
             Ok(c.push(Value::Num(f64::from(base as f32 + v))))
         });
     }
+    // `getItem()`: the item that lies there.
+    b.method("getItem", |c| {
+        let item = with(c, |w| w.item.item_ref())?.flatten();
+        Ok(c.push(item.map_or(Value::Nil, |i| crate::bind_items::item_value(&i))))
+    });
     b.method("setExtendedPlacement", |c| {
         let v = bool_arg(c, 1);
         with(c, |w| w.extended_placement = v)?;

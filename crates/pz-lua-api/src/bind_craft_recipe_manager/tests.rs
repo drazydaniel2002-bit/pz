@@ -158,6 +158,15 @@ impl CraftItem for It {
     fn in_dead_body(&self) -> bool {
         self.dead_body
     }
+    fn sharpness(&self) -> Option<(f32, f32)> {
+        None
+    }
+    fn is_named_sealed(&self) -> bool {
+        false
+    }
+    fn battery(&self) -> Option<(bool, f32)> {
+        None
+    }
     fn is_worn(&self) -> bool {
         self.worn
     }
@@ -189,7 +198,7 @@ impl CraftItem for It {
 
 fn unique_with(sm: &ScriptManager, item: &It, chr: &Chr, containers: &[It]) -> LuaResult<Vec<String>> {
     let refs: Vec<&dyn CraftItem> = containers.iter().map(|i| i as &dyn CraftItem).collect();
-    Ok(names(&unique_recipe_items(sm, item, chr, &refs, &mut |_, _| true)?))
+    Ok(names(&unique_recipe_items(sm, item, chr, &refs, false, &mut |_, _| true)?))
 }
 
 fn unique(sm: &ScriptManager, item: &str, chr: &Chr) -> LuaResult<Vec<String>> {
@@ -385,7 +394,7 @@ fn on_test_rejections_skip_the_recipe() {
     let chr = player();
     let apple = it(&sm, 7, "Apple");
     let mut calls = Vec::new();
-    let list = unique_recipe_items(&sm, &apple, &chr, &[], &mut |name, key| {
+    let list = unique_recipe_items(&sm, &apple, &chr, &[], false, &mut |name, key| {
         calls.push((name.to_string(), key));
         false
     })

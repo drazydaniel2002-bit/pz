@@ -808,56 +808,40 @@ pub fn register(thread: &mut Thread, fs: Option<&Rc<RefCell<GameFs>>>) {
     // getAdjacentPosition(character, object, sitDirection, side, animState, animNode, worldPos)
     b.method("getAdjacentPosition", |c| {
         let obj_val = c.arg(2);
-        let sit_dir_s = str_arg(c, 3);
-        let side_s = str_arg(c, 4);
-        let sit_dir = sit_dir_s.as_deref().unwrap_or(DEFAULT_FACING);
-        let side = side_s.as_deref().unwrap_or("Front");
-        let out_val = c.arg(7);
-
-        let Some(wo) = object_from_value(&obj_val) else {
-            return Ok(c.push(false));
-        };
-        let sq_val = object_square(wo)?;
-        let Some((sx, sy, sz)) = square_coords(&sq_val) else {
-            return Ok(c.push(false));
-        };
-
-        // Check if this side is explicitly blocked in `seating.txt` properties.
-        if let Some(name) = object_sprite_name(&obj_val) {
-            if let Some((ts, col, row)) = split_sprite_name(&name) {
-                let mgr = shared_seating_manager();
-                let mgr = mgr.borrow();
-                if let Some(tile) = mgr.merged.get_tile(ts, col, row) {
-                    if let Some(pos) = tile.position_by_id(sit_dir).or_else(|| tile.positions.first())
-                    {
-                        let block_key = match side {
-                            "Left" => Some("BlockLeft"),
-                            "Right" => Some("BlockRight"),
-                            _ => None,
-                        };
-                        if let Some(bk) = block_key {
-                            if pos
-                                .properties
-                                .get(bk)
-                                .is_some_and(|v| v.eq_ignore_ascii_case("true"))
-                            {
-                                return Ok(c.push(false));
-                            }
-                        }
-                    }
-                }
+        let (direction, side) = (str_arg(c, 3), str_arg(c, 4));
+        let place = beside(&obj_val, direction.as_deref().unwrap_or(DEFAULT_FACING), side.as_deref().unwrap_or("Front"))?;
+        if let (Some(place), Value::Object(o)) = (place, c.arg(7)) {
+            if let Some(out) = o.as_any().downcast_ref::<Vector3f>() {
+                out.set(place);
             }
         }
-
-        let (dx, dy) = facing_side_offset(sit_dir, side);
-        let wp = [sx as f32 + 0.5 + dx, sy as f32 + 0.5 + dy, sz as f32];
-        if let Value::Object(o) = &out_val {
-            if let Some(vec3) = o.as_any().downcast_ref::<Vector3f>() {
-                vec3.set(wp);
-            }
-        }
-        Ok(c.push(true))
+        Ok(c.push(place.is_some()))
     });
+}
+
+/// Where to stand to sit down on `furniture` looking to `direction`, from
+/// its `side`; none when it is off the map or `seating.txt` closes the side.
+pub(crate) fn beside(furniture: &Value, direction: &str, side: &str) -> pz_kahlua::LuaResult<Option<[f32; 3]>> {
+    let Some(wo) = object_from_value(furniture) else { return Ok(None) };
+    let sq_val = object_square(wo)?;
+    let Some((sx, sy, sz)) = square_coords(&sq_val) else { return Ok(None) };
+    if let Some(name) = object_sprite_name(furniture) {
+        if let Some((ts, col, row)) = split_sprite_name(&name) {
+            let mgr = shared_seating_manager();
+            let mgr = mgr.borrow();
+            let position = mgr.merged.get_tile(ts, col, row).and_then(|t| t.position_by_id(direction).or_else(|| t.positions.first()));
+            let closed = match side {
+                "Left" => "BlockLeft",
+                "Right" => "BlockRight",
+                _ => "",
+            };
+            if position.and_then(|p| p.properties.get(closed)).is_some_and(|v| v.eq_ignore_ascii_case("true")) {
+                return Ok(None);
+            }
+        }
+    }
+    let (dx, dy) = facing_side_offset(direction, side);
+    Ok(Some([sx as f32 + 0.5 + dx, sy as f32 + 0.5 + dy, sz as f32]))
 }
 
 #[cfg(test)]

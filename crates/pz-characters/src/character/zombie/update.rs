@@ -576,6 +576,8 @@ impl<I: 'static> GameCharacter<I> {
         let climbing = self.is_current_state_id(ids::CLIMB_OVER_FENCE) || self.is_current_state_id(ids::CLIMB_THROUGH_WINDOW);
         let walk = self.is_current_state_id(ids::WALK_TOWARD);
         let path2_blocks = self.path.path2.is_some() && !climbing;
+        // On a path the walk itself takes the step, as long as this one.
+        self.path.deferred_movement = cx.world.deferred_movement(self.id);
         let walk_toward = (walk && !path2_blocks).then(|| {
             let (tx, ty, _) = self.path_target_f(cx);
             (tx - self.vars.x, ty - self.vars.y)

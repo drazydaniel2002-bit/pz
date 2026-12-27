@@ -181,6 +181,14 @@ impl<I: 'static> GameCharacter<I> {
         }
     }
 
+    /// Work that tires these parts of the body, for one tick of it.
+    pub fn strain_parts(&mut self, chars: &Characters, ctx: &dyn SimContext, parts: &[String], f: f32) {
+        let f = f64::from(f) * ctx.muscle_strain_factor() * f64::from(ctx.multiplier());
+        for part in parts.iter().filter(|_| f > 0.0) {
+            let _ = self.add_stiffness_to(chars, part, f as f32);
+        }
+    }
+
     /// `addBothArmMuscleStrain(painfactor)`.
     pub fn add_both_arm_muscle_strain(&mut self, chars: &Characters, ctx: &dyn SimContext, f: f32) {
         self.add_arm_muscle_strain(chars, ctx, f);

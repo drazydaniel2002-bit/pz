@@ -31,7 +31,9 @@ mod frame_gen;
 mod gl;
 mod model;
 mod outline;
+pub mod loading;
 mod presenter;
+mod rehearsal;
 mod temporal;
 mod vehicle;
 mod vispoly;
@@ -448,6 +450,10 @@ pub struct Gpu {
     /// on a window, `presenter` shows them.
     images_per_frame: u32,
     frame_gen: Option<frame_gen::FrameGen>,
+    /// Where a headless run keeps the generated images, and whether the last
+    /// frame made them ([`Gpu::rehearse`]).
+    rehearsed: Vec<wgpu::Texture>,
+    generated: bool,
     presenter: Option<presenter::Presenter>,
     /// Copies the world image into the drawn frame.
     image_blitter: wgpu::util::TextureBlitter,
@@ -775,6 +781,8 @@ impl Gpu {
             faults,
             images_per_frame: 1,
             frame_gen: None,
+            rehearsed: Vec::new(),
+            generated: false,
             presenter: None,
             image_blitter,
             shown_before: 0,
@@ -1056,7 +1064,8 @@ impl Gpu {
             // frame. Their CPU owners have already marked these draws complete.
             (Target::Surface(_), None) => self.window_buffer().create_view(&Default::default()),
         };
-        self.draw(segments, textures, &view, &[]);
+        let between: Vec<_> = self.rehearsed.iter().map(|t| t.create_view(&Default::default())).collect();
+        self.generated = self.draw(segments, textures, &view, &between);
         if let Some(st) = frame {
             self.queue.present(st);
             self.shown_before += 1;

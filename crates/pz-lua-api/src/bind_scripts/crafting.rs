@@ -12,7 +12,7 @@
 //! `generateDebugText`, `getFavouriteModDataString`,
 //! the input item tests, `isFluidMatch`, `isEnergyMatch`; TODO(inventory,
 //! IsoGameCharacter)), perks (`involvesSkill`,
-//! `getHighestPerkRequirement`; TODO(PerkFactory)), fluids and energies (`getPossibleInputFluids`,
+//! `getHighestPerkRequirement`; TODO(PerkFactory)), fluids and energies (`getPossibleInputEnergies`,
 //! `getFluid`, ...; TODO(Fluid, Energy)), `getOverlayMapper`,
 //! `getLuaCallString`/`hasLuaCall` (enum not exposed),
 //! `getRecipeGroup` (TODO(CraftRecipeGroup)), `setTags`, `setProp1`/`setProp2`, `getTagBits`/`getModTags`, and a mod's
@@ -33,7 +33,7 @@ use pz_scripts::objects::entity::components::crafting::{
 use pz_scripts::objects::entity::components::resources::ResourceType;
 use pz_scripts::objects::entity::ComponentType;
 use pz_scripts::objects::items::Item;
-use pz_scripts::ScriptManager;
+use pz_scripts::{ScriptManager, ScriptType};
 use std::rc::Rc;
 
 pub const INPUT_SCRIPT_CLASS: &str = "zombie.scripting.entity.components.crafting.InputScript";
@@ -115,6 +115,20 @@ fn perk_level(t: &mut Thread, chr: &Value, perk: &str) -> LuaResult<i32> {
     let f = t.table_get(chr, &Value::str("getPerkLevel"))?;
     let level = t.call1(&f, &[chr.clone(), perk])?;
     Ok(pz_kahlua::exec::raw_tonumber(&level).unwrap_or(0.0) as i32)
+}
+
+/// The best of the skills a recipe is about, and how good the character is.
+fn best_skill(c: &mut NativeCall<'_>, h: &ScriptHandle) -> LuaResult<Option<(Value, i32)>> {
+    let (chr, auto_learn) = (c.arg(1), bool_arg(c, 2));
+    let perks = h.read(|r: &CraftRecipe| relevant_skill_perks(r, auto_learn))?;
+    let mut best: Option<(Value, i32)> = None;
+    for perk in perks {
+        let level = perk_level(c.thread, &chr, &perk)?;
+        if best.as_ref().is_none_or(|(_, b)| level > *b) {
+            best = Some((perk_of(c.thread, &perk), level));
+        }
+    }
+    Ok(best)
 }
 
 /// The `PerkFactory.Perk` named `perk` (`Perks[perk]`).
@@ -241,6 +255,7 @@ pub fn register(thread: &mut Thread, sm: &Rc<ScriptManager>) {
     get(&b, "isAutoRotate", |r: &CraftRecipe| r.is_auto_rotate());
     get(&b, "getOnAddToMenu", |r: &CraftRecipe| r.on_add_to_menu().map(str::to_string));
     get(&b, "isBuildableRecipe", |r: &CraftRecipe| r.is_buildable_recipe());
+    get(&b, "isWallLike", |r: &CraftRecipe| r.has_tag("WallLike"));
     get(&b, "requiresSpecificWorkstation", |r: &CraftRecipe| r.requires_specific_workstation());
     get(&b, "isCanBeDoneFromFloor", |r: &CraftRecipe| r.is_can_be_done_from_floor());
     get(&b, "isAnySurfaceCraft", |r: &CraftRecipe| r.is_any_surface_craft());
@@ -330,6 +345,10 @@ pub fn register(thread: &mut Thread, sm: &Rc<ScriptManager>) {
     method(&b, "getToolLeft", |_, h| opt_io(h, h.read(|r: &CraftRecipe| r.tool_left_index())?));
     method(&b, "getToolRight", |_, h| opt_io(h, h.read(|r: &CraftRecipe| r.tool_right_index())?));
     method(&b, "getToolBoth", |_, _| Ok(Value::Nil));
+    // `getHighestRelevantSkill(chr)`: of the skills the recipe is about, the
+    // one the character is best at; and its level.
+    method(&b, "getHighestRelevantSkill", |c, h| Ok(best_skill(c, h)?.map_or(Value::Nil, |(perk, _)| perk)));
+    method(&b, "getHighestRelevantSkillLevel", |c, h| Ok(Value::from(best_skill(c, h)?.map_or(0, |(_, level)| level))));
     method(&b, "getProp1", |_, h| opt_io(h, h.read(|r: &CraftRecipe| r.prop1_index())?));
     method(&b, "getProp2", |_, h| opt_io(h, h.read(|r: &CraftRecipe| r.prop2_index())?));
 
@@ -392,6 +411,32 @@ fn flag_arg<F: Copy>(c: &NativeCall<'_>, all: &[F], name: fn(F) -> &'static str)
 }
 
 /// `hasPossibleFrozenFoodInputItems`: a possible input is food that can freeze.
+/// The fluids an input takes: the ones its line names, those of its
+/// categories, or any.
+fn possible_input_fluids(sm: &ScriptManager, input: &InputScript) -> Vec<Value> {
+    use pz_scripts::objects::definitions::FluidDefinitionScript;
+    if input.resource_type() != ResourceType::Fluid {
+        return Vec::new();
+    }
+    let any = input.is_accepts_any_fluid();
+    let named = |name: &str| input.loaded_fluids().iter().any(|f| f.eq_ignore_ascii_case(name));
+    let mut out = Vec::new();
+    for script in sm.get_all::<FluidDefinitionScript>(ScriptType::FluidDefinition) {
+        let script = script.borrow();
+        let Some(name) = script.fluid_type_string() else { continue };
+        let of_category = || {
+            script.categories().iter().any(|c| input.categories().iter().any(|i| i.eq_ignore_ascii_case(c.name())))
+        };
+        if any || named(name) || of_category() {
+            let fluid = crate::bind_fluid_barricade_regions::fluid_of_ref(&pz_entity::FluidRef::named(name));
+            if !fluid.is_nil() {
+                out.push(fluid);
+            }
+        }
+    }
+    out
+}
+
 fn frozen_food(sm: &ScriptManager, i: &InputScript) -> bool {
     i.possible_input_items().iter().any(|s| {
         s.downcast::<Item>()
@@ -491,6 +536,25 @@ fn register_input(thread: &mut Thread, sm: &Rc<ScriptManager>) {
         list(i.item_tags().iter().map(|k| key_value(ITEM_TAG_CLASS, k.as_ref())).collect())
     });
     get(&b, "getPossibleInputItems", |i: &InputScript| script_list(i.possible_input_items()));
+    // `canUseItem(name)`: the item of that full type is one it takes.
+    method(&b, "canUseItem", |c, h| {
+        let name = item_name_arg(c, 1)?;
+        h.read(|i: &InputScript| {
+            let takes = |s: &pz_scripts::ScriptRef| {
+                s.downcast::<Item>().is_some_and(|i| Some(i.borrow().full_name()) == name)
+            };
+            i.possible_input_items().iter().any(takes).into_lua()
+        })
+    });
+    // No name of its own for a group of fluids: the window says each one's.
+    for name in ["getInputFluidFilterDisplayName", "getInputFluidFilterTooltip"] {
+        method(&b, name, |_, _| Ok(Value::Nil));
+    }
+    method(&b, "getPossibleInputEnergies", |_, _| Ok(list(Vec::new())));
+    let s = sm.clone();
+    method(&b, "getPossibleInputFluids", move |_, h| {
+        h.read(|i: &InputScript| list(possible_input_fluids(&s, i)))
+    });
     let s = sm.clone();
     method(&b, "hasPossibleFrozenFoodInputItems", move |_, h| h.read(|i: &InputScript| frozen_food(&s, i).into_lua()));
     let s = sm.clone();
@@ -625,6 +689,14 @@ fn register_output(thread: &mut Thread) {
     method(&b, "getCreateToItemScript", |_, h| sibling(h, |o: &OutputScript| o.create_to_item_script()));
     method(&b, "getParentRecipe", |_, h| Ok(parent_value(h)));
     method(&b, "getRecipeLineIndex", |_, h| Ok(line_index(h)?.map_or(-1, |(_, i)| i as i32).into_lua()));
+    method(&b, "getPossibleResultFluids", |_, h| {
+        h.read(|o: &OutputScript| {
+            let fluid = o.loaded_fluid().map(|f| pz_entity::FluidRef::named(f));
+            let fluid = fluid.map(|f| crate::bind_fluid_barricade_regions::fluid_of_ref(&f)).filter(|v| !v.is_nil());
+            list(fluid.into_iter().collect())
+        })
+    });
+    method(&b, "getPossibleResultEnergies", |_, _| Ok(list(Vec::new())));
     method(&b, "getPossibleResultItems", |_, h| {
         let Some((recipe, i)) = line_index(h)? else { return Ok(list(Vec::new())) };
         recipe.read(|r: &CraftRecipe| {

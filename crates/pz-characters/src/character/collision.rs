@@ -426,6 +426,9 @@ impl<I: 'static> GameCharacter<I> {
             found = cx.world.square(xi, yi, zi).map(|s| (s.x, s.y, s.z));
         }
         self.path.current_square = found;
+        if let Some(c) = found.filter(|_| found != self.vars.last_square) {
+            self.vars.in_trees_no_bush = cx.world.square_trees(c).1;
+        }
         if let Some(c) = found {
             self.vars.z = self.vars.z.min(c.2 as f32 + 0.99999);
             self.vars.last_z = self.vars.z;

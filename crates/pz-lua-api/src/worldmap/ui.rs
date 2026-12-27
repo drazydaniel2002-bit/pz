@@ -24,6 +24,8 @@ pub struct MapState {
     pub color: [f32; 4],
     pub do_stencil: bool,
     pub map_editor: bool,
+    /// The files of streets it shows.
+    pub streets: Vec<Rc<super::symbols::StreetFile>>,
 }
 
 /// `zombie.worldMap.UIWorldMap`.
@@ -35,6 +37,10 @@ pub struct UIWorldMap {
     /// `getStyleAPI()` of V1 (`WorldMapStyleV1`) and of V3
     /// (`WorldMapStyleV2`).
     pub(super) style_apis: RefCell<[Option<Rc<dyn pz_kahlua::value::LuaObject>>; 2]>,
+    /// `getSymbolsAPIv2()`.
+    pub(super) symbols_api: RefCell<Option<Rc<dyn pz_kahlua::value::LuaObject>>>,
+    /// What is written on the map it shows.
+    marks: RefCell<Rc<super::symbols::Marks>>,
 }
 
 impl UIWorldMap {
@@ -50,11 +56,22 @@ impl UIWorldMap {
                     color: [0.858_823_54, 0.843_137_26, 0.752_941_2, 1.0],
                     do_stencil: true,
                     map_editor: false,
+                    streets: Vec::new(),
                 }),
                 apis: RefCell::new([None, None, None]),
                 style_apis: RefCell::new([None, None]),
+                symbols_api: RefCell::new(None),
+                marks: RefCell::default(),
             }),
         )
+    }
+
+    /// What is written on the map it shows.
+    pub fn marks(&self) -> Rc<super::symbols::Marks> {
+        self.marks.borrow().clone()
+    }
+    pub fn set_marks(&self, marks: Rc<super::symbols::Marks>) {
+        *self.marks.borrow_mut() = marks;
     }
 
     pub fn st(&self) -> Ref<'_, MapState> {
@@ -270,8 +287,10 @@ impl UIElementExt for UIWorldMap {
             renderer.update_view(world_map, now, since);
         }
         self.draw_map();
-        // TODO(worldmap): markers, visited, streets, WorldGenDebug roads,
-        // AnimalZones and virtual vehicles.
+        super::symbols::render_streets(self, el);
+        super::symbols::render(self, el);
+        // TODO(worldmap): markers, WorldGenDebug roads, AnimalZones and
+        // virtual vehicles.
         self.render_local_players(el);
         let (players, zoom_f, player_model) = {
             let s = self.st.borrow();
@@ -325,17 +344,26 @@ impl UIWorldMap {
             if !s.renderer.has_map() {
                 return;
             }
-            with_host(|h| {
-                let inp = pz_worldmap::draw::DrawInputs {
-                    map: &s.world_map,
-                    style: &s.style,
-                    fill: s.color,
-                    files: &*h.map_files,
-                    debug: core_debug(),
-                    visited: None,
-                };
-                pz_worldmap::draw::Drawer::new(&s.renderer, &inp).render()
-            })
+            let draw = |visited: Option<&pz_worldmap::visited::WorldMapVisited>| {
+                with_host(|h| {
+                    let inp = pz_worldmap::draw::DrawInputs {
+                        map: &s.world_map,
+                        style: &s.style,
+                        fill: s.color,
+                        files: &*h.map_files,
+                        debug: core_debug(),
+                        visited,
+                    };
+                    pz_worldmap::draw::Drawer::new(&s.renderer, &inp).render()
+                })
+            };
+            // What nobody has been to stays covered (the minimap, and the
+            // map unless told otherwise).
+            if s.renderer.get_boolean("HideUnvisited") && super::visited::has_instance() {
+                super::visited::with_instance(|v| draw(Some(v))).unwrap_or_else(|_| draw(None))
+            } else {
+                draw(None)
+            }
         };
         super::present::submit(&draw);
     }

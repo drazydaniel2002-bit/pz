@@ -594,6 +594,25 @@ pub fn register(thread: &mut Thread, sm: &Rc<ScriptManager>) {
     get(&b, "getSound", |t: &TimedActionScript| t.sound().map(str::to_string));
     get(&b, "getCompletionSound", |t: &TimedActionScript| t.completion_sound().map(str::to_string));
     get(&b, "hasMuscleStrain", |t: &TimedActionScript| t.has_muscle_strain());
+    // `applyMuscleStrain(chr)`, each tick of the work: the parts it uses tire,
+    // the less the better the character is at it. (How much less is not
+    // public.)
+    method(&b, "applyMuscleStrain", |c, h| {
+        use crate::item_tooltip::chr::call_or;
+        let (factor, parts, skill) = h.read(|t: &TimedActionScript| {
+            (t.muscle_strain_factor(), t.muscle_strain_parts().to_vec(), t.muscle_strain_skill().map(str::to_string))
+        })?;
+        let chr = c.arg(1);
+        let level = match (skill, c.thread.globals().get_str("Perks")) {
+            (Some(skill), Value::Table(perks)) => {
+                call_or(c.thread, &chr, "getPerkLevel", &[perks.get_str(&skill)], Value::Num(0.0))?.as_num().unwrap_or(0.0)
+            }
+            _ => 0.0,
+        };
+        let strain = factor * (1.0 - 0.05 * level as f32).max(0.5);
+        crate::bind_character_sim::everyday::strain_parts(c, &chr, &parts, strain)?;
+        Ok(Value::Nil)
+    });
     get(&b, "getSoundTime", |t: &TimedActionScript| {
         enum_value(ACTION_SOUND_TIME_CLASS, action_sound_time_name(t.sound_time()))
     });

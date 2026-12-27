@@ -74,7 +74,7 @@ impl LiveFloorWorld {
         retired.push_owner(pz_entity::EntityOwner::from_ref(item));
         pz_inventory::component_host::retire_components(retired);
         self.validate()?;
-        self.place_prefix(cell, square, item, x, y, height)
+        self.place_at(cell, square, item, x, y, height)
     }
 
     pub(crate) fn place_retained(
@@ -104,31 +104,21 @@ impl LiveFloorWorld {
         .map_err(placement_error)
     }
 
-    fn place_prefix(
+    /// The same by the square's place in the map: what Lua's
+    /// `AddWorldInventoryItem` asks for.
+    fn place_at(
         &self,
         cell: &mut IsoCell,
-        square: SquarePos,
+        (sx, sy, sz): SquarePos,
         item: &ItemRef,
         x: f32,
         y: f32,
         height: f32,
     ) -> HostResult<()> {
-        self.validate()?;
-        let mut rand = StandardRand;
-        let mut render = LazyRender(self);
-        pz_world::square_mutation::NativeFloorPlacement {
-            cell,
-            rand: &mut rand,
-            render: &mut render,
-        }
-        .place(square, item, x, y, height)
-        .map(|_| ())
-        .map_err(|error| match error {
-            pz_world::square_mutation::WorldItemPlacementError::Component(error) => error,
-            pz_world::square_mutation::WorldItemPlacementError::Binding(_) => {
-                RuntimeHostError::InvalidHostState("floor constructor whole-owner binding failed")
-            }
-        })
+        let square = cell
+            .get_grid_square(sx, sy, sz)
+            .ok_or(RuntimeHostError::InvalidHostState("no square to put the item on"))?;
+        self.place_retained(cell, &square, item, x, y, height)
     }
 }
 
@@ -451,7 +441,7 @@ impl FloorWorld for LiveFloorWorld {
                 .cell
                 .as_mut()
                 .ok_or_else(|| unsupported("actual floor cell"))?;
-            self.place_prefix(cell, square, item, x, y, height)
+            self.place_at(cell, square, item, x, y, height)
         })
     }
 }

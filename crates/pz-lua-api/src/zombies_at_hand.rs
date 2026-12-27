@@ -34,6 +34,9 @@ struct Hand {
 
 thread_local! {
     static HAND: RefCell<Option<Hand>> = const { RefCell::new(None) };
+    /// Cells left by the last [`tidy`]: a big horde that Lua has looked at
+    /// once is not gone through at every call.
+    static ALIVE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CELLS: RefCell<HashMap<i32, LuaGameCharacterRef>> = RefCell::new(HashMap::new());
 }
 
@@ -81,8 +84,8 @@ pub fn with<R>(zombies: &mut CharacterList<LuaItem>, f: impl FnOnce() -> R) -> R
 
 /// Forgets the cells of zombies that are gone once there are many.
 fn tidy(zombies: &CharacterList<LuaItem>) {
-    let many = CELLS.with(|c| c.borrow().len() > SPARE);
-    if !many {
+    let known = CELLS.with(|c| c.borrow().len());
+    if known <= SPARE.max(ALIVE.get() * 2) {
         return;
     }
     let alive: std::collections::HashSet<i32> = zombies.iter().map(|z| z.id).collect();
@@ -91,12 +94,25 @@ fn tidy(zombies: &CharacterList<LuaItem>) {
         let ids: Vec<i32> = cells.keys().copied().filter(|id| !alive.contains(id)).collect();
         ids.iter().filter_map(|id| cells.remove(id)).collect()
     });
+    ALIVE.set(known - gone.len());
     gone.iter().for_each(forget_character);
+}
+
+/// The body of a zombie Lua made, for the engine's list. Its Lua object
+/// goes on meaning the same zombie, `id` from now on. `None` while a call
+/// still holds it.
+pub fn adopt(cell: &LuaGameCharacterRef, id: i32) -> Option<Box<LuaGameCharacter>> {
+    let mut body = blank(id);
+    std::mem::swap(&mut *cell.try_borrow_mut().ok()?, &mut body);
+    body.id = id;
+    CELLS.with(|c| c.borrow_mut().insert(id, cell.clone()));
+    Some(Box::new(body))
 }
 
 /// Forgets every zombie (the world closed).
 pub fn clear() {
     CELLS.with(|c| c.borrow_mut().clear());
+    ALIVE.set(0);
 }
 
 fn take_out(at: usize, id: i32) -> Option<LuaGameCharacterRef> {
@@ -202,6 +218,22 @@ mod tests {
         let cell = crate::bind_character_sim::chr_from_value(&kept).unwrap();
         assert_eq!(cell.borrow().health, 0.0);
         assert_eq!(cell.borrow().path.current_square, None);
+    }
+
+    #[test]
+    fn a_zombie_lua_made_joins_the_list_and_stays_the_same_object() {
+        let made = Rc::new(RefCell::new(blank(0)));
+        made.borrow_mut().health = 0.75;
+        let value = character_value(&made);
+        let mut zombies = horde(&[7]);
+        zombies.push(adopt(&made, 8).unwrap());
+        assert_eq!((zombies[1].id, zombies[1].health), (8, 0.75));
+        with(&mut zombies, || {
+            assert!(by_id(8).unwrap().raw_equals(&value));
+            assert_eq!(made.borrow().health, 0.75);
+            made.borrow_mut().health = 0.5;
+        });
+        assert_eq!(zombies[1].health, 0.5);
     }
 
     #[test]

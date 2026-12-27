@@ -164,8 +164,8 @@ mod animation_bridge_tests {
             assert!(StateWorld::<LuaItem>::contains_any_idle_nodes(&world, 7));
             assert_eq!(StateWorld::<LuaItem>::thumps_this_frame(&mut world, 7), 1);
             assert_eq!(
-                StateWorld::<LuaItem>::deferred_movement_length_sq(&world, 7),
-                raw.length_squared()
+                StateWorld::<LuaItem>::deferred_movement(&world, 7),
+                (raw.x, raw.y)
             );
             let stopped = pz_anim::DeferredMovementInput {
                 animation_updating_this_frame: false,
@@ -176,8 +176,8 @@ mod animation_bridge_tests {
                 None
             );
             assert_eq!(
-                StateWorld::<LuaItem>::deferred_movement_length_sq(&world, 7),
-                raw.length_squared()
+                StateWorld::<LuaItem>::deferred_movement(&world, 7),
+                (raw.x, raw.y)
             );
             assert_eq!(
                 StateWorld::<LuaItem>::deferred_movement_step(&mut world, 7, &Default::default()),
@@ -422,6 +422,19 @@ impl StatesEngine for EngineStates<'_> {
         lit_campfire_at(square)
     }
 
+    fn square_light(&self, sq: (i32, i32, i32), player: i32) -> (f32, f32) {
+        let l = pz_lua_api::bind_world::square_queries::square_lighting(player, sq.0, sq.1, sq.2);
+        (l.mean, l.light_level)
+    }
+
+    fn ambient_for_player(&self, player: i32) -> f32 {
+        pz_world_render::lighting::ambient_for_player(player)
+    }
+
+    fn game_speed(&self) -> i32 {
+        current_game_speed()
+    }
+
     fn put_out_campfire(&mut self, square: (i32, i32, i32)) {
         self.raise(SimEvent::GlobalObjectCall { system: "campfire", method: "putOut", square });
     }
@@ -651,10 +664,10 @@ impl StatesEngine for EngineStates<'_> {
             pz_anim::CharacterAnim { player, animator }.deferred_movement_step(input)
         })
     }
-    fn deferred_movement_length_sq(&self, chr: i32) -> f32 {
+    fn deferred_movement(&self, chr: i32) -> (f32, f32) {
         self.models
-            .with(|m| m.animation_mut(chr).map(|(p, _)| p.deferred_movement(false).length_squared()))
-            .unwrap_or(0.0)
+            .with(|m| m.animation_mut(chr).map(|(p, _)| p.deferred_movement(false)))
+            .map_or((0.0, 0.0), |d| (d.x, d.y))
     }
     fn contains_any_idle_nodes(&self, chr: i32) -> bool {
         self.models
@@ -855,6 +868,7 @@ fn with_states_for_player<R>(
     sim: &FrameSim,
     floor_world: Option<&Rc<RefCell<crate::floor_world::LiveFloorWorld>>>,
     characters: Option<&mut pz_characters::CharacterList<LuaItem>>,
+    path: Option<&mut pz_pathfind::host::PathHost>,
     active_player: PlayerFirearmSnapshot,
     f: impl FnOnce(&mut StatesWorldAdapter<'_>) -> R,
 ) -> Option<R> {
@@ -865,10 +879,59 @@ fn with_states_for_player<R>(
         sim,
         floor_world,
         characters,
-        None,
+        path,
         Some(active_player),
         f,
     )
+}
+
+/// Someone running meets a zombie on the way: both are thrown to a side,
+/// and the one that ran may trip over it. The faster, the likelier; the
+/// strong and the nimble keep their feet.
+fn run_into_zombie(p: &mut LuaGameCharacter, z: &mut LuaGameCharacter, sim: &FrameSim) {
+    use pz_characters::character::context::SimContext;
+    use pz_characters::character::states::ids;
+    /// Thirtieths of a second running before a knock throws anyone.
+    const RUN_UP: f32 = 12.0;
+    let fast = p.environment.sprinting;
+    if !(fast || p.running)
+        || p.player.running_time < RUN_UP
+        || p.is_bumped()
+        || p.is_current_state_id(ids::BUMPED)
+        || SimContext::game_mode(sim) == "Tutorial"
+    {
+        return;
+    }
+    let (dx, dy) = (z.vars.x - p.vars.x, z.vars.y - p.vars.y);
+    let (fx, fy) = (p.vars.forward_x, p.vars.forward_y);
+    // Only what is ahead.
+    if dx * fx + dy * fy <= 0.0 {
+        return;
+    }
+    let left = fx * dy - fy * dx > 0.0;
+    let chars = shared_characters();
+    let chars = chars.borrow();
+    let skill = ["Fitness", "Strength", "Nimble"].iter().map(|k| p.perk_lv(&chars, k)).sum::<i32>();
+
+    let odds = (if fast { 65 } else { 25 }) - skill;
+    let falls = SimContext::rand_next(sim, 100) < odds.max(3);
+    p.set_bump_type(if left { "left" } else { "right" });
+    p.set_var_bool("BumpDone", false);
+    p.set_var_bool("BumpFall", falls);
+    if falls {
+        p.set_var_str("TripObstacleType", "zombie");
+    }
+    p.report_event("wasBumped");
+    if !z.is_bumped() {
+        z.set_bump_type(if left { "right" } else { "left" });
+    }
+}
+
+/// `UIManager.speedControls.getCurrentGameSpeed()`.
+fn current_game_speed() -> i32 {
+    pz_ui::with_ui(|ui| ui.speed_controls.clone())
+        .and_then(|e| e.ext::<pz_lua_api::hud::speed_controls::SpeedControls>().map(|s| s.get_current_game_speed()))
+        .unwrap_or(1)
 }
 
 /// What `PathFindBehavior2` reads of the game: the sandbox through the
@@ -882,10 +945,7 @@ struct EnginePathHooks<'s> {
 impl<'s> EnginePathHooks<'s> {
     fn new(sim: &'s FrameSim) -> Self {
         let bent_fences = pz_lua_api::bind_bent_fences::shared_bent_fences().borrow().is_enabled();
-        let game_speed = pz_ui::with_ui(|ui| ui.speed_controls.clone())
-            .and_then(|e| e.ext::<pz_lua_api::hud::speed_controls::SpeedControls>().map(|s| s.get_current_game_speed()))
-            .unwrap_or(1);
-        EnginePathHooks { sim, bent_fences, game_speed }
+        EnginePathHooks { sim, bent_fences, game_speed: current_game_speed() }
     }
 }
 
@@ -915,6 +975,17 @@ impl pz_pathfind::mover::PathWorldHooks for EnginePathHooks<'_> {
     fn current_game_speed(&self) -> i32 {
         self.game_speed
     }
+}
+
+/// Leaves what the player holds down where its timed actions read it.
+fn note_pressed(p: &pz_lua_api::bind_character_sim::LuaGameCharacterRef, input: &dyn pz_characters::character::player::PlayerInput) {
+    let mut chr = p.borrow_mut();
+    let now = pz_lua_api::lua_paths::Pressed {
+        movement: chr.pressed_movement(input, false),
+        movement_blocked: chr.pressed_movement(input, true),
+        cancel: input.is_key_down("CancelAction"),
+    };
+    pz_lua_api::lua_paths::pressed(chr.id, now);
 }
 
 /// [`with_states_and_characters`] where the states also find paths
@@ -1113,7 +1184,10 @@ impl IsoWorld {
         f: impl FnOnce(&mut Self) -> pz_characters::character::state::StateResult<()>,
     ) -> pz_characters::character::state::StateResult<()> {
         match crate::guard::part(name, || f(self)) {
-            Some(Err(error)) if crate::guard::contained() => crate::guard::note(name, &error),
+            Some(Err(error)) if crate::guard::contained() => {
+                crate::guard::note(name, &error);
+                self.call_back_lent();
+            }
             Some(result) => return result,
             None => self.call_back_lent(),
         }
@@ -1153,7 +1227,10 @@ impl IsoWorld {
             pz_lua_api::bind_halo_text::update();
             Ok(())
         })?;
-        // TODO(port): `CollisionManager.ResolveContacts`.
+        self.step("separar a los personajes", |w| {
+            w.keep_apart(sim);
+            Ok(())
+        })?;
         self.step("mover a los personajes", |w| w.postupdate_characters(lua, sim))?;
         self.step("mover a los animales", |w| w.postupdate_animals(lua, sim))?;
         // `IsoGameCharacter.postUpdateAnimating` follows movement and
@@ -1446,6 +1523,51 @@ impl IsoWorld {
         }
     }
 
+    /// What the timed actions of player `p` asked of its
+    /// `PathFindBehavior2` this frame ([`pz_lua_api::lua_paths`]).
+    fn walk_as_asked(&mut self, p: &pz_lua_api::bind_character_sim::LuaGameCharacterRef, sim: &FrameSim) {
+        use pz_lua_api::lua_paths::{self, Ask, Goal};
+        use pz_pathfind::behavior::BehaviorResult;
+        let mut chr = p.borrow_mut();
+        let Some((asked, seats)) = lua_paths::take(chr.id) else { return };
+        let me = PlayerFirearmSnapshot::from_character(&chr, sim.player_input(), sim);
+        let IsoWorld { sprites, states_runtime, models, floor_world, zombies, pathfind, .. } = self;
+        let Some(sprites) = sprites.as_mut() else { return };
+        let id = chr.id;
+        let done = with_states_for_player(sprites, states_runtime, models.as_mut(), sim, floor_world.as_ref(), Some(zombies), pathfind.as_mut(), me, |w| {
+            w.with_walk::<LuaItem, _>(&mut *chr, &*seats, |walk, chr, cx| {
+                let mut result = BehaviorResult::Working;
+                for ask in asked {
+                    match ask {
+                        Ask::Go(goal) => {
+                            result = BehaviorResult::Working;
+                            match goal {
+                                Goal::Square(x, y, z) => walk.path_to_location(chr, cx.service, x, y, z),
+                                Goal::Point(x, y, z) => walk.path_to_location_f(chr, cx.service, x, y, z),
+                                Goal::Nearest(places) => drop(walk.path_to_nearest(chr, cx.service, &places)),
+                                Goal::Seat { furniture, any_part } => walk.path_to_sit_on_furniture(chr, cx, furniture, any_part),
+                                Goal::BesideVehicle(v) => {
+                                    if !walk.path_to_vehicle_adjacent(chr, cx, v) {
+                                        chr.set_path_find_progress(pz_pathfind::mover::PathFindProgress::Failed);
+                                    }
+                                }
+                                Goal::VehicleArea(v, area) => walk.path_to_vehicle_area(chr, cx, v, &area),
+                                Goal::VehicleSeat(v, seat) => walk.path_to_vehicle_seat(chr, cx, v, seat),
+                            }
+                        }
+                        Ask::Walk => result = walk.update(chr, cx),
+                        Ask::Cancel => walk.cancel(),
+                        Ask::Forget => chr.set_path2(None),
+                    }
+                }
+                (result, walk.goal_sit_on_furniture_object())
+            })
+        });
+        // Without the path finder there is no way there.
+        let (result, seat) = done.flatten().unwrap_or((BehaviorResult::Failed, None));
+        lua_paths::answer(id, result, seat);
+    }
+
     /// `ProcessObjects` through `MovingObjectUpdateScheduler.update`: each
     /// moving object's `preupdate`, `frameStep` and `update`, local players
     /// first, then the zombies, in list order, those whose turn it is
@@ -1493,6 +1615,7 @@ impl IsoWorld {
                         heat_sources,
                         zombies,
                         hearths,
+                        pathfind,
                         ..
                     } = self;
                     let Some(sprites) = sprites.as_mut() else {
@@ -1507,6 +1630,7 @@ impl IsoWorld {
                         sim,
                         floor_world.as_ref(),
                         Some(zombies),
+                        pathfind.as_mut(),
                         active_player,
                         |w| {
                             if first_phase {
@@ -1561,10 +1685,13 @@ impl IsoWorld {
                                 phase = pz_characters::character::player::PlayerUpdatePhase::AfterLos;
                             }
                             pz_characters::character::player::PlayerUpdateStep::TimedActions => {
+                                note_pressed(&p, input);
                                 pz_lua_api::timed_actions::update(&mut lua.thread, &p);
-                                let IsoWorld { sprites, states_runtime, models, floor_world, zombies, .. } = self;
+                                self.walk_as_asked(&p, sim);
+                                let IsoWorld { sprites, states_runtime, models, floor_world, zombies, pathfind, .. } = self;
                                 if let Some(sprites) = sprites.as_mut() {
-                                    let result = with_states_and_characters(sprites, states_runtime, models.as_mut(), sim, floor_world.as_ref(), Some(zombies), |w| {
+                                    let models = LentModels::lend(models.as_mut());
+                                    let result = with_states_characters_and_path(sprites, states_runtime, models, sim, floor_world.as_ref(), Some(zombies), pathfind.as_mut(), None, |w| {
                                         pz_lua_api::bind_states::with_state_registry(|_| {
                                             let chars = chars.borrow();
                                             let mut cx = StateCx::new(&sm, &chars, &player_sim, w);
@@ -1702,6 +1829,80 @@ impl IsoWorld {
         }
         self.fire_sim_events(lua, None, sim);
         self.zombies_become_corpses(lua, sim, dying)
+    }
+
+    /// Pushes apart the characters about to be in the same place, near the
+    /// players: the move of this frame takes them there, walls permitting.
+    fn keep_apart(&mut self, sim: &FrameSim) {
+        use crate::contacts::{push_apart, Body, Touch};
+        use pz_characters::character::context::SimContext;
+        use pz_characters::character::states::ids;
+        /// Farther than this from every player nobody can tell.
+        const NEAR: f32 = 32.0;
+        let players: Vec<LuaGameCharacterRef> = local_players().into_iter().flatten().collect();
+        let mut bodies = Vec::new();
+        let mut who = Vec::new();
+        let mut eyes = Vec::new();
+        for (n, p) in players.iter().enumerate() {
+            let p = p.borrow();
+            eyes.push((p.vars.x, p.vars.y));
+            if p.is_dead() || p.path.vehicle.is_some() || !p.path.collidable || p.vars.on_floor || p.is_ghost_mode(sim) || p.vars.no_clip {
+                continue;
+            }
+            bodies.push(Body { x: p.vars.next_x, y: p.vars.next_y, level: p.vars.z.floor() as i32, radius: 0.3, weight: 3.0 });
+            who.push(-1 - n as i32);
+        }
+        let standing = bodies.len();
+        for (i, z) in self.zombies.iter().enumerate() {
+            let v = &z.vars;
+            if !eyes.iter().any(|e| (e.0 - v.x).abs() < NEAR && (e.1 - v.y).abs() < NEAR)
+                || !z.is_zombie()
+                || v.on_floor
+                || v.crawling
+                || z.is_dead()
+                || !z.path.collidable
+                || v.no_clip
+                || [ids::CLIMB_OVER_FENCE, ids::CLIMB_THROUGH_WINDOW, ids::ZOMBIE_SITTING, ids::ZOMBIE_FALL_DOWN]
+                    .iter()
+                    .any(|s| z.is_current_state_id(*s))
+            {
+                continue;
+            }
+            bodies.push(Body { x: v.next_x, y: v.next_y, level: v.z.floor() as i32, radius: z.zombie.width, weight: 1.0 });
+            who.push(i as i32);
+        }
+        if bodies.len() < 2 {
+            return;
+        }
+        let IsoWorld { sprites, states_runtime, models, floor_world, .. } = self;
+        let Some(sprites) = sprites.as_mut() else { return };
+        let mut run_into: Vec<Touch> = Vec::new();
+        let ticks = SimContext::thirty_fps_multiplier(sim);
+        let pushes = with_states(sprites, states_runtime, models.as_mut(), sim, floor_world.as_ref(), |w| {
+            push_apart(&bodies, ticks, |a, b| w.clear_step(a, b), |t| {
+                if t.a < standing && t.b >= standing {
+                    run_into.push(t);
+                }
+            })
+        });
+        let Some(pushes) = pushes else { return };
+        for ((dx, dy), who) in pushes.into_iter().zip(&who) {
+            if (dx, dy) == (0.0, 0.0) {
+                continue;
+            }
+            let push = |c: &mut LuaGameCharacter| {
+                c.vars.next_x += dx;
+                c.vars.next_y += dy;
+            };
+            match usize::try_from(*who) {
+                Ok(i) => push(&mut self.zombies[i]),
+                Err(_) => push(&mut players[(-1 - who) as usize].borrow_mut()),
+            }
+        }
+        for t in run_into {
+            let zombie = &mut self.zombies[who[t.b] as usize];
+            run_into_zombie(&mut players[(-1 - who[t.a]) as usize].borrow_mut(), zombie, sim);
+        }
     }
 
     /// `MovingObjectUpdateScheduler.postupdate()`: `IsoPlayer.postupdate`
@@ -2333,30 +2534,15 @@ impl IsoWorld {
                     }
                 }
                 SimEvent::WeaponSwing if chr.is_some() => {
-                    let wv = chr
-                        .unwrap()
-                        .borrow()
-                        .items
-                        .primary_hand_item()
-                        .map_or(Value::Nil, |i| pz_lua_api::bind_items::item_value(&i));
+                    let wv = weapon_in_hands(chr.unwrap());
                     lua.trigger_event("OnWeaponSwing", &[cv.clone(), wv]);
                 }
                 SimEvent::WeaponSwingHitPoint if chr.is_some() => {
-                    let wv = chr
-                        .unwrap()
-                        .borrow()
-                        .items
-                        .primary_hand_item()
-                        .map_or(Value::Nil, |i| pz_lua_api::bind_items::item_value(&i));
+                    let wv = weapon_in_hands(chr.unwrap());
                     lua.trigger_event("OnWeaponSwingHitPoint", &[cv.clone(), wv]);
                 }
                 SimEvent::PlayerAttackFinished if chr.is_some() => {
-                    let wv = chr
-                        .unwrap()
-                        .borrow()
-                        .items
-                        .primary_hand_item()
-                        .map_or(Value::Nil, |i| pz_lua_api::bind_items::item_value(&i));
+                    let wv = weapon_in_hands(chr.unwrap());
                     lua.trigger_event("OnPlayerAttackFinished", &[cv.clone(), wv]);
                 }
                 SimEvent::SwingSound(name) => {
@@ -2601,6 +2787,37 @@ impl IsoWorld {
             });
         }
         Ok(())
+    }
+
+    /// The zombies Lua made since the last time join the others, and those
+    /// it took off the world leave ([`pz_lua_api::lua_zombies`]).
+    pub(crate) fn take_in_lua_zombies(&mut self) {
+        let (made, gone) = pz_lua_api::lua_zombies::take();
+        for cell in made {
+            self.next_object_id = self.next_object_id.wrapping_add(1);
+            self.zombies.extend(pz_lua_api::zombies_at_hand::adopt(&cell, self.next_object_id));
+        }
+        for id in gone {
+            let Some(at) = self.zombies.iter().position(|z| z.id == id) else { continue };
+            let mut z = self.zombies.remove(at);
+            if let Some(mut bullet) = crate::world_vehicles::shared_bullet() {
+                if let Some(mut target) = z.ballistics_target.take() {
+                    target.release(z.id, Some(&mut bullet));
+                }
+            }
+            z.clear_aggro_list();
+            z.clear_path2();
+        }
+    }
+
+    /// Runs `f`, which runs Lua, with the horde at hand and `self` out of
+    /// reach: `getCell():getZombieList()` has everyone, and what `f` makes
+    /// or removes is settled when it ends.
+    pub(crate) fn with_zombies_at_hand<R>(world: Option<&mut Self>, f: impl FnOnce() -> R) -> R {
+        let Some(world) = world else { return f() };
+        let r = pz_lua_api::zombies_at_hand::with(&mut world.zombies, f);
+        world.take_in_lua_zombies();
+        r
     }
 
     /// `IsoGameCharacter.die()` for the zombies that raised it: `becomeCorpse()`
@@ -2850,6 +3067,111 @@ impl IsoWorld {
         }
     }
 
+    /// `ModelManager.update` for a local player: its animations and what
+    /// their events set off.
+    #[allow(clippy::too_many_arguments)]
+    fn animate_player(
+        &mut self,
+        lua: &mut LuaManager,
+        sim: &FrameSim,
+        p: &LuaGameCharacterRef,
+        models: &mut crate::world_models::WorldModels,
+        dt: f32,
+        days: f32,
+        ids: &mut Vec<i32>,
+        errors: &mut Vec<String>,
+    ) -> pz_characters::character::state::StateResult<()> {
+        let sm = pz_lua_api::bind_registry::shared_script_manager();
+        let chars = shared_characters();
+        pz_lua_api::bind_players::set_player_instance(Some(p.clone()));
+        let prepared = {
+            let mut chr = p.borrow_mut();
+            ids.push(chr.id);
+            models.update_character_before_action_modifiers(&mut chr, dt, days)
+        };
+        let events = prepared.and_then(|()| {
+            let initial = models.action_movement_modifiers(&p.borrow());
+            let modifiers = initial
+                .map(|m| pz_lua_api::timed_actions::movement_modifiers(&mut lua.thread, p, m));
+            if let (Some(sprites), Some(wr)) =
+                (self.sprites.as_ref(), self.ragdolls.as_mut())
+            {
+                let mut out = None;
+                let ran = with_states_and_characters(
+                    sprites,
+                    &mut self.states_runtime,
+                    None,
+                    sim,
+                    self.floor_world.as_ref(),
+                    Some(&mut self.zombies),
+                    |w| {
+                        let chars = chars.borrow();
+                        let cx = StateCx::new(&sm, &chars, sim, w);
+                        out = Some(models.finish_character_update_with_ragdoll(
+                            &mut p.borrow_mut(),
+                            dt,
+                            modifiers,
+                            Some((wr, cx, sim.multiplier)),
+                        ));
+                    },
+                );
+                if ran.is_some() {
+                    return out.unwrap();
+                }
+            }
+            models.finish_character_update(&mut p.borrow_mut(), dt, modifiers)
+        });
+        match events {
+            Ok(events) if !events.is_empty() => {
+                for event in events {
+                    let result = dispatch_player_animation_event(lua, p, &event, |lua| {
+                        let prey = self.lend_prey();
+                        let Some(sprites) = self.sprites.as_ref() else {
+                            self.return_prey(prey);
+                            return Ok(());
+                        };
+                        let mut pending_hit = None;
+                        let result = with_states_and_characters(
+                            sprites,
+                            &mut self.states_runtime,
+                            Some(&mut *models),
+                            sim,
+                            self.floor_world.as_ref(),
+                            Some(&mut self.zombies),
+                            |w| {
+                                let chars = chars.borrow();
+                                let mut cx = StateCx::new(&sm, &chars, sim, w);
+                                cx.window_hit = Some(&mut pending_hit);
+                                p.borrow_mut().on_anim_event(&event, &mut cx);
+                                cx.state_result()
+                            },
+                        );
+                        self.return_prey(prey);
+                        result.unwrap_or(Ok(()))?;
+                        let Some(sprites) = self.sprites.as_ref() else { return Ok(()) };
+                        if let Some(target) = pending_hit {
+                            let object = pz_lua_api::bind_world_object::object_value(&target.object)
+                                .map_err(|e| pz_scripts::ScriptError::new(e.to_string()))?;
+                            lua.trigger_event("OnWeaponHitThumpable", &[character_value(p), Value::Nil, object]);
+                            with_states(sprites, &mut self.states_runtime, Some(&mut *models), sim,
+                                self.floor_world.as_ref(), |world| {
+                                    let mut actor = p.borrow_mut();
+                                    world.finish_window_hit(&target, &pz_world_states::Thumper::of(&actor), actor.is_player());
+                                    actor.finish_window_smash(&sm, &chars.borrow(), sim);
+                                });
+                        }
+                        Ok(())
+                    });
+                    result?;
+                }
+            }
+            Err(e) => errors.push(e),
+            _ => {}
+        }
+        self.fire_sim_events(lua, Some(p), sim);
+        Ok(())
+    }
+
     /// `ModelManager.update`: advance the live models after simulation,
     /// delivering animation events to the same character and state world.
     /// Asset resolution runs before borrowing the character registry.
@@ -2872,101 +3194,18 @@ impl IsoWorld {
         let mut ids = Vec::new();
         let mut errors = Vec::new();
         for p in local_players().into_iter().flatten().filter(|p| !p.borrow().vars.died_body) {
-            pz_lua_api::bind_players::set_player_instance(Some(p.clone()));
-            let prepared = {
-                let mut chr = p.borrow_mut();
-                ids.push(chr.id);
-                models.update_character_before_action_modifiers(&mut chr, dt, days)
-            };
-            let events = prepared.and_then(|()| {
-                let initial = models.action_movement_modifiers(&p.borrow());
-                let modifiers = initial
-                    .map(|m| pz_lua_api::timed_actions::movement_modifiers(&mut lua.thread, &p, m));
-                if let (Some(sprites), Some(wr)) =
-                    (self.sprites.as_ref(), self.ragdolls.as_mut())
-                {
-                    let mut out = None;
-                    let ran = with_states_and_characters(
-                        sprites,
-                        &mut self.states_runtime,
-                        None,
-                        sim,
-                        self.floor_world.as_ref(),
-                        Some(&mut self.zombies),
-                        |w| {
-                            let chars = chars.borrow();
-                            let cx = StateCx::new(&sm, &chars, sim, w);
-                            out = Some(models.finish_character_update_with_ragdoll(
-                                &mut p.borrow_mut(),
-                                dt,
-                                modifiers,
-                                Some((wr, cx, sim.multiplier)),
-                            ));
-                        },
-                    );
-                    if ran.is_some() {
-                        return out.unwrap();
-                    }
-                }
-                models.finish_character_update(&mut p.borrow_mut(), dt, modifiers)
+            // A fault here must not take every model with it.
+            let done = crate::guard::part("animar al jugador", || {
+                self.animate_player(lua, sim, &p, &mut models, dt, days, &mut ids, &mut errors)
             });
-            match events {
-                Ok(events) if !events.is_empty() => {
-                    for event in events {
-                        let result = dispatch_player_animation_event(lua, &p, &event, |lua| {
-                            let prey = self.lend_prey();
-                            let Some(sprites) = self.sprites.as_ref() else {
-                                self.return_prey(prey);
-                                return Ok(());
-                            };
-                            let mut pending_hit = None;
-                            let result = with_states_and_characters(
-                                sprites,
-                                &mut self.states_runtime,
-                                Some(&mut models),
-                                sim,
-                                self.floor_world.as_ref(),
-                                Some(&mut self.zombies),
-                                |w| {
-                                    let chars = chars.borrow();
-                                    let mut cx = StateCx::new(&sm, &chars, sim, w);
-                                    cx.window_hit = Some(&mut pending_hit);
-                                    p.borrow_mut().on_anim_event(&event, &mut cx);
-                                    cx.state_result()
-                                },
-                            );
-                            self.return_prey(prey);
-                            result.unwrap_or(Ok(()))?;
-                            let Some(sprites) = self.sprites.as_ref() else { return Ok(()) };
-                            if let Some(target) = pending_hit {
-                                let object = pz_lua_api::bind_world_object::object_value(&target.object)
-                                    .map_err(|e| pz_scripts::ScriptError::new(e.to_string()))?;
-                                lua.trigger_event("OnWeaponHitThumpable", &[character_value(&p), Value::Nil, object]);
-                                with_states(sprites, &mut self.states_runtime, Some(&mut models), sim,
-                                    self.floor_world.as_ref(), |world| {
-                                        let mut actor = p.borrow_mut();
-                                        world.finish_window_hit(&target, &pz_world_states::Thumper::of(&actor), actor.is_player());
-                                        actor.finish_window_smash(&sm, &chars.borrow(), sim);
-                                    });
-                            }
-                            Ok(())
-                        });
-                        if let Err(error) = result {
-                            self.models = Some(models);
-                            return self.finish_state_host_fault(
-                                lua,
-                                Some(&p),
-                                sim,
-                                Vec::new(),
-                                error,
-                            );
-                        }
-                    }
+            match done {
+                Some(Ok(())) => {}
+                Some(Err(error)) => {
+                    self.models = Some(models);
+                    return self.finish_state_host_fault(lua, Some(&p), sim, Vec::new(), error);
                 }
-                Err(e) => errors.push(e),
-                _ => {}
+                None => self.call_back_lent(),
             }
-            self.fire_sim_events(lua, Some(&p), sim);
         }
         let mut host_error = None;
         // A zombie's attack events reach its target player: the players are
@@ -4825,6 +5064,7 @@ impl IsoWorld {
                     // `WorldMapVisited.SaveAll()`: explored areas reach disk
                     // before `IngameState.exit` runs `WorldMap.Reset()`.
                     pz_lua_api::worldmap::visited::save_all();
+                    pz_lua_api::worldmap::symbols::save_all();
                     // `ZomboidRadio.getInstance().Save()`, right after
                     // `MapCollisionData.save()` and `SGlobalObjects.save()`.
                     self.save_radio();

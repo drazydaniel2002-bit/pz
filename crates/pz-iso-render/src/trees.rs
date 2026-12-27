@@ -232,12 +232,11 @@ impl Trees {
     }
 }
 
-/// `FBORenderTrees.pushModelViewMatrix` for a still camera centred on its
-/// character.
+/// `FBORenderTrees.pushModelViewMatrix`.
 // The original writes the angles as float literals.
 #[allow(clippy::approx_constant)]
 fn model_view(cam: &Camera, ox: f32, oy: f32, oz: f32) -> Mat4 {
-    let (cx, cy) = (cam.x, cam.y);
+    let (cx, cy) = cam.centre();
     let dif_x = (ox - cx) as f64;
     let dif_y = (oy - cy) as f64;
     let dif_z = ((oz - cam.z) * 2.44949) as f64;

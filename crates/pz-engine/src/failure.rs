@@ -85,5 +85,15 @@ pub(crate) fn record_first(slot: &mut Option<EngineError>, error: EngineError) {
     if slot.is_none() { *slot = Some(error); }
 }
 
+/// A failure of the game while it is played. The original writes these down
+/// and plays on; so does the window. The tests and the headless runs stop.
+pub(crate) fn play_on(slot: &mut Option<EngineError>, part: &str, error: EngineError) {
+    if crate::guard::contained() {
+        crate::guard::note(part, &error);
+    } else {
+        record_first(slot, error);
+    }
+}
+
 #[cfg(test)]
 mod tests;

@@ -3,6 +3,7 @@
 //! `onTick`), `render` is `renderInternal` (`renderframe` per player, then
 //! `renderframetext` and `renderframeui`).
 
+use crate::iso_world::IsoWorld;
 use crate::game_state::{state, GameState, StateAction, StateCx, StateRef};
 use crate::iso_world::{opt_bool, opt_f64, opt_int, sandbox};
 use crate::sim::FrameSim;
@@ -283,7 +284,7 @@ impl IngameState {
             // `WorldMapVisited.update()`: its getInstance NPE (no meta grid)
             // propagates out of the update like the original's.
             if let Err(fault) = pz_lua_api::worldmap::visited::update() {
-                crate::failure::record_first(cx.error, format!("WorldMapVisited.update: {fault}").into());
+                crate::failure::play_on(cx.error, "WorldMapVisited.update", format!("{fault}").into());
             }
         }
         pz_lua_api::bind_search_mode::update(pz_lua_api::bind_climate::game_time_delta());
@@ -377,7 +378,7 @@ impl IngameState {
                         .get(n)
                         .is_some_and(|f| f.fade_alpha >= 1.0)
             });
-        if asleep_blackout {
+        if asleep_blackout || !pz_lua_api::ghost_tiles::draw_world() {
             return;
         }
         let (x, y, z, dir, aiming) = {
@@ -434,20 +435,25 @@ impl IngameState {
             rx,
             ry,
         );
+        if n == 0 {
+            crate::world_extras::note_camera(cam);
+        }
         {
             let mut f = self.cameras.borrow_mut();
             f.cameras[n] = Some(cam);
             f.offsets[n].right_click = (rx, ry);
+            f.offsets[n].t_off = Some((cam.off_x as f32 - rx, cam.off_y as f32 - ry));
             f.player_index = pz_lua_api::bind_players::player_index().max(0) as usize;
             f.frame_player_index = n;
         }
         pz_player_input::set_camera_info(
             n,
+            // The offsets have the pan already: told again, the character
+            // would aim twice as far aside as the cursor is.
             pz_player_input::CameraInfo {
                 off_x: cam.off_x as f32,
                 off_y: cam.off_y as f32,
-                right_click_x: rx,
-                right_click_y: ry,
+                ..Default::default()
             },
         );
         // TODO(port): `ModelOutlines.startFrameMain`/`endFrameMain`,
@@ -465,7 +471,7 @@ impl IngameState {
         };
         if let Err(error) = result {
             if cx.error.is_none() {
-                crate::failure::record_first(cx.error, (format!("IsoWorld.render: {error:?}")).into());
+                crate::failure::play_on(cx.error, "IsoWorld.render", format!("IsoWorld.render: {error:?}").into());
             }
             return;
         }
@@ -491,7 +497,9 @@ impl IngameState {
 
     /// `renderframetext(nPlayer)`.
     fn renderframetext(&mut self, cx: &mut StateCx<'_>, n: usize) {
-        pz_ui::UIManager::render_follow_game_world(&mut cx.lua.thread, n as i32);
+        IsoWorld::with_zombies_at_hand(cx.world.as_mut(), || {
+            pz_ui::UIManager::render_follow_game_world(&mut cx.lua.thread, n as i32);
+        });
         pz_lua_api::hud::render_progress_bar(&mut cx.lua.thread, n);
         pz_lua_api::hud::world_markers::render(&mut cx.lua.thread);
         pz_lua_api::hud::iso_markers::update();
@@ -510,7 +518,7 @@ impl IngameState {
         pz_lua_api::bind_area_highlights::clear();
         pz_lua_api::bind_text::draw_text_from_game_world();
         // TODO(port): `SkyBox.draw`.
-        pz_ui::UIManager::render(&mut cx.lua.thread);
+        IsoWorld::with_zombies_at_hand(cx.world.as_mut(), || pz_ui::UIManager::render(&mut cx.lua.thread));
         let all_asleep = {
             let mut any = false;
             let mut all = true;
@@ -585,7 +593,7 @@ impl GameState for IngameState {
                 (opt_f64(&sb.borrow(), "KeyLootNew") * 50.0).min(90.0) as f32
             });
             // `MapCollisionData.instance.startGame()`.
-            w.start_population(&FrameSim::capture());
+            crate::guard::part("la poblacion al empezar", || w.start_population(&FrameSim::capture()));
         }
         // TODO(port): `currentCell.putInVehicle(player)`.
         let tutorial = match pz_lua_api::bind_core::shared_core().borrow().is_tutorial() {
@@ -609,8 +617,10 @@ impl GameState for IngameState {
                 crate::world_pick::install(world.render.clone(), sprites, self.cameras.clone());
             }
         }
-        cx.lua.trigger_event("OnGameStart", &[]);
-        cx.lua.trigger_event("OnLoad", &[]);
+        IsoWorld::with_zombies_at_hand(cx.world.as_mut(), || {
+            cx.lua.trigger_event("OnGameStart", &[]);
+            cx.lua.trigger_event("OnLoad", &[]);
+        });
         // TODO(port): `PoolCaps.onLoadingFinished()`,
         // `FBORenderOcclusion.getInstance().init()`,
         // the display focus listeners.
@@ -747,8 +757,9 @@ impl GameState for IngameState {
                 }
             }
         }
-        cx.lua
-            .trigger_event("OnTickEvenPaused", &[Value::Num(self.number_ticks as f64)]);
+        IsoWorld::with_zombies_at_hand(cx.world.as_mut(), || {
+            cx.lua.trigger_event("OnTickEvenPaused", &[Value::Num(self.number_ticks as f64)]);
+        });
         // TODO(port): `DebugFileWatcher.instance.update()`,
         // `AdvancedAnimator.checkModifiedFiles()`.
         let exiting = {
@@ -768,8 +779,10 @@ impl GameState for IngameState {
                     crate::save_thumbnail::capture_for_player(gpu, player, num_players, screen_w, screen_h)
                 };
                 if let Err(error) = w.save_on_quit_with_thumbnail(cx.lua, Some(&mut capture)) {
-                    crate::failure::record_first(cx.error, (format!("PlayerDB save host failure: {error}")).into());
-                    return StateAction::Remain;
+                    crate::failure::play_on(cx.error, "guardar al salir", format!("PlayerDB save host failure: {error}").into());
+                    if cx.error.is_some() {
+                        return StateAction::Remain;
+                    }
                 }
             }
             println!("IngameState Exiting done.");
@@ -807,8 +820,11 @@ impl GameState for IngameState {
                 if let Err(error) = w.update(cx.lua, &sim) {
                     // A typed character host fault is not an ordinary script
                     // update error. Stop this frame before later callbacks.
-                    crate::failure::record_first(cx.error, crate::failure::EngineError::state("IsoWorld.update", error));
-                    return StateAction::Remain;
+                    crate::failure::play_on(cx.error, "IsoWorld.update", crate::failure::EngineError::state("IsoWorld.update", error));
+                    w.call_back_lent();
+                    if cx.error.is_some() {
+                        return StateAction::Remain;
+                    }
                 }
                 // `ZomboidRadio.getInstance().update()`.
                 crate::guard::part("la radio", || w.update_radio(cx.lua));
@@ -819,7 +835,9 @@ impl GameState for IngameState {
                     w.call_back_lent();
                 }
             }
-            crate::guard::part("OnTick", || self.on_tick(cx.lua));
+            crate::guard::part("OnTick", || {
+                IsoWorld::with_zombies_at_hand(cx.world.as_mut(), || self.on_tick(cx.lua));
+            });
             crate::guard::part("el sonido del ambiente", || {
                 pz_lua_api::bind_ambient_audio::update_ambient_walls();
                 // `TickMusicDirector`.
@@ -840,8 +858,10 @@ impl GameState for IngameState {
                     crate::save_thumbnail::capture_for_player(gpu, player, num_players, screen_w, screen_h)
                 };
                 if let Err(error) = w.save_during_play_with_thumbnail(cx.lua, Some(&mut capture)) {
-                    crate::failure::record_first(cx.error, (format!("GameWindow.save host failure: {error}")).into());
-                    return StateAction::Remain;
+                    crate::failure::play_on(cx.error, "guardar", format!("GameWindow.save host failure: {error}").into());
+                    if cx.error.is_some() {
+                        return StateAction::Remain;
+                    }
                 }
             }
         }

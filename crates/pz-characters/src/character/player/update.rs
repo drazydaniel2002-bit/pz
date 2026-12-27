@@ -90,7 +90,7 @@ impl<I: 'static> GameCharacter<I> {
         self.moodles.moodle_level_of(sm, f).unwrap_or(0)
     }
 
-    fn perk_lv(&self, chars: &Characters, f: &str) -> i32 {
+    pub fn perk_lv(&self, chars: &Characters, f: &str) -> i32 {
         self.perk_level(chars.perks.constant(f).as_ref())
     }
 
@@ -237,9 +237,9 @@ impl<I: 'static> GameCharacter<I> {
             self.vars.initiate_attack = false;
             self.vars.attack_type = String::new();
         }
-        let dm = cx.world.deferred_movement_length_sq(self.id);
+        let (dx, dy) = cx.world.deferred_movement(self.id);
         self.player.running_time =
-            if self.run_or_sprint(sm, ctx) && dm > 0.0 { self.player.running_time + ctx.thirty_fps_multiplier() } else { 0.0 };
+            if self.run_or_sprint(sm, ctx) && (dx, dy) != (0.0, 0.0) { self.player.running_time + ctx.thirty_fps_multiplier() } else { 0.0 };
         if self.vars.last_collide_time > 0.0 {
             self.vars.last_collide_time -= ctx.thirty_fps_multiplier();
         }
@@ -433,7 +433,7 @@ impl<I: 'static> GameCharacter<I> {
         self.player.just_moved = false;
         let mut mv = MoveVars::default();
         self.update_movement_from_input(input, &mut mv, cx);
-        if !self.player.just_moved && self.path.path2.is_some() && cx.world.path_should_be_moving(self.id) {
+        if !self.player.just_moved && self.path.path2.is_some() && cx.world.path_should_be_moving(self) {
             self.player.just_moved = true;
         }
         let (strafe_x, strafe_y) = (mv.strafe_x, mv.strafe_y);
@@ -604,9 +604,10 @@ impl<I: 'static> GameCharacter<I> {
         cx.world.separate(self);
         self.update_sleeping_pills_taken(chars, ctx)?;
         // updateTorchStrength: the flicker is off (`flickTorch = false` first).
-        self.player_moving = self.player.just_moved || self.path.path2.is_some() && cx.world.path_should_be_moving(self.id);
+        self.player_moving = self.player.just_moved || self.path.path2.is_some() && cx.world.path_should_be_moving(self);
         self.vars.is_player_moving = self.player_moving;
-        let in_trees = self.current_square_xyz().is_some_and(|sq| cx.world.square_trees(sq).0);
+        let (in_trees, in_trees_no_bush) = self.current_square_xyz().map_or((false, false), |sq| cx.world.square_trees(sq));
+        self.vars.in_trees_no_bush = in_trees_no_bush;
         if in_trees {
             let v = self.calculate_in_trees_speed(sm);
             self.set_var_float("WalkSpeedTrees", v);

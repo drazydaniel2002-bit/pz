@@ -309,22 +309,43 @@ impl Waveform {
 #[derive(Debug, Clone, Copy)]
 pub struct ParameterRange {
     pub parameter: Guid,
-    min: f32,
-    max: f32,
+    pub(crate) min: f32,
+    pub(crate) max: f32,
     include_min: bool,
     include_max: bool,
 }
 
 impl ParameterRange {
-    fn read(tail: &mut Reader<'_>) -> Option<Self> {
+    #[cfg(test)]
+    pub(crate) fn closed(parameter: Guid, min: f32, max: f32) -> Self {
+        Self { parameter, min, max, include_min: true, include_max: true }
+    }
+
+    /// Every condition that has to hold for an instrument to play: its place
+    /// on a parameter sheet and the trigger conditions added to it. The flag
+    /// says whether they were all understood.
+    fn read_all(tail: &mut Reader<'_>) -> (Vec<Self>, bool) {
         // Following the instrument output are four words and a byte-counted
-        // condition expression. One parameter-range expression occupies 32 bytes.
-        tail.bytes(16).ok()?;
-        if tail.u32().ok()? != 32 || tail.u32().ok()? != 0x11 { return None; }
-        let parameter = tail.guid().ok()?;
-        let op = tail.u32().ok()?;
-        if !matches!(op, 0x5020 | 0x5120 | 0x5220) { return None; }
-        Some(Self { parameter, min: tail.f32().ok()?, max: tail.f32().ok()?,
+        // condition expression. One parameter-range condition occupies 32 bytes.
+        let mut all = Vec::new();
+        let Some(bytes) = tail.bytes(16).ok().and_then(|_| tail.u32().ok()).and_then(|n| tail.bytes(n as usize).ok()) else {
+            return (all, true);
+        };
+        let mut r = Reader::new(bytes);
+        while r.remaining() >= 4 {
+            match (r.u32(), Self::read_one(&mut r)) {
+                (Ok(0x11), Some(one)) => all.push(one),
+                _ => return (all, false),
+            }
+        }
+        (all, true)
+    }
+
+    fn read_one(r: &mut Reader<'_>) -> Option<Self> {
+        let parameter = r.guid().ok()?;
+        let op = r.u32().ok()?;
+        if op & !0x300 != 0x5020 { return None; }
+        Some(Self { parameter, min: r.f32().ok()?, max: r.f32().ok()?,
             include_min: op & 0x100 == 0, include_max: op & 0x200 == 0 })
     }
 
@@ -347,7 +368,9 @@ pub struct InstrumentBase {
     pub delay_min: f32,
     pub delay_max: f32,
     pub max_voices: u32,
-    pub parameter_range: Option<ParameterRange>,
+    /// All of them must hold.
+    pub conditions: Vec<ParameterRange>,
+    pub conditions_known: bool,
     pub output: Option<Output>,
     pub raw: Vec<u8>,
 }
@@ -368,7 +391,7 @@ impl InstrumentBase {
         tail.pos = 0x50;
         let max_voices = tail.u32()?;
         let output = read_output(&mut tail).ok();
-        let parameter_range = ParameterRange::read(&mut tail);
+        let (conditions, conditions_known) = ParameterRange::read_all(&mut tail);
         Ok(InstrumentBase {
             owner,
             volume_db,
@@ -380,7 +403,8 @@ impl InstrumentBase {
             delay_min,
             delay_max,
             max_voices,
-            parameter_range,
+            conditions,
+            conditions_known,
             output,
             raw: b.to_vec(),
         })
@@ -697,6 +721,8 @@ pub struct BankModel {
     pub sheet_controllers: HashMap<Guid, Vec<Guid>>,
     /// Controllers each timeline drives (`CTRO` of `TMLN`).
     pub timeline_controllers: HashMap<Guid, Vec<Guid>>,
+    /// How many objects of the kinds that are not read the bank has.
+    pub unread: Vec<(String, usize)>,
 }
 
 impl BankModel {
@@ -704,6 +730,13 @@ impl BankModel {
         let proj = root.find(b"PROJ").ok_or(Truncated)?;
         let mut m = BankModel::default();
         let objects = |g: &[u8; 4]| raw_objects(file, proj, g);
+        const READ: [&[u8; 4]; 22] = [
+            b"EVTS", b"PRMS", b"PMLS", b"TLNS", b"CTRS", b"CRVS", b"MPGS", b"WAVS", b"WAIS", b"MUIS", b"SPIS",
+            b"EVIS", b"SLNS", b"CMDS", b"BEFX", b"SEFX", b"GBSS", b"MBSS", b"IBSS", b"RBSS", b"VCAS", b"PROJ",
+        ];
+        m.unread = proj.children.iter().filter_map(|c| Some((c.list_type?, c.children.iter().filter(|c| &c.id != b"LCNT").count())))
+            .filter(|(kind, n)| *n > 0 && !READ.contains(&kind))
+            .map(|(kind, n)| (String::from_utf8_lossy(&kind).into_owned(), n)).collect();
 
         for o in objects(b"EVTS") {
             let e = Event::parse(o.get(b"EVTB").ok_or(Truncated)?)?;

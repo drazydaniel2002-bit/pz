@@ -274,7 +274,7 @@ fn getters(b: &ClassBuilder, p: &ClassBuilder) {
     b.method("getAnimationDebug", |c| Ok(c.push("")));
     b.method("getDebugMonitor", |c| Ok(c.push(Value::Nil)));
     // A development window's recorder: nothing to attach in the game.
-    for name in ["setDebugMonitor", "setAnimRecorderActive", "setPath2"] {
+    for name in ["setDebugMonitor", "setAnimRecorderActive"] {
         b.method(name, |_| Ok(0));
     }
     b.method("getSitOnFurnitureDirection", |c| {
@@ -498,11 +498,6 @@ fn player(p: &ClassBuilder) {
         let v = bool_arg(c, 1);
         chr_of(c)?.borrow_mut().player.authorize_hand_to_hand = v;
         Ok(0)
-    });
-    p.method("pressedCancelAction", |c| {
-        let this = c.arg(0);
-        let v = yes(c.thread, &this, "pressedMovement")?;
-        Ok(c.push(v))
     });
     for name in ["isSaveFileInUse", "isSeeNonPvpZone", "checkZonesInterception", "isPlayingAttackLoopSound"] {
         p.method(name, |c| Ok(c.push(false)));

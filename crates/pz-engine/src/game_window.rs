@@ -11,6 +11,7 @@ use crate::game_state::{state, GameStateMachine, StateCx};
 use crate::iso_world::{IsoWorld, NewGameSetup};
 use crate::main_screen::MainScreenState;
 use pz_core::core::Core;
+use pz_core::thumbnail::stbi_write_png;
 use pz_lua_api::LuaManager;
 use pz_ui::UIManager;
 use std::cell::RefCell;
@@ -159,7 +160,7 @@ struct App {
     /// `Controllers` backend (gilrs); `None` when unavailable.
     gamepads: Option<pz_input::gamepads::Gamepads>,
     /// The audio device stream (windowed runs only).
-    audio: Option<pz_audio::output::Output>,
+    audio: Option<crate::sound::Sound>,
     option_volumes: crate::sound::OptionVolumes,
     /// `UI3DModel` avatars (installed at boot).
     ui_models: Option<Rc<RefCell<crate::ui_models::UiModels>>>,
@@ -511,16 +512,27 @@ impl App {
         if let Some(gp) = self.gamepads.as_mut() {
             pz_input::with_controllers(|c| gp.poll(c));
         }
-        pz_lua_api::bind_input::update(lua, dt);
+        crate::iso_world::IsoWorld::with_zombies_at_hand(self.world.as_mut(), || pz_lua_api::bind_input::update(lua, dt));
         pz_lua_api::bind_misc::ui_transition_update_all();
-        let updated = crate::guard::part("los menus", || UIManager::update(&mut lua.thread)).unwrap_or(Ok(()));
+        // The clicks of the menus are Lua too, and it may ask for the zombies.
+        let updated = crate::guard::part("los menus", || {
+            crate::iso_world::IsoWorld::with_zombies_at_hand(self.world.as_mut(), || UIManager::update(&mut lua.thread))
+        })
+        .unwrap_or(Ok(()));
         if let Err(error) = updated {
-            crate::failure::record_first(&mut self.error, crate::failure::EngineError::lua("UIManager.update", error));
-            drop(collection_deferral);
-            drain_retired_host_owners();
-            return;
+            crate::failure::play_on(&mut self.error, "los menus", crate::failure::EngineError::lua("UIManager.update", error));
+            if self.error.is_some() {
+                drop(collection_deferral);
+                drain_retired_host_owners();
+                return;
+            }
         }
-        pz_lua_api::bind_input::after_ui_update(lua);
+        crate::iso_world::IsoWorld::with_zombies_at_hand(self.world.as_mut(), || pz_lua_api::bind_input::after_ui_update(lua));
+        if self.states.current_name() == Some("zombie.gameStates.IngameState") {
+            crate::guard::part("construir", || {
+                crate::iso_world::IsoWorld::with_zombies_at_hand(self.world.as_mut(), || crate::world_extras::build_cursor(lua))
+            });
+        }
         if let Some(w) = self.window.as_ref() {
             apply_window_requests(w, pz_lua_api::bind_input::take_window_requests());
         }
@@ -621,6 +633,7 @@ impl App {
                     }
                 }
             }));
+        if let Some(sound) = self.audio.as_mut() { sound.follow(); }
         if let Some(world) = self.world.as_mut() { world.update_house_alarms(lua); }
         pz_ui::with_ui(|m| m.mouse.end_frame());
         // The avatars' texture jobs (ModelInstanceTextureCreator) before
@@ -894,7 +907,12 @@ pub fn render_headless(launch: Launch, frames: u32) -> crate::failure::EngineRes
     let _retirement_boundary = HostRetirementBoundary;
     let mut app = headless_app(launch)?;
     let (w, h) = app.screen_size();
-    app.gpu = Some(pz_gpu::Gpu::new_headless(w as u32, h as u32).map_err(|e| e.to_string())?);
+    let mut gpu = pz_gpu::Gpu::new_headless(w as u32, h as u32).map_err(|e| e.to_string())?;
+    // Development harness: `PZ_HEADLESS_UPSCALE=<ratio>` and
+    // `PZ_HEADLESS_IMAGES=<n>` draw as with DLSS and generated images.
+    let env = |name: &str| std::env::var(name).ok().and_then(|n| n.parse::<f32>().ok());
+    gpu.rehearse(env("PZ_HEADLESS_UPSCALE"), env("PZ_HEADLESS_IMAGES").map_or(1, |n| n as u32));
+    app.gpu = Some(gpu);
     app.boot()?;
     run_headless_lua(&mut app)?;
     let running = run_frames(&mut app, frames);
@@ -964,7 +982,7 @@ fn headless_app(launch: Launch) -> crate::failure::EngineResult<App> {
 /// boot (e.g. to open a screen before the frames).
 fn run_headless_lua(app: &mut App) -> crate::failure::EngineResult<()> {
     let _collection_deferral = pz_kahlua::gc::defer_collection();
-    if let Some(path) = std::env::var_os("PZ_HEADLESS_LUA") {
+    if let Some(path) = std::env::var_os("PZ_HEADLESS_LUA").filter(|p| !p.is_empty()) {
         let src = std::fs::read_to_string(&path).map_err(|e| format!("PZ_HEADLESS_LUA: {e}"))?;
         let lua = app.lua.as_mut().ok_or("no Lua")?;
         run_headless_source(lua, &src)?;
@@ -983,17 +1001,32 @@ fn run_headless_source(lua: &mut LuaManager, source: &str) -> crate::failure::En
 /// Returns true if the frame limit was reached with the session still open.
 fn run_frames(app: &mut App, frames: u32) -> bool {
     let script = headless_input_script();
-    let trace = std::env::var("PZ_HEADLESS_TRACE").ok().and_then(|n| n.parse::<u32>().ok());
+    let env = |name: &str| std::env::var(name).ok().and_then(|n| n.parse::<u32>().ok());
+    let trace = env("PZ_HEADLESS_TRACE");
+    // How long each frame says it took, in milliseconds.
+    let step = u64::from(env("PZ_HEADLESS_MS").unwrap_or(33));
     for frame in 0..frames {
         if app.error.is_some() {
             return false;
         }
-        for &(at, key, status) in &script {
-            if at == frame {
-                pz_input::with_input(|s| s.key(key, status));
+        for (_, todo) in script.iter().filter(|(at, _)| *at == frame) {
+            match todo {
+                HeadlessStep::Key(key, status) => pz_input::with_input(|s| s.key(*key, *status)),
+                HeadlessStep::MouseMove(x, y) => pz_input::with_input(|s| s.cursor_moved(*x, *y)),
+                HeadlessStep::MouseButton(button, down) => pz_input::with_input(|s| s.mouse_button(*button as usize, *down)),
+                HeadlessStep::Png(path) => {
+                    let Some(gpu) = app.gpu.as_ref() else { continue };
+                    let (w, h) = gpu.size();
+                    let save = |path: &str, p: &[u8]| std::fs::write(path, stbi_write_png(p, w as usize, h as usize, 4, false)).map_err(|e| e.to_string());
+                    let mut saved = gpu.try_read_pixels().map_err(|e| e.to_string()).and_then(|p| save(path, &p));
+                    for (i, p) in gpu.read_generated().iter().enumerate() {
+                        saved = saved.and_then(|()| save(&format!("{path}.{}.png", i + 1), p));
+                    }
+                    if let Err(error) = saved { eprintln!("PZ_HEADLESS_INPUT: {path}: {error}"); }
+                }
             }
         }
-        app.last_frame = Instant::now() - Duration::from_millis(33);
+        app.last_frame = Instant::now() - Duration::from_millis(step);
         if !app.advance_frame() {
             return false;
         }
@@ -1004,11 +1037,21 @@ fn run_frames(app: &mut App, frames: u32) -> bool {
     true
 }
 
-/// Development harness: `PZ_HEADLESS_INPUT=<file>` feeds key events to the
-/// headless frames, one `<frame> <lwjgl key> down|up` per line (`#`
-/// comments).
-fn headless_input_script() -> Vec<(u32, i32, i32)> {
-    let Some(path) = std::env::var_os("PZ_HEADLESS_INPUT") else {
+/// What a line of the `PZ_HEADLESS_INPUT` script does.
+enum HeadlessStep {
+    Key(i32, i32),
+    MouseMove(f64, f64),
+    MouseButton(i32, bool),
+    /// Save the last frame as a PNG, and those generated before it.
+    Png(String),
+}
+
+/// Development harness: `PZ_HEADLESS_INPUT=<file>` feeds input to the
+/// headless frames, one per line (`#` comments):
+/// `<frame> <lwjgl key> down|up`, `<frame> mouse <x> <y>`,
+/// `<frame> button <n> down|up` or `<frame> png <file>`.
+fn headless_input_script() -> Vec<(u32, HeadlessStep)> {
+    let Some(path) = std::env::var_os("PZ_HEADLESS_INPUT").filter(|p| !p.is_empty()) else {
         return Vec::new();
     };
     let Ok(src) = std::fs::read_to_string(&path) else {
@@ -1021,13 +1064,18 @@ fn headless_input_script() -> Vec<(u32, i32, i32)> {
         .filter_map(|l| {
             let mut it = l.split_whitespace();
             let frame = it.next()?.parse().ok()?;
-            let key = it.next()?.parse().ok()?;
-            let status = match it.next()? {
-                "down" => 1,
-                "up" => 0,
-                _ => return None,
+            let down = |word: &str| match word {
+                "down" => Some(1),
+                "up" => Some(0),
+                _ => None,
             };
-            Some((frame, key, status))
+            let step = match it.next()? {
+                "mouse" => HeadlessStep::MouseMove(it.next()?.parse().ok()?, it.next()?.parse().ok()?),
+                "button" => HeadlessStep::MouseButton(it.next()?.parse().ok()?, down(it.next()?)? == 1),
+                "png" => HeadlessStep::Png(it.next()?.to_string()),
+                key => HeadlessStep::Key(key.parse().ok()?, down(it.next()?)?),
+            };
+            Some((frame, step))
         })
         .collect()
 }

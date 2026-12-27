@@ -266,6 +266,20 @@ fn register_sprite_questions(b: &ClassBuilder) {
 }
 
 fn register_fields(b: &ClassBuilder) {
+    // `isType(IsoObjectType)`.
+    b.method("isType", |c| {
+        let wanted = match c.arg(1) {
+            Value::Object(o) => o.as_any().downcast_ref::<crate::expose::JavaEnum>().map(|e| e.name.to_string()),
+            _ => None,
+        };
+        let v = match wanted {
+            Some(name) => ask(c, |w, o| is_type(w, o, &[&name]))?,
+            None => false,
+        };
+        Ok(c.push(v))
+    });
+    // A composter tells the others of itself: nobody to tell.
+    b.method("syncCompost", |_| Ok(0));
     b.method("getObjectName", |c| {
         let name = body(c, |o| match &o.kind {
             ObjectKind::Object => "IsoObject",

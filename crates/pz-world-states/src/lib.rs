@@ -39,6 +39,7 @@ mod floor;
 pub mod openings;
 mod people;
 pub mod population;
+mod surroundings;
 mod query;
 mod swing;
 mod thump;
@@ -133,6 +134,8 @@ pub struct Thumper {
     pub strength: i32,
     /// `IsoZombie.cognition`.
     pub cognition: i32,
+    /// `getVehicle()` by id.
+    pub vehicle: Option<i16>,
 }
 
 impl Thumper {
@@ -149,6 +152,7 @@ impl Thumper {
             crawling: chr.vars.crawling,
             strength: chr.zombie.strength,
             cognition: chr.zombie.cognition,
+            vehicle: chr.path.vehicle,
         }
     }
 }
@@ -281,8 +285,8 @@ pub trait StatesEngine {
     ) -> Option<(f32, f32)> {
         None
     }
-    fn deferred_movement_length_sq(&self, _chr: i32) -> f32 {
-        0.0
+    fn deferred_movement(&self, _chr: i32) -> (f32, f32) {
+        (0.0, 0.0)
     }
     fn contains_any_idle_nodes(&self, _chr: i32) -> bool {
         false
@@ -455,6 +459,20 @@ pub trait StatesEngine {
     }
     /// `square.putOutCampfire()`.
     fn put_out_campfire(&mut self, _sq: (i32, i32, i32)) {}
+
+    /// The light of a square as a player has it: the mean of its colour
+    /// and the brightest of it (white before the first light frame).
+    fn square_light(&self, _sq: (i32, i32, i32), _player: i32) -> (f32, f32) {
+        (1.0, 1.0)
+    }
+    /// The light outside, as a player's render settings have it.
+    fn ambient_for_player(&self, _player: i32) -> f32 {
+        1.0
+    }
+    /// The speed the clock's controls are set to.
+    fn game_speed(&self) -> i32 {
+        1
+    }
 
     // ---- path finding (pz-pathfind) ----
 
@@ -711,7 +729,7 @@ pub struct StatesWorldAdapter<'a> {
     /// `None`: the path calls do nothing.
     path: Option<(&'a mut PathHost, &'a dyn PathWorldHooks)>,
     /// The sprite constants path finding reads, from the first path on.
-    bits_tables: Option<pz_pathfind::square_bits::BitsTables>,
+    bits_tables: std::cell::OnceCell<Option<pz_pathfind::square_bits::BitsTables>>,
     /// The chunks' saved vehicles, from the first question on: none is
     /// added or moved while characters update.
     parked: std::cell::OnceCell<Vec<vehicles::ParkedVehicle>>,
@@ -762,15 +780,27 @@ impl<'a> StatesWorldAdapter<'a> {
         &mut self,
         f: impl FnOnce(&mut PathHost, &PathEnv<'_, '_, '_, IsoCell>) -> R,
     ) -> Option<R> {
+        use pz_pathfind::behavior::{NoSeating, NoVehicleScripts};
+        self.with_path_around::<I, _>(false, &NoVehicleScripts, &NoSeating, f)
+    }
+
+    /// [`Self::with_path_env`] with what a player walks to: the vehicles
+    /// (`cars`: they are also in the way) and the places to sit.
+    fn with_path_around<I: 'static, R>(
+        &mut self,
+        cars: bool,
+        scripts: &dyn pz_pathfind::behavior::VehicleScripts,
+        seating: &dyn pz_pathfind::behavior::SeatingHooks,
+        f: impl FnOnce(&mut PathHost, &PathEnv<'_, '_, '_, IsoCell>) -> R,
+    ) -> Option<R> {
         self.character_index::<I>();
         let (host, hooks) = self.path.as_mut()?;
         let bits_hooks = pz_pathfind::square_bits::DefaultBitsHooks;
-        let tables = match self.bits_tables {
-            Some(t) => t,
-            None => *self.bits_tables.insert(pz_pathfind::square_bits::BitsTables::resolve(&self.sprites.tables).ok()?),
-        };
+        let tables = self.bits_tables.get_or_init(|| pz_pathfind::square_bits::BitsTables::resolve(&self.sprites.tables).ok()).as_ref().copied()?;
         let bits = pz_pathfind::square_bits::SquareBits::with_tables(&*self.sprites, self.meta, &*self.cell, &bits_hooks, tables);
-        let map = pz_pathfind::main_thread::MainThreadMap::new(&bits, &pz_pathfind::game_vehicle::NoVehicles);
+        let parked = population::CellVehicles(&*self.cell);
+        let vehicles: &dyn pz_pathfind::game_vehicle::VehicleSource = if cars { &parked } else { &pz_pathfind::game_vehicle::NoVehicles };
+        let map = pz_pathfind::main_thread::MainThreadMap::new(&bits, vehicles);
         let list: &[Box<GameCharacter<I>>] = self
             .characters
             .as_deref()
@@ -779,11 +809,22 @@ impl<'a> StatesWorldAdapter<'a> {
         let env = PathEnv {
             map: &map,
             world: *hooks,
-            vehicles: &pz_pathfind::behavior::NoVehicleScripts,
-            seating: &pz_pathfind::behavior::NoSeating,
+            vehicles: scripts,
+            seating,
             characters: &ListLookup(list, self.index.as_ref()),
         };
         Some(f(host, &env))
+    }
+
+    /// `f` with character `chr`'s behaviour, its results so far delivered,
+    /// and all a player can walk to.
+    pub fn with_walk<I: 'static, R>(
+        &mut self,
+        chr: &mut dyn PathMover,
+        seating: &dyn pz_pathfind::behavior::SeatingHooks,
+        f: impl FnOnce(&mut pz_pathfind::behavior::PathFindBehavior2, &mut dyn PathMover, &mut pz_pathfind::behavior::PathContext<'_, '_, '_, IsoCell>) -> R,
+    ) -> Option<R> {
+        self.with_path_around::<I, _>(true, &population::PathfindVehicles, seating, |host, env| host.with_behavior(character_id(chr), chr, env, f))
     }
 
     /// The list with its index, made on the first question.
@@ -815,7 +856,7 @@ impl<'a> StatesWorldAdapter<'a> {
             updating: Vec::new(),
             taken: Vec::new(),
             path: None,
-            bits_tables: None,
+            bits_tables: std::cell::OnceCell::new(),
             parked: Default::default(),
             zombies_on_level: Vec::new(),
         }
@@ -1033,6 +1074,37 @@ impl<I: 'static> StateWorld<I> for StatesWorldAdapter<'_> {
         Some((self.sounds?, self))
     }
 
+    fn line_clear_collide(&self, x0: f32, y0: f32, x1: f32, y1: f32, z: i32, ignore: Option<i32>, flags: i32) -> bool {
+        self.line_blocked((x0, y0), (x1, y1), z, ignore, flags)
+    }
+    fn can_stand_at(&self, x: f32, y: f32, z: i32) -> bool {
+        self.room_to_stand(x, y, z)
+    }
+    fn square_light(&self, sq: (i32, i32, i32), player_index: i32) -> f32 {
+        self.engine.square_light(sq, player_index).0
+    }
+    fn square_light_level(&self, sq: (i32, i32, i32), player_index: i32) -> f32 {
+        self.engine.square_light(sq, player_index).1
+    }
+    fn ambient_for_player(&self, player_index: i32) -> f32 {
+        self.engine.ambient_for_player(player_index)
+    }
+    fn game_speed(&self) -> i32 {
+        self.engine.game_speed()
+    }
+    fn square_trees(&self, sq: (i32, i32, i32)) -> (bool, bool) {
+        self.trees_at(sq)
+    }
+    fn tree_slow_factor(&self, sq: (i32, i32, i32), _chr: i32) -> Option<f32> {
+        self.kept_in_tree_at(sq)
+    }
+    fn ground_info(&self, sq: (i32, i32, i32)) -> pz_characters::character::state::GroundInfo {
+        self.ground_at(sq)
+    }
+    fn foot_injury_floor(&self, sq: (i32, i32, i32)) -> pz_characters::character::state::FootFloor {
+        self.floor_for_bare_feet(sq)
+    }
+
     fn character_mut(&mut self, id: i32) -> Option<&mut GameCharacter<I>> {
         let (list, index) = self.character_index::<I>()?;
         let i = index.find(list, id)?;
@@ -1146,8 +1218,8 @@ impl<I: 'static> StateWorld<I> for StatesWorldAdapter<'_> {
     ) -> Option<(f32, f32)> {
         self.engine.deferred_movement_step(chr, input)
     }
-    fn deferred_movement_length_sq(&self, chr: i32) -> f32 {
-        self.engine.deferred_movement_length_sq(chr)
+    fn deferred_movement(&self, chr: i32) -> (f32, f32) {
+        self.engine.deferred_movement(chr)
     }
     fn contains_any_idle_nodes(&self, chr: i32) -> bool {
         self.engine.contains_any_idle_nodes(chr)

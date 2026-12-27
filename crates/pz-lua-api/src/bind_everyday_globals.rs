@@ -447,6 +447,30 @@ fn register_session(thread: &mut Thread) {
         core.game_save_world = crate::bind_misc::random_below(100_000_000).to_string();
         Ok(0)
     });
+    // The tutorial from the main menu: its own small map, in place of the
+    // one of the last game. The game mode and the save are already set.
+    global(thread, "doTutorial", |c| {
+        let t = c.arg(0);
+        let world = c.thread.table_get(&t, &Value::str("world"))?.as_str().map(str::to_string);
+        let core = crate::bind_core::shared_core();
+        let mut core = core.borrow_mut();
+        core.last_stand = false;
+        core.challenge_id = None;
+        core.set_challenge(false);
+        if let Some(world) = world {
+            core.game_map = world;
+        }
+        Ok(0)
+    });
+    // The tutorial keeps the camera between these.
+    global(thread, "setZoomLevels", |c| {
+        let mut levels: Vec<f32> = (0..c.nargs()).filter_map(|i| c.arg(i).as_num()).map(|n| n as f32).filter(|l| *l > 0.0).collect();
+        levels.sort_by(|a, b| b.total_cmp(a));
+        if !levels.is_empty() {
+            crate::bind_core::shared_core().borrow_mut().offscreen_buffer.zoom_levels = Some(levels);
+        }
+        Ok(0)
+    });
     global(thread, "getGameVersion", |c| {
         let core = call_global(c.thread, "getCore", &[])?;
         let v = call(c.thread, &core, "getVersion", &[])?;

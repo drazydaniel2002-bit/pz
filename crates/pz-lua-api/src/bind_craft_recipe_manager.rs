@@ -300,12 +300,15 @@ fn valid_input_script_for_item(
 /// builds the `HandcraftLogic` before the loop with `findCraftSurface(chr,
 /// 2)`, which only `canPerformCurrentRecipe` reads after the outputs (see
 /// `handcraft`). It returns its one static `RecipeList`, cleared on each
-/// call; this returns a new list.
+/// call; this returns a new list. `at_surface` says that the surface is
+/// there and in reach. A recipe that needs something the port does not have
+/// is left out, and the others stay.
 pub fn unique_recipe_items(
     sm: &ScriptManager,
     item: &dyn CraftItem,
     chr: &dyn RecipeCharacter,
     container_items: &[&dyn CraftItem],
+    at_surface: bool,
     on_test: &mut dyn FnMut(&str, usize) -> bool,
 ) -> LuaResult<Vec<ScriptRef>> {
     use pz_scripts::objects::entity::components::crafting::craft_recipe_tag::{ANY_SURFACE_CRAFT, IN_HAND_CRAFT};
@@ -324,20 +327,45 @@ pub fn unique_recipe_items(
             continue;
         };
         let recipe = recipe.borrow();
-        if !is_valid_recipe_for_character(&recipe, Some(chr), true)? {
-            continue;
-        }
-        if valid_input_script_for_item(&recipe, item, chr, on_test)?.is_none() {
-            continue;
-        }
-        if !item_status::on_test_item(&recipe, item.key(), on_test) {
-            continue;
-        }
-        if handcraft::can_perform_from_context_click(&recipe, &items, container_items.len(), clicked, chr, on_test)? {
+        let mut fits = || -> LuaResult<bool> {
+            Ok(is_valid_recipe_for_character(&recipe, Some(chr), true)?
+                && valid_input_script_for_item(&recipe, item, chr, on_test)?.is_some()
+                && item_status::on_test_item(&recipe, item.key(), on_test)
+                && handcraft::can_perform_from_context_click(
+                    &recipe,
+                    &items,
+                    container_items.len(),
+                    clicked,
+                    chr,
+                    at_surface,
+                    on_test,
+                )?)
+        };
+        if or_left_out(fits(), &recipe, false)? {
             out.push(script.clone());
         }
     }
     Ok(out)
+}
+
+/// `result`, or `left_out` when the recipe needs a part of the game that the
+/// port does not have: said once per recipe, so that one recipe does not
+/// take the whole list with it.
+fn or_left_out<T>(result: LuaResult<T>, recipe: &CraftRecipe, left_out: T) -> LuaResult<T> {
+    thread_local! {
+        static SAID: RefCell<std::collections::HashSet<String>> = RefCell::default();
+    }
+    match result {
+        Err(LuaError::Runtime { message, class }) if class == "pz.host.Unsupported" => {
+            let name = recipe.name().unwrap_or("?").to_string();
+            if SAID.with(|s| s.borrow_mut().insert(name.clone())) {
+                let line = format!("recipe {name} left out: {message}");
+                pz_core::debug::with(|d| d.println(pz_core::debug::DebugType::General, &line));
+            }
+            Ok(left_out)
+        }
+        other => other,
+    }
 }
 
 /// `BaseCraftingLogic.createCachedRecipeInfo(recipe, null)` without the
@@ -620,6 +648,21 @@ impl CraftItem for LuaCraftItem {
     fn in_dead_body(&self) -> bool {
         matches!(self.owner.place(&self.item.borrow()), ItemPlace::DeadBody { .. })
     }
+    fn sharpness(&self) -> Option<(f32, f32)> {
+        let i = self.item.borrow();
+        crate::item_tooltip::components::has_sharpness(&i)
+            .then(|| (crate::item_tooltip::components::sharpness(&i), crate::item_tooltip::components::max_sharpness(&i)))
+    }
+    fn is_named_sealed(&self) -> bool {
+        let sealed = crate::bind_text::with_translator_mut(|t| t.get_fluid_text("Fluid_Sealed"));
+        sealed.is_some_and(|sealed| self.item.borrow().name.contains(sealed.as_str()))
+    }
+    fn battery(&self) -> Option<(bool, f32)> {
+        match &self.item.borrow().kind {
+            ItemKind::Radio(_, d) => Some((d.is_battery_powered, d.power_delta)),
+            _ => None,
+        }
+    }
     fn is_worn(&self) -> bool {
         let i = self.item.borrow();
         matches!(i.kind, ItemKind::Clothing(_) | ItemKind::AlarmClockClothing(..)) && self.owner.is_worn(&i)
@@ -648,6 +691,17 @@ impl CraftItem for LuaCraftItem {
     }
     fn is_fluid_container(&self) -> LuaResult<bool> {
         Ok(crate::bind_world_object::fluid_component(&self.value)?.is_some())
+    }
+    fn take_uses(&self, uses: i32) {
+        let env = crate::bind_items::item_env();
+        let left = (self.item.borrow().get_current_uses() - uses).max(0);
+        self.item.borrow_mut().set_current_uses_with(left, Some(env.context()));
+    }
+    fn take_fluid(&self, litres: f32) -> LuaResult<()> {
+        if let Some(fluid) = crate::live_animals::view::item_fluid(&self.item.borrow()) {
+            crate::bind_fluid_container::moves::change(&fluid, |f, _| f.take(litres))?;
+        }
+        Ok(())
     }
     fn fluid_container(&self) -> LuaResult<Option<item_status::FluidState>> {
         let Some(fc) = crate::bind_item_container::fluid_container(&self.item.borrow()) else {
@@ -757,12 +811,14 @@ pub fn register(thread: &mut Thread, sm: Rc<ScriptManager>, chars: Rc<RefCell<Ch
         let values: Vec<(usize, Value)> =
             containers.iter().chain([&item]).map(|i| (i.key(), i.value.clone())).collect();
         let thread = &mut *c.thread;
+        let surface = logic::find_craft_surface(thread, &chr_value, 2)?;
+        let at_surface = logic::in_reach_of_surface(thread, &surface, &chr_value)?;
         let mut on_test = |name: &str, key: usize| {
             let item = values.iter().find(|(k, _)| *k == key).map_or(Value::Nil, |(_, v)| v.clone());
             call_on_test(thread, name, &item, &chr_value)
         };
         let refs: Vec<&dyn CraftItem> = containers.iter().map(|i| i as &dyn CraftItem).collect();
-        let list = unique_recipe_items(&sm, &item, &lua_chr, &refs, &mut on_test)?;
+        let list = unique_recipe_items(&sm, &item, &lua_chr, &refs, at_surface, &mut on_test)?;
         Ok(c.push(script_list(&list)))
     });
 }

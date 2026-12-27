@@ -168,6 +168,12 @@ pub fn register(thread: &mut Thread, fs: Rc<RefCell<GameFs>>) {
         }
         Ok(c.push(Value::Table(t)))
     });
+    // The list of public servers The Indie Stone keeps: this engine asks no
+    // server for it, and says so with an empty one that never changes.
+    global(thread, "requestPublicServersList", |_| Ok(0));
+    global(thread, "getPublicServersListUpdates", |c| Ok(c.push(0)));
+    global(thread, "getPublicServersList", |c| Ok(c.push(Value::Table(TableRef::new()))));
+    global(thread, "savePublicServerPings", |_| Ok(0));
     global(thread, "getServerListFile", |c| Ok(c.push("ServerList.txt")));
     let c0 = cache.clone();
     global(thread, "addServerToAccountList", move |c| {

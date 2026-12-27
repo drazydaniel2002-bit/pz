@@ -34,6 +34,45 @@ fn draw_left(font: UIFont, x: f64, y: f64, s: &str, r: f32, g: f32, b: f32, a: f
     pz_ui::draw::draw_string(Some(font), x, y, 1.0, s, Rgba(r, g, b, a), TextAlign::Left, false);
 }
 
+/// The texts of a new game: when each begins to show, begins to leave and
+/// has left, in seconds.
+const INTRO: [(&str, f32, f32, f32); 3] = [("UI_Intro1", 0.0, 5.0, 7.0), ("UI_Intro2", 7.0, 13.0, 15.0), ("UI_Intro3", 15.0, 31.0, 33.0)];
+
+/// How visible one is: in over a second, out over two.
+fn intro_alpha(stage: usize, time: f32) -> f32 {
+    let (_, start, full_end, end) = INTRO[stage];
+    if time <= start || time >= end {
+        0.0
+    } else {
+        (time - start).min(1.0).min(1.0 - (time - full_end) / 2.0)
+    }
+}
+
+/// The dots after "Loading" at a time: none to three, two thirds of a second
+/// each.
+fn loading_dots(time: f32) -> usize {
+    (time * 1.5) as usize % 4
+}
+
+fn draw_intro(cx: &StateCx<'_>, stage: usize, alpha: f32) {
+    let y = cx.screen_h as f64 / 2.0 - (pz_ui::draw::font_height(Some(UIFont::Intro)) / 2) as f64;
+    draw_centre(UIFont::Intro, (cx.screen_w / 2) as f64, y.floor(), &text(INTRO[stage].0), 1.0, 1.0, 1.0, alpha);
+}
+
+fn draw_loading(cx: &StateCx<'_>, words: bool, dots: usize) {
+    let loading = text("UI_Loading").replace('.', "");
+    let y = (cx.screen_h as f32 - BOTTOM_SCREEN - pz_ui::draw::font_height(Some(UIFont::NewSmall)) as f32 - 5.0) as f64;
+    if words {
+        draw_centre(UIFont::NewSmall, cx.screen_w as f64 / 2.0, y, &loading, 0.5, 0.5, 0.5, 1.0);
+    }
+    let x = cx.screen_w / 2 + pz_ui::draw::measure_string_x(Some(UIFont::Small), &loading) / 2 + 1;
+    draw_left(UIFont::NewSmall, x as f64, y, &"..."[..dots], 0.5, 0.5, 0.5, 1.0);
+}
+
+fn draw_tip(cx: &StateCx<'_>, tip: &str) {
+    draw_centre(UIFont::NewMedium, cx.screen_w as f64 / 2.0, (cx.screen_h as f32 - BOTTOM_SCREEN) as f64, tip, 0.5, 0.5, 0.5, 1.0);
+}
+
 /// `SpriteRenderer.instance.renderi(null, 0, 0, w, h, 0, 0, 0, 1, null)`
 /// and the queued UI draws, lowered into the frame's list.
 fn flush_ui(out: &mut DrawList) {
@@ -126,8 +165,8 @@ pub struct GameLoadingState {
     time: f32,
     force_done: bool,
     stage: i32,
-    loading_dot_tick: f32,
-    loading_dot: &'static str,
+    /// Seconds of the intro the loading screen's thread already showed.
+    ahead: f32,
     click_to_skip_alpha: f32,
     click_to_skip_fade_in: bool,
     quick_tips_timer: f32,
@@ -138,8 +177,6 @@ pub struct GameLoadingState {
 
 /// `QUICK_TIP_MAX_TIMER`.
 const QUICK_TIP_MAX_TIMER: f32 = 720.0;
-/// `totalTime`.
-const TOTAL_TIME: f32 = 33.0;
 /// `BOTTOM_SCREEN`.
 const BOTTOM_SCREEN: f32 = 40.0;
 
@@ -165,8 +202,7 @@ impl Default for GameLoadingState {
             time: 0.0,
             force_done: false,
             stage: 0,
-            loading_dot_tick: 0.0,
-            loading_dot: "",
+            ahead: 0.0,
             click_to_skip_alpha: 1.0,
             click_to_skip_fade_in: false,
             quick_tips_timer: QUICK_TIP_MAX_TIMER,
@@ -335,39 +371,12 @@ impl GameLoadingState {
         }
         self.quick_tips_timer += cx.multiplier;
         if let Some(t) = self.quick_tips_text.as_deref().filter(|t| !t.is_empty()) {
-            draw_centre(UIFont::NewMedium, cx.screen_w as f64 / 2.0, (cx.screen_h as f32 - BOTTOM_SCREEN) as f64, t, 0.5, 0.5, 0.5, 1.0);
+            draw_tip(cx, t);
         }
     }
 
-    /// One intro text's fade: in over a second from `start`, full until
-    /// `full_end`, out over two seconds until `end`; the stage moves on at
-    /// `end`.
-    fn intro_alpha(&mut self, start: f32, full_end: f32, end: f32) -> f32 {
-        let pos = self.time;
-        let mut del = 0.0;
-        if pos > start && pos < start + 1.0 {
-            del = pos - start;
-        }
-        if pos >= start + 1.0 && pos <= full_end {
-            del = 1.0;
-        }
-        if pos > full_end && pos < end {
-            del = 1.0 - (pos - full_end) / 2.0;
-        }
-        if pos >= end {
-            self.stage += 1;
-        }
-        del
-    }
-}
-
-impl GameState for GameLoadingState {
-    fn class_name(&self) -> &'static str {
-        "zombie.gameStates.GameLoadingState"
-    }
-
-    fn enter(&mut self, cx: &mut StateCx<'_>) {
-        self.load_quick_tip_list();
+    /// The rest of `enter`: what comes before the loader starts.
+    fn begin(&mut self, cx: &mut StateCx<'_>) {
         pz_lua_api::worldmap::reset_images();
         pz_lua_api::worldmap::visited::reset();
         pz_lua_api::bind_video::release_all_video_textures();
@@ -438,13 +447,10 @@ impl GameState for GameLoadingState {
         self.force_done = false;
         // TODO(port): `IsoChunkMap.CalcChunkWidth()` is the streamer's
         // (`IsoWorld.init`); `Core.setInitialSize()`, `LosUtil.init`.
-        self.time = 0.0;
         self.stage = 0;
         self.click_to_skip_alpha = 1.0;
         self.click_to_skip_fade_in = false;
         self.start_time = Instant::now();
-        pz_lua_api::bind_audio::sound_system().borrow_mut().with(|m, ctx| m.purge(ctx));
-        set_music_state("Loading");
         cx.lua.trigger_event("OnPreMapLoad", &[]);
         self.new_game = !save_dir.join("map_ver.bin").exists();
         self.world_version_error = false;
@@ -464,6 +470,102 @@ impl GameState for GameLoadingState {
         self.wait_for_asset_loading_to_finish1 = true;
         self.loader = Loader::WaitAssets1;
         pz_ui::with_ui(|m| m.suspend = true);
+    }
+
+    /// The loader's two parts, each after its wait.
+    fn load(&mut self, cx: &mut StateCx<'_>) {
+        if std::mem::take(&mut self.wait_for_asset_loading_to_finish1) && self.loader == Loader::WaitAssets1 {
+            let r = self.run_inner_1(cx);
+            if self.wait_for_asset_loading_to_finish2 && r.is_ok() {
+                self.loader = Loader::WaitAssets2;
+            }
+            self.loader_result(r);
+        }
+        // TODO(port): `ModelManager.isLoadingAnimations()`,
+        // `GameWindow.fileSystem.hasWork()`; then every
+        // `RuntimeAnimationScript.exec()`.
+        if std::mem::take(&mut self.wait_for_asset_loading_to_finish2) && self.loader == Loader::WaitAssets2 {
+            self.run_inner_2(cx);
+            self.loader_result(Ok(()));
+        }
+    }
+
+    /// What the loading screen shows while this thread loads, by layers.
+    fn layers(&mut self, cx: &StateCx<'_>, new_game: bool) -> Vec<(DrawList, pz_gpu::loading::Glow)> {
+        let mut layers: Vec<(DrawList, pz_gpu::loading::Glow)> = Vec::new();
+        let mut layer = |glow: pz_gpu::loading::Glow| {
+            let mut list = DrawList::default();
+            flush_ui(&mut list);
+            layers.push((list, glow));
+        };
+        if new_game {
+            for stage in 0..INTRO.len() {
+                draw_intro(cx, stage, 1.0);
+                layer(Box::new(move |time| intro_alpha(stage, time)));
+            }
+        } else {
+            if self.quick_tips_text.is_none() {
+                self.quick_tips_text = self.new_quick_tip();
+                self.quick_tips_timer = 0.0;
+            }
+            if let Some(tip) = self.quick_tips_text.as_deref() { draw_tip(cx, tip); }
+            layer(Box::new(|_| 1.0));
+        }
+        draw_loading(cx, true, 0);
+        layer(Box::new(|_| 1.0));
+        for dots in 1..4 {
+            draw_loading(cx, false, dots);
+            layer(Box::new(move |time| if loading_dots(time) == dots { 1.0 } else { 0.0 }));
+        }
+        layers
+    }
+
+    /// Counts a frame's time, but for what was counted already.
+    fn pass(&mut self, time: f32) {
+        let counted = time.min(self.ahead);
+        self.ahead -= counted;
+        self.time += time - counted;
+    }
+
+    /// Runs `load`, the window alive meanwhile.
+    fn behind_the_screen<R>(&mut self, cx: &mut StateCx<'_>, new_game: bool, load: impl FnOnce(&mut Self, &mut StateCx<'_>) -> R) -> R {
+        let time = self.time;
+        let begun = Instant::now();
+        let screen = if cx.gpu.is_some() {
+            let layers = self.layers(cx, new_game);
+            let textures = pz_lua_api::bind_render::textures();
+            let mut textures = textures.borrow_mut();
+            cx.gpu.as_mut().and_then(|gpu| gpu.show_loading(layers, time, &mut textures))
+        } else {
+            None
+        };
+        let result = load(self, cx);
+        if screen.is_some() {
+            drop(screen);
+            let shown = begun.elapsed().as_secs_f32();
+            self.time = time + shown;
+            self.ahead += shown;
+        }
+        result
+    }
+}
+
+impl GameState for GameLoadingState {
+    fn class_name(&self) -> &'static str {
+        "zombie.gameStates.GameLoadingState"
+    }
+
+    fn enter(&mut self, cx: &mut StateCx<'_>) {
+        self.load_quick_tip_list();
+        pz_lua_api::bind_audio::sound_system().borrow_mut().with(|m, ctx| {
+            m.purge(ctx);
+            m.set_music_state("Loading");
+            m.update(false, ctx);
+        });
+        self.time = 0.0;
+        self.ahead = 0.0;
+        let new_game = Self::current_save_dir(cx).is_ok_and(|dir| !dir.join("map_ver.bin").exists());
+        self.behind_the_screen(cx, new_game, Self::begin);
     }
 
     fn redirect_state(&mut self, _cx: &mut StateCx<'_>) -> Option<StateRef> {
@@ -532,30 +634,9 @@ impl GameState for GameLoadingState {
 
     fn render(&mut self, cx: &mut StateCx<'_>, out: &mut DrawList) {
         let font_small = pz_ui::draw::font_height(Some(UIFont::NewSmall)) as f32;
-        self.loading_dot_tick += cx.multiplier;
-        if self.loading_dot_tick > 20.0 {
-            self.loading_dot = ".";
-        }
-        if self.loading_dot_tick > 40.0 {
-            self.loading_dot = "..";
-        }
-        if self.loading_dot_tick > 60.0 {
-            self.loading_dot = "...";
-        }
-        if self.loading_dot_tick > 80.0 {
-            self.loading_dot = "";
-            self.loading_dot_tick = 0.0;
-        }
-        self.time += cx.time_delta;
-        let (mut alpha1, mut alpha2, mut alpha3) = (0.0, 0.0, 0.0);
-        if self.stage == 0 {
-            alpha1 = self.intro_alpha(0.0, 5.0, 7.0);
-        }
-        if self.stage == 1 {
-            alpha2 = self.intro_alpha(7.0, 13.0, 15.0);
-        }
-        if self.stage == 2 {
-            alpha3 = self.intro_alpha(15.0, 31.0, TOTAL_TIME);
+        self.pass(cx.time_delta);
+        while self.stage >= 0 && INTRO.get(self.stage as usize).is_some_and(|text| self.time >= text.3) {
+            self.stage += 1;
         }
         let (sw, sh) = (cx.screen_w, cx.screen_h);
         out.renderi(None, 0, 0, sw, sh, Rgba(0.0, 0.0, 0.0, 1.0));
@@ -589,31 +670,19 @@ impl GameState for GameLoadingState {
             }
         }
         let last_stand = pz_lua_api::bind_core::shared_core().borrow().is_last_stand();
-        if !self.player_created && self.new_game && !last_stand {
-            let loading = text("UI_Loading").replace('.', "");
-            let y = (sh as f32 - BOTTOM_SCREEN - font_small - 5.0) as f64;
-            draw_centre(UIFont::NewSmall, cxm, y, &loading, 0.5, 0.5, 0.5, 1.0);
-            let x = sw / 2 + pz_ui::draw::measure_string_x(Some(UIFont::Small), &loading) / 2 + 1;
-            draw_left(UIFont::NewSmall, x as f64, y, self.loading_dot, 0.5, 0.5, 0.5, 1.0);
+        if !self.player_created && !last_stand {
+            draw_loading(cx, true, loading_dots(self.time));
         }
         self.do_quick_tips(cx);
-        let intro_y = cym - (pz_ui::draw::font_height(Some(UIFont::Intro)) / 2) as f64;
-        for (stage, key, a) in [(0, "UI_Intro1", alpha1), (1, "UI_Intro2", alpha2), (2, "UI_Intro3", alpha3)] {
-            if self.stage == stage {
-                draw_centre(UIFont::Intro, (sw / 2) as f64, intro_y.floor(), &text(key), 1.0, 1.0, 1.0, a);
-            }
+        if let Some(stage) = usize::try_from(self.stage).ok().filter(|&s| s < INTRO.len()) {
+            draw_intro(cx, stage, intro_alpha(stage, self.time));
         }
         if pz_lua_api::bind_core::shared_core().borrow().get_debug() {
             self.showed_click_to_skip = true;
         }
-        let tutorial = match pz_lua_api::bind_core::shared_core().borrow().is_tutorial() {
-            Ok(value) => value,
-            Err(error) => {
-                crate::failure::record_first(cx.error, format!("GameLoadingState tutorial mode: {error}").into());
-                return;
-            }
-        };
-        if self.done && self.player_created && (!self.new_game || self.time >= TOTAL_TIME || last_stand || tutorial) {
+        // The original has the player read the whole intro of a new game (33
+        // seconds, which its loading fills); here whoever is ready can start.
+        if self.done && self.player_created {
             let step = cx.multiplier / 30.0;
             if self.click_to_skip_fade_in {
                 self.click_to_skip_alpha += step;
@@ -640,25 +709,11 @@ impl GameState for GameLoadingState {
     fn update(&mut self, cx: &mut StateCx<'_>) -> StateAction {
         // TODO(port): `OutfitManager.isLoadingClothingItems()` (loads are
         // synchronous here); `OutfitManager.debugOutfits()` in debug.
-        if self.wait_for_asset_loading_to_finish1 {
-            self.wait_for_asset_loading_to_finish1 = false;
-            if self.loader == Loader::WaitAssets1 {
-                let r = self.run_inner_1(cx);
-                if self.wait_for_asset_loading_to_finish2 && r.is_ok() {
-                    self.loader = Loader::WaitAssets2;
-                }
-                self.loader_result(r);
-            }
-        }
-        // TODO(port): `ModelManager.isLoadingAnimations()`,
-        // `GameWindow.fileSystem.hasWork()`; then every
-        // `RuntimeAnimationScript.exec()`.
-        if self.wait_for_asset_loading_to_finish2 {
-            self.wait_for_asset_loading_to_finish2 = false;
-            if self.loader == Loader::WaitAssets2 {
-                self.run_inner_2(cx);
-                self.loader_result(Ok(()));
-            }
+        if self.wait_for_asset_loading_to_finish1 || self.wait_for_asset_loading_to_finish2 {
+            // The frame this one ends is still to be counted.
+            self.pass(cx.time_delta);
+            self.ahead += cx.time_delta;
+            self.behind_the_screen(cx, self.new_game, Self::load);
         }
         if self.unexpected_error || self.player_wrong_ip {
             if !self.showed_ui {

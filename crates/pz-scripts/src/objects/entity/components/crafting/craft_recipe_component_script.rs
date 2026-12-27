@@ -2,16 +2,20 @@
 //! a craft recipe embedded in an entity (its build recipe).
 
 use super::{craft_recipe_tag, CraftRecipe};
-use crate::base::{ScriptObject, ScriptResult};
+use crate::base::{ScriptObject, ScriptRef, ScriptResult};
 use crate::manager::ScriptManager;
 use crate::objects::entity::{null_pointer, ComponentBase, ComponentScript, ComponentType};
 use crate::parser::Block;
 use crate::script_type::ScriptLoadMode;
+use std::cell::{Ref, RefCell, RefMut};
+use std::rc::Rc;
 
 #[derive(Debug)]
 pub struct CraftRecipeComponentScript {
     pub component: ComponentBase,
-    craft_recipe: Option<CraftRecipe>,
+    /// Shared, so that the recipe is an object of its own for whoever holds
+    /// it (the building window's list, the selected recipe).
+    craft_recipe: Option<Rc<RefCell<CraftRecipe>>>,
 }
 
 impl Default for CraftRecipeComponentScript {
@@ -26,21 +30,22 @@ impl CraftRecipeComponentScript {
     }
 
     /// `getCraftRecipe`.
-    pub fn craft_recipe(&self) -> Option<&CraftRecipe> {
-        self.craft_recipe.as_ref()
+    pub fn craft_recipe(&self) -> Option<Ref<'_, CraftRecipe>> {
+        self.craft_recipe.as_ref().map(|r| r.borrow())
     }
 
-    pub fn craft_recipe_mut(&mut self) -> Option<&mut CraftRecipe> {
-        self.craft_recipe.as_mut()
+    /// The recipe as a script of its own: the same allocation each time.
+    pub fn craft_recipe_script(&self) -> Option<ScriptRef> {
+        self.craft_recipe.clone().map(ScriptRef::from_shared)
     }
 
-    fn recipe_mut(&mut self) -> ScriptResult<&mut CraftRecipe> {
-        self.craft_recipe.as_mut().ok_or_else(null_pointer)
+    fn recipe_mut(&mut self) -> ScriptResult<RefMut<'_, CraftRecipe>> {
+        self.craft_recipe.as_ref().map(|r| r.borrow_mut()).ok_or_else(null_pointer)
     }
 
     /// `getBuildCategory`: the recipe's first tag.
-    pub fn build_category(&self) -> Option<&str> {
-        self.craft_recipe.as_ref()?.tags().first().map(String::as_str)
+    pub fn build_category(&self) -> Option<String> {
+        self.craft_recipe()?.tags().first().cloned()
     }
 
     /// The rest of `OnLoadedAfterLua`: `getTranslationName` and
@@ -50,7 +55,7 @@ impl CraftRecipeComponentScript {
     /// `EC_Entity_DisplayName_Default` translation) replaces it, and the
     /// skin style's icon, or the sprite config's first tile, the icon.
     pub(crate) fn apply_entity_ui(&mut self, ui_config: Option<&(Option<String>, Option<String>)>) -> ScriptResult {
-        let recipe = self.recipe_mut()?;
+        let mut recipe = self.recipe_mut()?;
         if ui_config.is_none() {
             let name = recipe.translation_name().map(str::to_string);
             recipe.override_translation_name(name);
@@ -92,7 +97,7 @@ impl ComponentScript for CraftRecipeComponentScript {
         }
         let mut block = block.clone();
         block.add_value("tags", craft_recipe_tag::ENTITY_RECIPE);
-        let recipe = self.craft_recipe.insert(recipe);
-        recipe.load_block(sm, &name, &block)
+        let recipe = self.craft_recipe.insert(Rc::new(RefCell::new(recipe)));
+        recipe.borrow_mut().load_block(sm, &name, &block)
     }
 }

@@ -20,7 +20,7 @@ fn main() {
         .unwrap();
     s.start(id);
     let studio = Arc::new(Mutex::new(s));
-    let out = Output::start(studio).expect("audio output");
+    let out = Output::start(studio, || ()).expect("audio output");
     eprintln!(
         "playing at {} Hz, {} channels",
         out.device_rate, out.device_channels

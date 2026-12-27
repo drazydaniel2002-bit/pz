@@ -556,7 +556,7 @@ pub fn setups_wanted(bank: &BankFile, wanted: &mut HashSet<u32>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::fsb5::{Fsb5, Sample};
 
@@ -568,6 +568,22 @@ mod tests {
         let sample = Sample { name: None, frequency, channels, frames, data: 0..data.len(), loop_points, chunks: vec![] };
         let bank = BankFile::of_samples(&file, Fsb5 { version: 1, codec, samples: vec![sample] }).unwrap();
         let _ = std::fs::remove_file(&dir);
+        Arc::new(bank)
+    }
+
+    /// A mono bank whose samples each hold one value for so many frames.
+    pub(crate) fn steady_bank(name: &str, samples: &[(i16, usize)]) -> Arc<BankFile> {
+        let path = std::env::temp_dir().join(format!("pz-audio-steady-{}-{name}", std::process::id()));
+        let mut data = Vec::new();
+        let samples = samples.iter().map(|&(value, frames)| {
+            let start = data.len();
+            data.extend(value.to_le_bytes().repeat(frames));
+            Sample { name: None, frequency: 48000, channels: 1, frames: frames as u32, data: start..data.len(), loop_points: None, chunks: vec![] }
+        }).collect();
+        std::fs::write(&path, &data).unwrap();
+        let file = std::fs::File::open(&path).unwrap();
+        let bank = BankFile::of_samples(&file, Fsb5 { version: 1, codec: Codec::Pcm16, samples }).unwrap();
+        let _ = std::fs::remove_file(&path);
         Arc::new(bank)
     }
 

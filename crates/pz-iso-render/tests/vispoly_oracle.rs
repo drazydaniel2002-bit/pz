@@ -85,6 +85,7 @@ fn shadow_triangles_match_the_original() {
             fix_jiggly_y: 0.0,
             fix_jiggly_square_x: 0.0,
             fix_jiggly_square_y: 0.0,
+            aside: [0.0; 2],
         };
         let ours = shadow_verts(&cam, &v);
         let bits = |s: &[f32]| s.iter().map(|x| x.to_bits()).collect::<Vec<_>>();

@@ -23,7 +23,7 @@
 //! and `canBeEquipped` live in [`crate::bind_item_visual`].
 
 mod context_menu;
-mod deeds;
+pub(crate) mod deeds;
 mod native_item_code_on_create;
 mod on_create_callbacks;
 #[cfg(test)]

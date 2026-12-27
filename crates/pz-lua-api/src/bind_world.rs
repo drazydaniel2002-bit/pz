@@ -30,6 +30,7 @@ mod cell_drag;
 mod runtime_rooms;
 pub mod lua_world;
 pub mod snow;
+pub use cell_drag::dragged;
 pub use snow::set_snow_target;
 mod reachability;
 mod player_vehicles;
@@ -2134,6 +2135,19 @@ fn square_building(x: i32, y: i32, z: i32) -> LuaResult<Option<usize>> {
 
 fn register_grid_square(thread: &mut Thread) {
     let b = expose_class(thread, "zombie.iso.IsoGridSquare", Some("java.lang.Object"));
+    // `IsoGridSquare.new(cell, slice, x, y, z)`: the square there, made.
+    b.ctor(|c| {
+        let v = cell_everyday::square_made(c.thread, (int_arg(c, 2), int_arg(c, 3), int_arg(c, 4)))?;
+        Ok(c.push(v))
+    });
+    // `EnsureSurroundNotNull()`: the eight squares around it exist.
+    void(&b, "EnsureSurroundNotNull", |c| {
+        let (x, y, z) = self_square(c)?;
+        for (dx, dy) in (-1..=1).flat_map(|dx| (-1..=1).map(move |dy| (dx, dy))) {
+            cell_everyday::square_made(c.thread, (x + dx, y + dy, z))?;
+        }
+        Ok(())
+    });
     get(&b, "getPuddlesInGround", |c| {
         let pos = self_square(c)?;
         Ok(Value::from(f64::from(crate::bind_puddles::ground_level(pos)?)))

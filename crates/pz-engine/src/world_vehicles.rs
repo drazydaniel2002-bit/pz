@@ -557,6 +557,14 @@ impl VehicleWorld for EngineVehicleWorld {
         })
     }
 
+    fn room_if_free(&self, x: i32, y: i32, z: i32) -> Option<Option<String>> {
+        pz_lua_api::bind_world::read_world(|w| {
+            let square = w.cell.as_ref()?.get_grid_square(x, y, z)?;
+            let square = square.borrow();
+            w.meta_grid.as_ref().and_then(|m| square.room_def(m).map(|r| r.name.clone()))
+        })
+    }
+
     fn is_valid_chunk(&self, wx: i32, wy: i32) -> bool {
         look_at_world(|w| {
             w.meta_grid

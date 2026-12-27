@@ -1451,6 +1451,9 @@ impl WorldRender {
             ..Default::default()
         };
         let mut late = |out: &mut Vec<DrawCmd>| {
+            if v.player == 0 {
+                crate::world_extras::draw_ghosts(&cam, out);
+            }
             let iso_markers = pz_lua_api::hud::iso_markers::snapshot();
             if !iso_markers.is_empty() {
                 let mut markers = pz_iso_render::markers::MarkersFrame {

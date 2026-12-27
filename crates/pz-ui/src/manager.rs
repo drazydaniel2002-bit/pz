@@ -100,6 +100,9 @@ pub struct MouseState {
     /// Port extension: the mouse stands for the 3D view's crosshair (the
     /// cursor is captured), so clicks go to the world, never to elements.
     pub world_only: bool,
+    /// The left button went down over the world and not over an element: what
+    /// is being placed is placed when it is let go.
+    pub world_press: bool,
 }
 
 impl Default for MouseState {
@@ -115,6 +118,7 @@ impl Default for MouseState {
             ui_blocked: vec![false; 5],
             right_delay: false,
             world_only: false,
+            world_press: false,
         }
     }
 }
@@ -538,11 +542,7 @@ impl UIManager {
             return Ok(());
         };
 
-        let consumed = Self::update_mouse_buttons(t, mx, my)?;
-        let _consumed_click = consumed & 1 == 1;
-        let _consumed_rclick = consumed & 2 == 2;
-        // TODO(world): "Attack/Click" keybind on picked objects
-        // (OnObjectLeftMouseButtonDown/Up, IsoObject.onMouseLeftClick).
+        Self::update_mouse_buttons(t, mx, my)?;
 
         let wheel = with_ui(|m| m.mouse.wheel);
         let lastwheel = 0;
@@ -730,17 +730,26 @@ impl UIManager {
         }
         let (fx, fy) = (n(mx as f64), n(my as f64));
         if mouse.is_button_pressed(0) {
+            with_ui(|m| m.mouse.world_press = !consumed_click);
             if !consumed_click {
                 Self::trigger(t, "OnMouseDown", &[fx.clone(), fy.clone()]);
                 Self::trigger(t, "OnKeyStartPressed", &[n(10000.0)]);
                 Self::trigger(t, "OnKeyPressed", &[n(10000.0)]);
                 // CloseContainers() is empty.
+                // The object under the mouse: a door to open, a switch, a
+                // window, a container.
+                if let Some(tile) = Self::check_picked() {
+                    Self::trigger(t, "OnObjectLeftMouseButtonDown", &[tile, fx.clone(), fy.clone()]);
+                }
             } else {
                 with_ui(|m| m.mouse.ui_blocked[0] = true);
             }
         } else if mouse.is_button_released(0) {
             if !consumed_click {
                 Self::trigger(t, "OnMouseUp", &[fx.clone(), fy.clone()]);
+                if let Some(tile) = Self::check_picked() {
+                    Self::trigger(t, "OnObjectLeftMouseButtonUp", &[tile, fx.clone(), fy.clone()]);
+                }
             }
         } else if mouse.is_button_down(0) && !consumed_click {
             Self::trigger(t, "OnKeyKeepPressed", &[n(10000.0)]);

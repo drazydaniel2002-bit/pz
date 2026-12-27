@@ -616,21 +616,16 @@ impl NativeFloorPlacement<'_> {
                         .map_err(|_| RuntimeHostError::Borrowed("floor render square"))?;
                     (square.x, square.y, square.z)
                 };
-                if matches!(
-                    (position.0.rem_euclid(8), position.1.rem_euclid(8)),
-                    (0, 7) | (7, 0)
-                ) {
-                    return Err(RuntimeHostError::Unsupported {
-                        operation: "actual retained adjacent floor render square",
-                        kind: None,
-                    });
+                // `getRenderSquare()`: nothing to draw again without the
+                // neighbour that draws it.
+                if let Some(position) = self::render_square(self.cell, position) {
+                    self.render.invalidate_render_chunk_level(
+                        position.0.div_euclid(8),
+                        position.1.div_euclid(8),
+                        position.2,
+                        WORLD_ITEM_ADDED,
+                    )?;
                 }
-                self.render.invalidate_render_chunk_level(
-                    position.0.div_euclid(8),
-                    position.1.div_euclid(8),
-                    position.2,
-                    WORLD_ITEM_ADDED,
-                )?;
             }
             Ok(placed)
         })();

@@ -150,6 +150,16 @@ fn lower_priority() {
     }
 }
 
+/// For a thread that does little and cannot be late: the sound.
+pub fn raise_priority() {
+    #[cfg(windows)]
+    // SAFETY: the calling thread's own pseudo handle, which is always valid.
+    unsafe {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST};
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    }
+}
+
 /// The most memory this program has had at once, in bytes, if the system
 /// tells.
 pub fn peak_memory() -> Option<u64> {

@@ -632,9 +632,17 @@ pub fn register(thread: &mut Thread) {
         Ok(c.push(v))
     });
     st.method("applyAnnotations", |c| {
-        // Verify receiver is a Stash. TODO(port): forward annotations into
-        // `UIWorldMap.getSymbolsDirect()` once `WorldMapSymbols` is ported.
-        let _ = with_this::<LuaStash, _>(c, |_| ())?;
+        use crate::worldmap::symbols::{write_note, What};
+        let notes = with_this::<LuaStash, _>(c, |s| s.0.annotations.clone())?;
+        let map = c.arg(1);
+        for a in notes {
+            let what = match (a.symbol, a.text) {
+                (Some(id), _) => What::Stamp(id),
+                (None, Some(key)) => What::Text { text: key, translated: true, layer: "text-note".to_string() },
+                (None, None) => continue,
+            };
+            write_note(&map, what, (a.x, a.y), (a.anchor_x, a.anchor_y), a.rotation, [a.r, a.g, a.b]);
+        }
         Ok(0)
     });
 

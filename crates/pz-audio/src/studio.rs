@@ -65,6 +65,8 @@ pub struct Studio {
     listener: [[f32; 3]; 3],
     /// Global parameter values by parameter GUID.
     global_params: HashMap<Guid, f32>,
+    /// Level of each bus in the last block.
+    levels: HashMap<Guid, f32>,
     /// Runtime state of each bus effect (`None`: passes the signal through).
     dsps: HashMap<Guid, Option<Box<dyn crate::dsp::Dsp>>>,
     /// Loose sound files on FMOD core channels.
@@ -98,11 +100,29 @@ enum Start {
     },
 }
 
-struct SheetLoop {
+/// An instrument that plays while its conditions hold: on a parameter sheet,
+/// or on the timeline with conditions of its own.
+struct Trigger {
     instrument: Guid,
-    range: crate::bank::ParameterRange,
-    active: bool,
+    conditions: Vec<crate::bank::ParameterRange>,
+    /// Who plays now, by the number of its start.
+    playing: Option<u32>,
 }
+
+/// A playlist that goes on with another entry when one ends.
+struct Repeat {
+    serial: u32,
+    instrument: Guid,
+    left: i32,
+    /// Where its place on the timeline ends.
+    until: Option<u64>,
+}
+
+/// Frames a sound takes to leave when it is stopped: cut at once, it clicks.
+const CUT: usize = SAMPLE_RATE as usize / 200;
+const FADE: usize = SAMPLE_RATE as usize / 25;
+/// The same for music and other long sounds.
+const LONG_FADE: usize = SAMPLE_RATE as usize * 3 / 4;
 
 struct Voice {
     clip: Arc<Clip>,
@@ -114,8 +134,11 @@ struct Voice {
     loops_left: i32,
     loop_start: usize,
     loop_end: usize,
-    sheet_instrument: Option<Guid>,
+    /// The start it belongs to.
+    serial: u32,
     gain: f32,
+    /// Frames left of its way out, of how many.
+    leaving: Option<(usize, usize)>,
     /// Frames until the voice starts.
     delay: usize,
     /// Timeline frames left before the placement ends (async instruments ignore it).
@@ -200,8 +223,31 @@ impl Voice {
         }
     }
 
+    /// Goes silent within `frames`.
+    fn leave(&mut self, frames: usize) {
+        let audible = self.delay == 0 && self.clip.audio().is_some();
+        let left = self.leaving.map_or(frames, |(left, _)| left.min(frames));
+        self.leaving = Some(if audible { (left, self.leaving.map_or(frames, |l| l.1)) } else { (0, 1) });
+    }
+
+    /// [`Voice::play`], with its way out if it is leaving. `spare` is a
+    /// buffer of the block's size.
+    fn play_out(&mut self, buf: &mut [f32], spare: &mut Vec<f32>, streamed: &mut Vec<i16>) {
+        let Some((left, total)) = self.leaving else { return self.play(buf, streamed) };
+        if left == 0 { return; }
+        spare.clear();
+        spare.resize(buf.len(), 0.0);
+        self.play(spare, streamed);
+        for (i, (out, v)) in buf.chunks_exact_mut(2).zip(spare.chunks_exact(2)).enumerate().take(left) {
+            let gain = (left - i) as f32 / total as f32;
+            out[0] += v[0] * gain;
+            out[1] += v[1] * gain;
+        }
+        self.leaving = Some((left.saturating_sub(buf.len() / 2), total));
+    }
+
     fn finished(&self) -> bool {
-        self.pos >= self.clip.frames || self.remaining == Some(0)
+        self.leaving.is_some_and(|l| l.0 == 0) || self.pos >= self.clip.frames || self.remaining == Some(0)
             || self.clip.audio().is_some_and(<[i16]>::is_empty)
     }
 }
@@ -216,10 +262,20 @@ pub struct EventInstance {
     waited: u32,
     pub state: PlaybackState,
     voices: Vec<Voice>,
-    sheet_loops: Vec<SheetLoop>,
+    triggers: Vec<Trigger>,
+    repeats: Vec<Repeat>,
+    /// Number of the next start.
+    next_serial: u32,
+    /// The start in the parent this nested event belongs to.
+    parent_serial: u32,
+    /// Level of the last block, and of each of its buses.
+    last_gain: Option<f32>,
+    levels: HashMap<Guid, f32>,
     gain: f32,
     /// Timeline placements already triggered.
     triggered: Vec<bool>,
+    /// The start of each of them that is still playing.
+    placed: Vec<Option<u32>>,
     /// Those whose samples were asked for ahead of time.
     foreseen: Vec<bool>,
     /// Set for nested events: their output joins the parent's track.
@@ -255,6 +311,19 @@ pub struct EventInfo {
 
 pub type InstanceId = usize;
 
+impl EventInstance {
+    /// Stops it, what it plays on its way out.
+    fn end(&mut self, immediate: bool) {
+        self.state = PlaybackState::Stopped;
+        self.triggers.clear();
+        self.repeats.clear();
+        for v in &mut self.voices {
+            v.leave(if immediate { CUT } else if v.clip.long { LONG_FADE } else { FADE });
+        }
+        self.voices.retain(|v| !v.finished());
+    }
+}
+
 impl Studio {
     pub fn new(setups: SetupHeaders) -> Studio {
         Studio {
@@ -270,6 +339,7 @@ impl Studio {
             bus_buffers: HashMap::new(),
             listener: [[0.0; 3], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]],
             global_params: HashMap::new(),
+            levels: HashMap::new(),
             dsps: HashMap::new(),
             channels: Default::default(),
             strings: crate::strings::StringTable::default(),
@@ -329,15 +399,14 @@ impl Studio {
         })
     }
 
-    /// `EventInstance::stop`. Without modelled release envelopes both
-    /// modes stop at once.
-    pub fn stop(&mut self, id: InstanceId, _immediate: bool) {
+    /// `EventInstance::stop`. It counts as stopped at once; what it was
+    /// playing takes a moment to fade, longer when it may.
+    pub fn stop(&mut self, id: InstanceId, immediate: bool) {
         let mut stopped = HashSet::new();
         // Children are allocated after their parents.
         for (&key, instance) in self.instances.range_mut(id..) {
             if key == id || instance.parent.is_some_and(|p| stopped.contains(&p)) {
-                instance.state = PlaybackState::Stopped;
-                instance.voices.clear();
+                instance.end(immediate);
                 stopped.insert(key);
             }
         }
@@ -346,8 +415,7 @@ impl Studio {
     /// The core master channel group owns Studio events and loose channels.
     pub fn stop_all(&mut self) {
         for i in self.instances.values_mut() {
-            i.state = PlaybackState::Stopped;
-            i.voices.clear();
+            i.end(true);
         }
         self.channels.stop_all();
     }
@@ -737,9 +805,15 @@ impl Studio {
             waited: 0,
             state: PlaybackState::Stopped,
             voices: Vec::new(),
-            sheet_loops: Vec::new(),
+            triggers: Vec::new(),
+            repeats: Vec::new(),
+            next_serial: 0,
+            parent_serial: 0,
+            last_gain: None,
+            levels: HashMap::new(),
             gain: 1.0,
             triggered: vec![false; n],
+            placed: vec![None; n],
             foreseen: vec![false; n],
             parent: None,
             world_position: [0.0; 3],
@@ -767,7 +841,11 @@ impl Studio {
         i.waited = 0;
         i.foreseen.fill(false);
         i.triggered.fill(false);
-        i.sheet_loops.clear();
+        i.placed.fill(None);
+        i.triggers.clear();
+        i.repeats.clear();
+        i.last_gain = None;
+        i.levels.clear();
         i.dsps.clear();
         i.timeline_finished = false;
         i.start_delay = 0;
@@ -862,8 +940,25 @@ impl Studio {
         }
     }
 
-    /// Start a placement at its exact frame in the current device callback.
-    fn start_instrument(&mut self, inst: InstanceId, id: Guid, remaining: Option<usize>, block_offset: usize) {
+    /// Start a placement at its exact frame in the current block; returns the
+    /// number of this start.
+    fn start_instrument(&mut self, inst: InstanceId, id: Guid, remaining: Option<usize>, block_offset: usize) -> u32 {
+        let serial = {
+            let i = self.instances.get_mut(&inst).unwrap();
+            i.next_serial += 1;
+            i.next_serial
+        };
+        let loops = self.find_instrument(&id).filter(|(_, i)| matches!(i.kind, InstrumentKind::Multi { .. })).map_or(0, |(_, i)| i.base.loop_count);
+        if loops != 0 {
+            let i = self.instances.get_mut(&inst).unwrap();
+            let until = remaining.map(|n| i.position + n as u64);
+            i.repeats.push(Repeat { serial, instrument: id, left: loops, until });
+        }
+        self.start_as(serial, inst, id, remaining, block_offset);
+        serial
+    }
+
+    fn start_as(&mut self, serial: u32, inst: InstanceId, id: Guid, remaining: Option<usize>, block_offset: usize) {
         let mut v = Vec::new();
         self.instrument_voices(&id, 1.0, Guid::NULL, 0, 0.0, &mut v);
         let delay_frames = |ms: f32| block_offset.saturating_add((ms.max(0.0) * SAMPLE_RATE as f32 / 1000.0) as usize);
@@ -894,8 +989,9 @@ impl Studio {
                             loops_left: loop_count,
                             loop_start,
                             loop_end,
-                            sheet_instrument: None,
+                            serial,
                             gain,
+                            leaving: None,
                             delay,
                             remaining,
                         });
@@ -923,6 +1019,7 @@ impl Studio {
                     c.params = inherited;
                     c.parent = Some(inst);
                     c.parent_track = track;
+                    c.parent_serial = serial;
                     c.released = true;
                     c.gain = gain;
                     c.start_delay = delay_frames(delay_ms);
@@ -932,58 +1029,95 @@ impl Studio {
         }
     }
 
-    /// Trigger initial one-shots and retain the ranges controlling sustained waves.
-    fn start_parameter_sheets(&mut self, id: InstanceId, event: &Event, offset: usize) {
+    /// Where the event a (nested) one belongs to is, for the listener.
+    fn relative_of(&self, id: InstanceId) -> [f32; 3] {
         let mut root = id;
         while let Some(parent) = self.instances[&root].parent { root = parent; }
-        let relative = self.relative(self.instances[&root].world_position);
+        self.relative(self.instances[&root].world_position)
+    }
+
+    fn hold(&self, id: InstanceId, event: &Event, conditions: &[crate::bank::ParameterRange], relative: [f32; 3]) -> bool {
+        conditions.iter().all(|c| self.find_parameter(&c.parameter).is_none_or(|p| c.contains(self.parameter_value(id, p, event, relative))))
+    }
+
+    /// Trigger initial one-shots and retain what plays for as long as its
+    /// conditions hold.
+    fn start_parameter_sheets(&mut self, id: InstanceId, event: &Event, offset: usize) {
+        let relative = self.relative_of(id);
         for sheet_id in &event.parameter_sheets {
             let Some(sheet) = self.banks.iter().find_map(|b| b.model.parameter_sheets.get(sheet_id)) else { continue };
-            if sheet.instruments.is_empty() { continue; }
-            let Some(parameter) = self.find_parameter(&sheet.parameter) else { continue };
-            let value = self.parameter_value(id, parameter, event, relative);
             let mut sustained = Vec::new();
             let mut selected = Vec::new();
             for &key in &sheet.instruments {
                 let Some((_, instrument)) = self.find_instrument(&key) else { continue };
-                let Some(range) = instrument.base.parameter_range else { continue };
-                if range.parameter != parameter.id { continue; }
-                if instrument.base.loop_count < 0 && matches!(instrument.kind, InstrumentKind::Single { .. }) {
-                    sustained.push(SheetLoop { instrument: key, range, active: false });
-                } else if range.contains(value) {
+                let conditions = &instrument.base.conditions;
+                if !conditions.iter().any(|c| c.parameter == sheet.parameter) { continue; }
+                if instrument.base.loop_count < 0 || matches!(instrument.kind, InstrumentKind::Event { .. }) {
+                    sustained.push(Trigger { instrument: key, conditions: conditions.clone(), playing: None });
+                } else if self.hold(id, event, conditions, relative) {
                     selected.push(key);
                 }
             }
-            self.instances.get_mut(&id).unwrap().sheet_loops.extend(sustained);
+            self.instances.get_mut(&id).unwrap().triggers.extend(sustained);
             for key in selected {
                 self.start_instrument(id, key, None, offset);
             }
         }
     }
 
-    fn update_sheet_loops(&mut self, id: InstanceId, event: &Event, offset: usize) {
-        if self.instances[&id].sheet_loops.is_empty() { return; }
-        let mut root = id;
-        while let Some(parent) = self.instances[&root].parent { root = parent; }
-        let relative = self.relative(self.instances[&root].world_position);
-        let mut loops = std::mem::take(&mut self.instances.get_mut(&id).unwrap().sheet_loops);
-        for placement in &mut loops {
-            let Some(parameter) = self.find_parameter(&placement.range.parameter) else { continue };
-            let active = placement.range.contains(self.parameter_value(id, parameter, event, relative));
-            if active == placement.active { continue; }
-            placement.active = active;
-            if active {
-                let start = self.instances[&id].voices.len();
-                self.start_instrument(id, placement.instrument, None, offset);
-                for voice in &mut self.instances.get_mut(&id).unwrap().voices[start..] {
-                    voice.sheet_instrument = Some(placement.instrument);
+    /// Starts and stops what depends on the parameters.
+    fn update_triggers(&mut self, id: InstanceId, event: &Event, offset: usize) {
+        if self.instances[&id].triggers.is_empty() { return; }
+        let relative = self.relative_of(id);
+        let mut triggers = std::mem::take(&mut self.instances.get_mut(&id).unwrap().triggers);
+        for t in &mut triggers {
+            match (self.hold(id, event, &t.conditions, relative), t.playing) {
+                (true, None) => t.playing = Some(self.start_instrument(id, t.instrument, None, offset)),
+                (false, Some(serial)) => {
+                    self.stop_start(id, serial);
+                    t.playing = None;
                 }
-            } else {
-                self.instances.get_mut(&id).unwrap().voices.retain(|voice|
-                    voice.sheet_instrument != Some(placement.instrument));
+                _ => {}
             }
         }
-        self.instances.get_mut(&id).unwrap().sheet_loops = loops;
+        self.instances.get_mut(&id).unwrap().triggers = triggers;
+    }
+
+    /// Stops what one start of an instrument still plays.
+    fn stop_start(&mut self, id: InstanceId, serial: u32) {
+        let i = self.instances.get_mut(&id).unwrap();
+        i.repeats.retain(|r| r.serial != serial);
+        for v in i.voices.iter_mut().filter(|v| v.serial == serial) {
+            v.leave(if v.clip.long { LONG_FADE } else { FADE });
+        }
+        i.voices.retain(|v| !v.finished());
+        let children: Vec<InstanceId> = self.instances.range(id + 1..)
+            .filter(|(_, c)| c.parent == Some(id) && c.parent_serial == serial && c.state != PlaybackState::Stopped)
+            .map(|(&k, _)| k).collect();
+        for child in children { self.stop(child, false); }
+    }
+
+    /// Goes on with the playlists whose entry has ended.
+    fn follow_repeats(&mut self, id: InstanceId) {
+        if self.instances[&id].repeats.is_empty() { return; }
+        let mut repeats = std::mem::take(&mut self.instances.get_mut(&id).unwrap().repeats);
+        repeats.retain_mut(|r| {
+            let i = &self.instances[&id];
+            let busy = i.voices.iter().any(|v| v.serial == r.serial)
+                || self.instances.range(id + 1..).any(|(_, c)| c.parent == Some(id) && c.parent_serial == r.serial && c.state != PlaybackState::Stopped);
+            if busy { return true; }
+            let left = r.until.map(|end| end.saturating_sub(i.position) as usize);
+            if r.left == 0 || left == Some(0) { return false; }
+            if r.left > 0 { r.left -= 1; }
+            self.start_as(r.serial, id, r.instrument, left, 0);
+            // One that gives nothing would be asked again for ever.
+            let i = &self.instances[&id];
+            i.voices.iter().any(|v| v.serial == r.serial)
+                || self.instances.range(id + 1..).any(|(_, c)| c.parent == Some(id) && c.parent_serial == r.serial)
+        });
+        let i = self.instances.get_mut(&id).unwrap();
+        repeats.append(&mut i.repeats);
+        i.repeats = repeats;
     }
 
     fn find_bus(&self, id: &Guid) -> Option<&(BusKind, crate::bank::Bus)> {
@@ -1089,7 +1223,8 @@ impl Studio {
             .automated(&bus.id, crate::bank::property::VOLUME, &inputs)
             .unwrap_or(bus.body.volume_db);
         let v = db_to_gain(vol) * self.controlled_gain(bus);
-        buf.iter_mut().for_each(|s| *s *= v);
+        let from = self.instances.get_mut(&id).unwrap().levels.insert(bus.id, v).unwrap_or(v);
+        crate::dsp::ramp(buf, 2, [from; 2], [v; 2]);
     }
 
     /// Number of buses between `id` and the root master bus.
@@ -1149,22 +1284,39 @@ impl Studio {
                     d.process(&mut buf, 2);
                 }
             }
-            let v = db_to_gain(bus.body.volume_db) * self.controlled_gain(&bus);
-            if bus.output.target == Guid::NULL {
-                for (o, s) in out.iter_mut().zip(&buf) {
-                    *o += s * v * self.channels.master_volume.unwrap_or(1.0);
-                }
+            let mut v = db_to_gain(bus.body.volume_db) * self.controlled_gain(&bus);
+            let root = bus.output.target == Guid::NULL;
+            if root { v *= self.channels.master_volume.unwrap_or(1.0); }
+            let from = self.levels.insert(g, v).unwrap_or(v);
+            crate::dsp::ramp(&mut buf, 2, [from; 2], [v; 2]);
+            let dst = if root {
+                &mut *out
             } else {
-                let dst = self
-                    .bus_buffers
-                    .entry(bus.output.target)
-                    .or_insert_with(|| vec![0.0; buf.len()]);
-                for (o, s) in dst.iter_mut().zip(&buf) {
-                    *o += s * v;
-                }
-            }
+                self.bus_buffers.entry(bus.output.target).or_insert_with(|| vec![0.0; buf.len()])
+            };
+            for (o, s) in dst.iter_mut().zip(&buf) { *o += s; }
         }
         self.bus_buffers.clear();
+    }
+
+    /// The loop regions of the timeline: at the end of one, back to its start.
+    fn follow_loop_region(&mut self, id: InstanceId, event: &Event, before: u64) {
+        let bank = self.instances[&id].bank;
+        let Some(t) = self.banks[bank].model.timelines.get(&event.timeline) else { return };
+        let pos = self.instances[&id].position;
+        // The innermost of those that end here.
+        let Some((start, end)) = t.markers.iter().filter(|m| m.length >= SAMPLE_RATE / 20)
+            .map(|m| (u64::from(m.position), u64::from(m.position) + u64::from(m.length)))
+            .filter(|&(_, end)| (end..end + before).contains(&pos))
+            .max_by_key(|r| r.0) else { return };
+        let inside: Vec<usize> = t.instruments.iter().chain(&t.instruments_2).enumerate()
+            .filter(|(_, p)| (start..end).contains(&u64::from(p.start))).map(|(k, _)| k).collect();
+        for k in inside {
+            if let Some(serial) = self.instances[&id].placed[k] { self.stop_start(id, serial); }
+            let i = self.instances.get_mut(&id).unwrap();
+            (i.placed[k], i.triggered[k], i.foreseen[k]) = (None, false, false);
+        }
+        self.instances.get_mut(&id).unwrap().position = start + (pos - end) % (end - start);
     }
 
     /// Playing instances that stand still in this block: those of a paused
@@ -1196,9 +1348,20 @@ impl Studio {
         let held = self.held_instances();
         let mut scratch = vec![0f32; out.len()];
         let mut event_tracks: BTreeMap<InstanceId, HashMap<Guid, Vec<f32>>> = BTreeMap::new();
+        let (mut spare, mut streamed) = (Vec::new(), Vec::new());
         let mut cursor = 0;
         while let Some((&id, instance)) = self.instances.range(cursor..).next() {
             cursor = id + 1;
+            if instance.state != PlaybackState::Playing && !instance.voices.is_empty() {
+                // Stopped: only its way out is left.
+                let inst = self.instances.get_mut(&id).unwrap();
+                for v in &mut inst.voices {
+                    let buf = event_tracks.entry(id).or_default().entry(v.track).or_insert_with(|| vec![0.0; out.len()]);
+                    v.play_out(buf, &mut spare, &mut streamed);
+                }
+                inst.voices.retain(|v| !v.finished());
+                continue;
+            }
             if instance.state != PlaybackState::Playing || instance.timeline_finished || held.contains(&id) {
                 continue;
             }
@@ -1221,7 +1384,7 @@ impl Studio {
                 }
                 self.start_parameter_sheets(id, &event, leading_silence);
             }
-            self.update_sheet_loops(id, &event, leading_silence);
+            self.update_triggers(id, &event, leading_silence);
             // Timeline triggers within this block.
             if let Some(t) = self.banks[bank]
                 .model
@@ -1242,38 +1405,59 @@ impl Studio {
                         }
                     }
                 }
+                let relative = self.relative_of(id);
                 for (k, p) in t.instruments.iter().chain(&t.instruments_2).enumerate() {
-                    if self.instances[&id].triggered[k] { continue; }
+                    let conditions = self.find_instrument(&p.instrument).map(|(_, i)| i.base.conditions.clone()).unwrap_or_default();
+                    if self.instances[&id].triggered[k] {
+                        // One with conditions of its own stops with them.
+                        let playing = self.instances[&id].placed[k];
+                        if let (Some(serial), false) = (playing, conditions.is_empty()) {
+                            if pos >= u64::from(p.start) + u64::from(p.length) {
+                                self.instances.get_mut(&id).unwrap().placed[k] = None;
+                            } else if !self.hold(id, &event, &conditions, relative) {
+                                self.stop_start(id, serial);
+                                let i = self.instances.get_mut(&id).unwrap();
+                                (i.placed[k], i.triggered[k]) = (None, false);
+                            }
+                        }
+                        continue;
+                    }
                     if self.samples.in_background() && !self.instances[&id].foreseen[k]
                         && u64::from(p.start) < pos + active_frames as u64 + u64::from(FORESEEN) {
                         self.instances.get_mut(&id).unwrap().foreseen[k] = true;
                         self.foresee_instrument(&p.instrument, 0, &mut Vec::new());
                     }
-                    if (p.start as u64) < pos + active_frames as u64 {
-                        self.instances.get_mut(&id).unwrap().triggered[k] = true;
-                        let offset = (p.start as u64).saturating_sub(pos) as usize;
-                        self.start_instrument(id, p.instrument, Some(p.length as usize), leading_silence + offset);
+                    if u64::from(p.start) < pos + active_frames as u64 {
+                        let late = pos.saturating_sub(u64::from(p.start)) as usize;
+                        if !self.hold(id, &event, &conditions, relative) || (!conditions.is_empty() && late > 0 && late >= p.length as usize) { continue; }
+                        let length = if conditions.is_empty() { p.length as usize } else { p.length as usize - late };
+                        let offset = u64::from(p.start).saturating_sub(pos) as usize;
+                        let serial = self.start_instrument(id, p.instrument, Some(length), leading_silence + offset);
+                        let i = self.instances.get_mut(&id).unwrap();
+                        (i.triggered[k], i.placed[k]) = (true, Some(serial));
                     }
                 }
             }
             let inst = self.instances.get_mut(&id).unwrap();
-            let mut streamed = Vec::new();
             for v in &mut inst.voices {
                 let buf = event_tracks.entry(id).or_default()
                     .entry(v.track)
                     .or_insert_with(|| vec![0.0; out.len()]);
-                v.play(buf, &mut streamed);
+                v.play_out(buf, &mut spare, &mut streamed);
             }
             inst.voices.retain(|v| !v.finished());
             inst.position += active_frames as u64;
+            self.follow_loop_region(id, &event, active_frames as u64);
+            self.follow_repeats(id);
+            let inst = self.instances.get_mut(&id).unwrap();
             let end = self.banks[bank]
                 .model
                 .timelines
                 .get(&event.timeline)
                 .map_or(0, |t| t.end() as u64);
             // A persistent parameter event can start another layer after silence.
-            let waiting_for_parameter = event.flags & 2 != 0 && !inst.sheet_loops.is_empty();
-            if inst.voices.is_empty() && inst.position >= end && !waiting_for_parameter {
+            let waiting_for_parameter = event.flags & 2 != 0 && !inst.triggers.is_empty();
+            if inst.voices.is_empty() && inst.repeats.is_empty() && inst.position >= end && !waiting_for_parameter {
                 inst.timeline_finished = true;
             }
         }
@@ -1296,7 +1480,9 @@ impl Studio {
             } else {
                 self.bus_buffers.entry(event.input_bus).or_insert_with(|| vec![0.0; out.len()])
             };
-            for (o, s) in dst.iter_mut().zip(&scratch) { *o += s * gain; }
+            let from = self.instances.get_mut(&id).unwrap().last_gain.replace(gain).unwrap_or(gain);
+            crate::dsp::ramp(&mut scratch, 2, [from; 2], [gain; 2]);
+            for (o, s) in dst.iter_mut().zip(&scratch) { *o += s; }
         }
         // A parent remains playing until its last nested event finishes.
         let mut playing_parents = HashSet::new();
@@ -1306,7 +1492,7 @@ impl Studio {
                 if let Some(parent) = i.parent { playing_parents.insert(parent); }
             }
         }
-        self.instances.retain(|_, i| !(i.released && i.state == PlaybackState::Stopped));
+        self.instances.retain(|_, i| !(i.released && i.state == PlaybackState::Stopped && i.voices.is_empty()));
         self.process_buses(out);
         let mut channels = std::mem::take(&mut self.channels);
         channels.mix(out, |p| self.relative(p));
@@ -1320,6 +1506,60 @@ impl Studio {
 }
 
 impl Studio {
+    /// How an event is put together, line by line, for the log: a sound that
+    /// does not play as it should is only understood with its bank at hand.
+    pub fn describe_event(&self, path: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(event) = self.event_by_path(path) { self.describe(event, 0, &mut out); }
+        out
+    }
+
+    fn describe(&self, id: Guid, depth: usize, out: &mut Vec<String>) {
+        if depth > 8 || out.len() > 120 { return; }
+        let Some((bank, event)) = self.banks.iter().enumerate().find_map(|(b, bank)| Some((b, bank.model.events.get(&id)?))) else { return };
+        let pad = " ".repeat(depth);
+        let name = |g: &Guid| self.find_parameter(g).map_or_else(|| "?".to_string(), |p| p.name.clone());
+        let mut line = |text: String| out.push(format!("{pad}{text}"));
+        line(format!("event flags {} sheets {} direct {}", event.flags, event.parameter_sheets.len(), event.instruments.len()));
+        let mut nested = Vec::new();
+        let mut one = |g: &Guid, place: String, out: &mut dyn FnMut(String)| {
+            let Some((_, i)) = self.find_instrument(g) else { return out(format!(" {place} unknown instrument")) };
+            let kind = match &i.kind {
+                InstrumentKind::Event { event, .. } => { nested.push(*event); "event".to_string() }
+                InstrumentKind::Multi { playlist } => format!("multi of {}", playlist.entries.len()),
+                InstrumentKind::Scatterer { playlist, .. } => format!("scatterer of {}", playlist.entries.len()),
+                other => format!("{other:?}").split(' ').next().unwrap_or("?").to_lowercase(),
+            };
+            let when: Vec<String> = i.base.conditions.iter().map(|c| format!("{} {}..{}", name(&c.parameter), c.min, c.max)).collect();
+            out(format!(" {place} {kind} loop {} when [{}]{}", i.base.loop_count, when.join(", "), if i.base.conditions_known { "" } else { " +?" }));
+        };
+        for sheet in event.parameter_sheets.iter().filter_map(|s| self.banks.iter().find_map(|b| b.model.parameter_sheets.get(s))) {
+            line(format!("sheet of {}", name(&sheet.parameter)));
+            for g in &sheet.instruments { one(g, "-".into(), &mut line); }
+        }
+        for g in &event.instruments { one(g, "direct".into(), &mut line); }
+        if let Some(t) = self.banks[bank].model.timelines.get(&event.timeline) {
+            for p in t.instruments.iter().chain(&t.instruments_2) { one(&p.instrument, format!("at {}+{}", p.start, p.length), &mut line); }
+            for m in &t.markers { line(format!(" marker {}+{}", m.position, m.length)); }
+        }
+        nested.sort_unstable();
+        nested.dedup();
+        for event in nested { self.describe(event, depth + 1, out); }
+    }
+
+    /// What plays now: events, voices.
+    pub fn playing(&self) -> (usize, usize) {
+        let events = self.instances.values().filter(|i| i.state == PlaybackState::Playing).count();
+        (events, self.instances.values().map(|i| i.voices.len()).sum())
+    }
+
+    /// The kinds of objects in the banks that are not read.
+    pub fn unread(&self) -> std::collections::BTreeMap<String, usize> {
+        let mut all = std::collections::BTreeMap::new();
+        for (kind, n) in self.banks.iter().flat_map(|b| &b.model.unread) { *all.entry(kind.clone()).or_default() += n; }
+        all
+    }
+
     #[doc(hidden)]
     pub fn debug_instance(&self, id: InstanceId) -> String {
         let Some(i) = self.instances.get(&id) else { return "released".into() };
@@ -1590,5 +1830,158 @@ mod lifetime_tests {
         studio.release(next);
         studio.mix(&mut block);
         assert!(studio.instances.is_empty());
+    }
+}
+
+/// Events made here, for what the game's music asks of a parameter sheet and
+/// a timeline.
+#[cfg(test)]
+mod music_tests {
+    use super::*;
+    use crate::bank::{Bus, BusBody, BusKind, Instrument, InstrumentBase, Marker, Output, Parameter, ParameterRange, ParameterSheet, Placement, Playlist, Timeline, Waveform};
+
+    fn g(n: u32) -> Guid {
+        Guid::parse(&format!("{n:08x}-0000-0000-0000-000000000000")).unwrap()
+    }
+
+    const STATE: u32 = 1;
+    const DANGER: u32 = 2;
+    const SHEET: u32 = 3;
+    const LINE: u32 = 4;
+    const OUT: u32 = 5000;
+
+    fn instrument(id: u32, loops: i32, kind: InstrumentKind, when: &[(u32, f32, f32)]) -> (Guid, Instrument) {
+        let conditions = when.iter().map(|&(p, min, max)| ParameterRange::closed(g(p), min, max)).collect();
+        let base = InstrumentBase {
+            owner: Guid::NULL, volume_db: 0.0, unknown_14: 0.0, loop_count: loops, unknown_1c: 0, unknown_20: 0.0, probability: 100.0,
+            delay_min: 0.0, delay_max: 0.0, max_voices: 0, conditions, conditions_known: true, output: None, raw: vec![],
+        };
+        (g(id), Instrument { id: g(id), base, kind })
+    }
+
+    fn wave(id: u32, sample: u32, loops: i32, when: &[(u32, f32, f32)]) -> (Guid, Instrument) {
+        instrument(id, loops, InstrumentKind::Single { waveform: g(1000 + sample) }, when)
+    }
+
+    fn event(id: u32, flags: u32, sheets: &[u32], timeline: u32) -> (Guid, Event) {
+        (g(id), Event {
+            id: g(id), parent: Guid::NULL, timeline: g(timeline), input_bus: g(OUT), master_bus: g(9000 + id), max_instances: 0,
+            unknown_54: 0, unknown_58: 0, unknown_5c: 0, parameter_sheets: sheets.iter().map(|&s| g(s)).collect(), unknown_words: [0; 4],
+            flags, tracks: vec![], parameter_ids: vec![], instruments: vec![], min_distance: 0.0, max_distance: 0.0,
+        })
+    }
+
+    /// A studio whose samples hold 1000, 2000, ... (100, 200, ... times 10),
+    /// each `frames` long.
+    fn studio(name: &str, frames: usize, model: BankModel) -> Studio {
+        let mut studio = Studio::new(SetupHeaders::default());
+        let samples: Vec<(i16, usize)> = (1..=4).map(|n| (n * 1000, frames)).collect();
+        let mut model = model;
+        let output = Output { target: Guid::NULL, speaker_mode: 0, unknown: 0 };
+        model.buses.insert(g(OUT), (BusKind::Group, Bus { id: g(OUT), output, body: BusBody::default() }));
+        for n in 0..4 { model.waveforms.insert(g(1000 + n), Waveform { id: g(1000 + n), subsound: n, flags: 0 }); }
+        for (id, name) in [(STATE, "MusicState"), (DANGER, "Danger")] {
+            model.parameters.insert(g(id), Parameter {
+                id: g(id), flags: Parameter::GLOBAL, kind: 0, name: name.into(), minimum: 0.0, maximum: 10.0, default: 0.0, unknown: 0.0, labels: vec![],
+            });
+        }
+        studio.banks.push(LoadedBank { file: crate::samples::tests::steady_bank(name, &samples), model });
+        studio
+    }
+
+    /// The level of the last frame of so many blocks, in the samples' units.
+    fn level(studio: &mut Studio, id: InstanceId, blocks: usize) -> f32 {
+        let _ = id;
+        let mut block = vec![0.0; 2048];
+        for _ in 0..blocks {
+            block.fill(0.0);
+            studio.mix(&mut block);
+        }
+        (block[2046] * 32768.0).round()
+    }
+
+    #[test]
+    fn the_music_follows_the_state_of_the_game() {
+        let mut model = BankModel::default();
+        model.events.extend([event(10, 2, &[SHEET], LINE), event(11, 2, &[], 5)]);
+        model.instruments.extend([
+            // The menu: a list that goes on. Loading: one that does. The game: an event of its own.
+            instrument(20, -1, InstrumentKind::Multi { playlist: Playlist { mode: 0, unknown: 0, entries: vec![(g(30), 1.0)] } }, &[(STATE, 0.0, 0.0)]),
+            wave(21, 1, -1, &[(STATE, 1.0, 1.0)]),
+            instrument(22, 0, InstrumentKind::Event { event: g(11), raw: vec![] }, &[(STATE, 2.0, 2.0), (DANGER, 0.0, 5.0)]),
+            wave(30, 0, 0, &[]),
+            wave(31, 2, -1, &[]),
+        ]);
+        model.parameter_sheets.insert(g(SHEET), ParameterSheet { id: g(SHEET), parameter: g(STATE), instruments: vec![g(20), g(21), g(22)], unknown: 0 });
+        model.timelines.insert(g(5), Timeline {
+            id: g(5), instruments: vec![Placement { instrument: g(31), start: 0, length: 1 << 30 }], instruments_2: vec![], unknown_c: vec![], markers: vec![], unknown_e: vec![],
+        });
+        let mut s = studio("state", 3000, model);
+        let id = s.create_instance(g(10)).unwrap();
+        s.start(id);
+        let menu = level(&mut s, id, 2);
+        assert_eq!(menu, 1000.0);
+        // Longer than the sample: the list went on.
+        assert_eq!(level(&mut s, id, 20), menu);
+        assert_eq!(s.state(id), PlaybackState::Playing);
+        s.set_global_parameter("MusicState", 1.0);
+        // The old one leaves, the new one stays alone.
+        assert_eq!(level(&mut s, id, 6), 2.0 * menu);
+        s.set_global_parameter("MusicState", 2.0);
+        assert_eq!(level(&mut s, id, 6), 3.0 * menu);
+        // Both conditions of the last one must hold.
+        s.set_global_parameter("Danger", 8.0);
+        assert_eq!(level(&mut s, id, 6), 0.0);
+        s.set_global_parameter("Danger", 0.0);
+        assert_eq!(level(&mut s, id, 6), 3.0 * menu);
+        // Not where one entry ends: the next starts with the block after.
+        s.set_global_parameter("MusicState", 0.0);
+        assert_eq!(level(&mut s, id, 5), menu);
+        s.stop(id, false);
+        assert_eq!((s.state(id), level(&mut s, id, 6)), (PlaybackState::Stopped, 0.0));
+    }
+
+    #[test]
+    fn a_change_of_music_does_not_click() {
+        let mut model = BankModel::default();
+        model.events.extend([event(10, 2, &[SHEET], LINE)]);
+        model.instruments.extend([wave(20, 3, -1, &[(STATE, 0.0, 0.0)])]);
+        model.parameter_sheets.insert(g(SHEET), ParameterSheet { id: g(SHEET), parameter: g(STATE), instruments: vec![g(20)], unknown: 0 });
+        let mut s = studio("click", 3000, model);
+        let id = s.create_instance(g(10)).unwrap();
+        s.start(id);
+        let top = level(&mut s, id, 2) / 32768.0;
+        assert!(top > 0.1);
+        s.set_global_parameter("MusicState", 1.0);
+        let mut heard = vec![0.0; 8192];
+        s.mix(&mut heard);
+        let steps = heard.chunks_exact(2).map(|f| f[0]).collect::<Vec<_>>();
+        assert!(steps.windows(2).all(|w| (w[1] - w[0]).abs() < top / 1000.0 + 1e-6));
+        assert_eq!(*steps.last().unwrap(), 0.0);
+    }
+
+    #[test]
+    fn layers_of_a_timeline_sound_only_when_they_should_and_its_region_repeats() {
+        let mut model = BankModel::default();
+        model.events.extend([event(10, 0, &[], LINE)]);
+        model.instruments.extend([wave(20, 0, -1, &[]), wave(21, 1, -1, &[(DANGER, 5.0, 10.0)]), wave(22, 3, -1, &[])]);
+        let at = |n: u32, start: u32, length: u32| Placement { instrument: g(n), start, length };
+        model.timelines.insert(g(LINE), Timeline {
+            id: g(LINE), instruments: vec![at(22, 0, 4096), at(20, 4096, 8192), at(21, 4096, 8192)], instruments_2: vec![], unknown_c: vec![],
+            markers: vec![Marker { id: g(50), position: 4096, name: String::new(), length: 8192 }], unknown_e: vec![],
+        });
+        let mut s = studio("region", 3000, model);
+        let id = s.create_instance(g(10)).unwrap();
+        s.start(id);
+        let intro = level(&mut s, id, 2);
+        let calm = level(&mut s, id, 6);
+        assert_eq!((calm, intro), (1000.0, 4000.0));
+        // Long past the end of the region.
+        assert_eq!(level(&mut s, id, 53), calm);
+        assert_eq!(s.state(id), PlaybackState::Playing);
+        s.set_global_parameter("Danger", 7.0);
+        assert_eq!(level(&mut s, id, 6), 3.0 * calm);
+        s.set_global_parameter("Danger", 0.0);
+        assert_eq!(level(&mut s, id, 6), calm);
     }
 }

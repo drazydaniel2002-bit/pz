@@ -599,6 +599,31 @@ pub(super) fn register(b: &ClassBuilder) {
             Ok(())
         })
     });
+    // `connectedWithFloor()`: a square on the ground, or next to one that
+    // has a floor.
+    get(b, "connectedWithFloor", |c| {
+        let (x, y, z) = self_square(c)?;
+        if z == 0 {
+            return Ok(true.into());
+        }
+        let sprites = crate::bind_sprites::manager()?;
+        let sprites = sprites.try_borrow().map_err(|_| crate::bind_world_object::borrowed("IsoSpriteManager"))?;
+        let solid = sprites.tables.flag.solidfloor;
+        cell(|cell| {
+            let floor = |(dx, dy): (i32, i32)| {
+                cell.get_grid_square(x + dx, y + dy, z).is_some_and(|s| s.borrow().has(solid))
+            };
+            Ok([(0, -1), (-1, 0), (0, 1), (1, 0)].into_iter().any(floor).into())
+        })
+    });
+    // The water's shape and what is drawn of the square follow from its
+    // objects each time they change.
+    for name in ["clearWater", "setSquareChanged"] {
+        void(b, name, |c| {
+            self_square(c)?;
+            Ok(())
+        });
+    }
     for name in ["RecalcAllWithNeighboursMineOnly", "RecalcPropertiesIfNeeded"] {
         void(b, name, |c| {
             let pos = self_square(c)?;

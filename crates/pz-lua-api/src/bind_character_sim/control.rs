@@ -357,10 +357,11 @@ pub(super) fn register(b: &ClassBuilder) {
 /// nothing and the getters answer false.
 fn register_input_component(b: &ClassBuilder) {
     type Field = fn(&mut pz_characters::character::player::CharacterInput) -> &mut bool;
-    let fields: [(&str, &str, Field); 5] = [
+    let fields: [(&str, &str, Field); 6] = [
         ("setIgnoreInputsForDirection", "isIgnoreInputsForDirection", |i| &mut i.ignore_inputs_for_direction),
         ("setJoypadIgnoreAim", "isJoypadIgnoreAim", |i| &mut i.joypad_ignore_aim),
         ("setJoypadIgnoreAimUntilCentered", "isJoypadIgnoreAimUntilCentered", |i| &mut i.joypad_ignore_aim_until_centered),
+        ("setIgnoreAimingInput", "isIgnoreAimingInput", |i| &mut i.ignore_aiming_input),
         ("setAllowSprint", "isAllowSprint", |i| &mut i.allow_sprint),
         ("setAllowRun", "isAllowRun", |i| &mut i.allow_run),
     ];

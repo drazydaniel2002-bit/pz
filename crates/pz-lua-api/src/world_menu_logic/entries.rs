@@ -5,9 +5,9 @@
 
 use pz_kahlua::{LuaResult, TableRef, Value};
 
-use super::helpers::{self, is_empty_menu, joypad_state, set_tool_tip, sub_menu};
+use super::helpers::{self, is_empty_menu, joypad_state, sub_menu};
+use super::objects::Menu;
 use super::{contains_value, table_at, Cx};
-use crate::bind_world_object::unsupported;
 
 pub(super) struct Args {
     pub fetch: TableRef,
@@ -17,10 +17,6 @@ pub(super) struct Args {
     pub x: i32,
     pub y: i32,
     pub test: bool,
-}
-
-fn todo(name: &str) -> pz_kahlua::LuaError {
-    unsupported(format!("ISWorldObjectContextMenuLogic.{name}"))
 }
 
 pub(super) fn create_menu_entries(cx: &mut Cx<'_>, a: &Args) -> LuaResult<bool> {
@@ -56,9 +52,6 @@ pub(super) fn create_menu_entries(cx: &mut Cx<'_>, a: &Args) -> LuaResult<bool> 
         cx.lua_class("ISWorldObjectContextMenu", "addTileDebugInfo", Value::Nil, &[context.clone(), Value::Table(fetch.clone())]);
     }
     let clicked_square = fetch.get_str("clickedSquare");
-    if report && (cx.core_debug()? || unstable_script_name_spam(cx)?) {
-        return Err(todo("createMenuEntries (context menu report options)"));
-    }
     let all_objects = helpers::get_all_objects(cx, &a.worldobjects)?;
     let copy = TableRef::new();
     for (k, v) in a.worldobjects.entries() {
@@ -73,7 +66,19 @@ pub(super) fn create_menu_entries(cx: &mut Cx<'_>, a: &Args) -> LuaResult<bool> 
     copy.wipe();
 
     let allow_interact = matches!(fetch.get_str("safehouseAllowInteract"), Value::Bool(true));
-    if allow_interact && interact_entries(cx, a, &context, &player_obj, &inventory, &pane_menu, &all_objects, &clicked_square)? {
+    let tool = |cx: &mut Cx<'_>, tag: &'static str| -> LuaResult<bool> {
+        Ok(!cx.first_recurse(&inventory, move |cx, i| cx.not_broken_with_tag(i, tag))?.is_nil())
+    };
+    let m = Menu {
+        a,
+        context: context.clone(),
+        player_obj: player_obj.clone(),
+        inventory: inventory.clone(),
+        worldobjects: wo.clone(),
+        has_hammer: tool(cx, "HAMMER")?,
+        has_remove_barricade: tool(cx, "REMOVE_BARRICADE")?,
+    };
+    if allow_interact && interact_entries(cx, &m, &pane_menu, &all_objects, &clicked_square)? {
         return Ok(true);
     }
 
@@ -161,10 +166,10 @@ pub(super) fn create_menu_entries(cx: &mut Cx<'_>, a: &Args) -> LuaResult<bool> 
         }
         let graves = fetch.get_str("graves");
         if !shovel.is_nil() {
-            return Err(todo("doShovelAndRackMenu"));
+            cx.part("shovel", |cx| m.shovel(cx, &shovel));
         }
         if !graves.is_nil() {
-            return Err(todo("isGraveFullOfCorpses / doBuryCorpseMenu"));
+            cx.part("grave", |cx| m.grave(cx, &shovel));
         }
         if !dung.is_nil() && cx.call(&player_obj, "getVehicle", &[])?.is_nil() && !dung.raw_equals(&shovel) {
             let text = cx.text("ContextMenu_Rake")?;
@@ -174,14 +179,14 @@ pub(super) fn create_menu_entries(cx: &mut Cx<'_>, a: &Args) -> LuaResult<bool> 
             let f = cx.func("ISWorldObjectContextMenu.onRakeDung");
             cx.option(&sub, "addGetUpOption", text, player_obj.clone(), f, &[dung])?;
         }
-        helpers::do_gardening_submenu(cx, &context, &a.worldobjects, &player_obj, fetch, test)?;
+        cx.part("gardening", |cx| helpers::do_gardening_submenu(cx, &context, &a.worldobjects, &player_obj, fetch, test));
         cx.lua_class(
             "ISDisassembleMenu",
             "createMenu",
             Value::Table(all_objects.clone()),
             &[context.clone(), player_obj.clone()],
         );
-        helpers::do_destroy_menu(cx, &a.worldobjects, &inventory, &context, &player_obj)?;
+        cx.part("destroy", |cx| helpers::do_destroy_menu(cx, &a.worldobjects, &inventory, &context, &player_obj));
     }
     if cx.call(&player_obj, "getVehicle", &[])?.is_nil()
         && !cx.is(&player_obj, "isSitOnGround", &[])?
@@ -206,26 +211,29 @@ pub(super) fn create_menu_entries(cx: &mut Cx<'_>, a: &Args) -> LuaResult<bool> 
 }
 
 /// The block of `createMenuEntries` that runs when the safehouse allows
-/// interaction (bytecode 514 to 2847). True means "return true".
-#[allow(clippy::too_many_arguments)]
+/// interaction. True means "return true".
 fn interact_entries(
     cx: &mut Cx<'_>,
-    a: &Args,
-    context: &Value,
-    player_obj: &Value,
-    inventory: &Value,
+    m: &Menu<'_>,
     pane_menu: &TableRef,
     all_objects: &TableRef,
     clicked_square: &Value,
 ) -> LuaResult<bool> {
+    let a = m.a;
     let fetch = &a.fetch;
     let test = a.test;
     let player = a.player;
-    let wo = Value::Table(a.worldobjects.clone());
-    let context_table = Value::Table(a.context.clone());
+    let (context, player_obj, inventory) = (&m.context, &m.player_obj, &m.inventory);
+    let wo = m.worldobjects.clone();
+    let on_foot = cx.call(player_obj, "getVehicle", &[])?.is_nil();
+    let has = |key: &str| !fetch.get_str(key).is_nil();
+    // A test call only asks whether there is something to do here.
+    if test {
+        return Ok(true);
+    }
 
-    if !fetch.get_str("firetile").is_nil() && !fetch.get_str("extinguisher").is_nil() {
-        return Err(todo("doExtinguishFireMenu"));
+    if has("firetile") && has("extinguisher") {
+        cx.part("fire", |cx| m.put_out_fire(cx));
     }
     let primary = cx.call(player_obj, "getPrimaryHandItem", &[])?;
     if !primary.is_nil() && cx.is(&primary, "isForceDropHeavyItem", &[])? {
@@ -236,51 +244,20 @@ fn interact_entries(
         let on_unequip = pane_menu.get_str("onUnEquip");
         cx.option(context, "addOption", text, Value::Table(items), on_unequip, &[Value::Num(player)])?;
     }
-    helpers::handle_interaction(cx, a.x, a.y, test, context, &a.worldobjects, player_obj)?;
-    if helpers::handle_grab_world_item(cx, fetch, a.x, a.y, test, context, &a.worldobjects, player_obj, inventory)? {
-        return Ok(true);
-    }
+    cx.part("radio", |cx| helpers::handle_interaction(cx, m, a.x, a.y, test, &a.worldobjects, player_obj));
+    cx.part("grab", |cx| helpers::handle_grab_world_item(cx, m, a.x, a.y, test, &a.worldobjects));
     let body = fetch.get_str("body");
-    if !body.is_nil() && !cx.is(&body, "isAnimal", &[])? && cx.call(player_obj, "getVehicle", &[])?.is_nil() {
-        return Err(todo("doBurnBodyMenu"));
-    }
-    if !joypad_state(cx, player).is_nil()
-        && !cx.call(player_obj, "getCurrentSquare", &[])?.is_nil()
-        && !fetch.get_str("window").is_nil()
-        && !fetch.get_str("thumpableWindow").is_nil()
-    {
-        return Err(todo("getBestWindowFrame"));
-    }
-    let has_hammer = !cx
-        .first_recurse(inventory, |cx, i| {
-            let tag = cx.item_tag("HAMMER");
-            Ok(cx.is(i, "hasTag", &[tag])? && !cx.is(i, "isBroken", &[])?)
-        })?
-        .is_nil();
-    let has_remove_barricade = !cx
-        .first_recurse(inventory, |cx, i| {
-            let tag = cx.item_tag("REMOVE_BARRICADE");
-            Ok(cx.is(i, "hasTag", &[tag])? && !cx.is(i, "isBroken", &[])?)
-        })?
-        .is_nil();
-    let _ = (has_hammer, has_remove_barricade);
-    if helpers::do_thumpable_window_frame_menu(cx, fetch)? {
-        return Ok(true);
+    if on_foot && !body.is_nil() && !cx.is(&body, "isAnimal", &[])? {
+        cx.part("burn corpse", |cx| m.burn_body(cx));
     }
     let invincible = matches!(fetch.get_str("invincibleWindow"), Value::Bool(true));
-    let thump = fetch.get_str("thump");
-    let window = fetch.get_str("window");
-    if !thump.is_nil() && !invincible && window.is_nil() {
-        return Err(todo("doThumpableMenu"));
+    if has("thump") && !invincible && !has("window") {
+        cx.part("built fence", |cx| m.built(cx));
     }
-    if !fetch.get_str("throwCorpseOver").is_nil() {
-        return Err(todo("doHoppableMenu"));
+    if has("throwCorpseOver") {
+        cx.part("corpse over a fence", |cx| m.throw_over(cx));
     }
-    let Some(window_menu) =
-        helpers::do_window_menu(cx, fetch, &a.worldobjects, test, context, &window, invincible, player_obj)?
-    else {
-        return Ok(true);
-    };
+    let window_menu = helpers::do_window_menu(cx, m)?;
     if is_empty_menu(cx, &window_menu)? {
         cx.call(context, "removeLastOption", &[])?;
     }
@@ -291,21 +268,22 @@ fn interact_entries(
         let index = cx.call(player_obj, "getIndex", &[])?;
         cx.option(context, "addGetUpOption", text, wo.clone(), f, &[glass, index])?;
     }
-    let Some(door_menu) = helpers::do_door_menu(cx, fetch, context)? else {
-        return Ok(true);
-    };
+    let door_menu = helpers::do_door_menu(cx, m)?;
     if is_empty_menu(cx, &door_menu)? {
         cx.call(context, "removeLastOption", &[])?;
     }
-    if !fetch.get_str("generator").is_nil() && cx.call(player_obj, "getVehicle", &[])?.is_nil() {
-        return Err(todo("doGeneratorMenu"));
+    if has("generator") && on_foot {
+        cx.part("generator", |cx| m.generator(cx));
     }
     let container = fetch.get_str("container");
     if cx.core_debug()? && !container.is_nil() {
-        let loot = cx.static_call("ItemPickerJava", "getLootDebugString", &[container])?;
-        if !loot.is_nil() {
-            cx.option(context, "addDebugOption", loot, Value::Nil, Value::Nil, &[])?;
-        }
+        cx.part("loot report", |cx| {
+            let loot = cx.static_call("ItemPickerJava", "getLootDebugString", &[container])?;
+            if !loot.is_nil() {
+                cx.option(context, "addDebugOption", loot, Value::Nil, Value::Nil, &[])?;
+            }
+            Ok(())
+        });
     }
     let fuel_debug = fetch.get_str("haveFuelDebug");
     if !fuel_debug.is_nil() && cx.core_debug()? {
@@ -315,20 +293,17 @@ fn interact_entries(
         cx.option(context, "addDebugOption", Value::str(&text), Value::Nil, Value::Nil, &[])?;
     }
     let hook = fetch.get_str("butcherHook");
-    if !hook.is_nil() && cx.call(player_obj, "getVehicle", &[])?.is_nil() {
-        if test {
-            return Ok(true);
-        }
+    if !hook.is_nil() && on_foot {
         let text = cx.text("ContextMenu_ButcherHook")?;
         let f = cx.func("ISWorldObjectContextMenu.onButcherHook");
         cx.option(context, "addGetUpOption", text, hook, f, &[player_obj.clone()])?;
     }
-    if !fetch.get_str("carBatteryCharger").is_nil() {
+    if has("carBatteryCharger") {
         let r = cx.lua_class(
             "ISWorldObjectContextMenu",
             "handleCarBatteryCharger",
             Value::Nil,
-            &[Value::Bool(test), context_table.clone(), wo.clone(), player_obj.clone(), inventory.clone()],
+            &[Value::Bool(test), context.clone(), wo.clone(), player_obj.clone(), inventory.clone()],
         );
         if matches!(r, Value::Bool(true)) {
             return Ok(true);
@@ -337,18 +312,12 @@ fn interact_entries(
     for (class, method) in
         [("ISTrapMenu", "doTrapMenu"), ("ISFarmingMenu", "doFarmingMenu"), ("ISBBQMenu", "OnFillWorldObjectContextMenu"), ("ISCampingMenu", "doCampingMenu")]
     {
-        cx.lua_class(class, method, Value::Nil, &[Value::Num(player), context_table.clone(), wo.clone(), Value::Bool(test)]);
+        cx.lua_class(class, method, Value::Nil, &[Value::Num(player), context.clone(), wo.clone(), Value::Bool(test)]);
     }
-    if !fetch.get_str("entityContext").is_nil() {
-        if test {
-            return Ok(true);
-        }
-        return Err(todo("doContextConfigOptionsFromFetch"));
+    if has("entityContext") {
+        cx.part("scripted options", |cx| m.scripted(cx));
     }
-    if test {
-        return Ok(true);
-    }
-    cx.lua_class("ISRadioAndTvMenu", "createMenu", Value::Table(all_objects.clone()), &[context_table.clone(), player_obj.clone()]);
+    cx.lua_class("ISRadioAndTvMenu", "createMenu", Value::Table(all_objects.clone()), &[context.clone(), player_obj.clone()]);
     let ashes = fetch.get_str("ashes");
     if !ashes.is_nil() {
         let text = cx.text("ContextMenu_Clear_Ashes")?;
@@ -356,14 +325,14 @@ fn interact_entries(
         cx.option(context, "addGetUpOption", text, wo.clone(), f, &[Value::Num(player), ashes])?;
     }
     let ore = fetch.get_str("ore");
-    if !ore.is_nil() && cx.call(player_obj, "getVehicle", &[])?.is_nil() {
+    if !ore.is_nil() && on_foot {
         let text = cx.text("ContextMenu_Remove_Ore")?;
         let f = cx.func("ISWorldObjectContextMenu.onRemoveGroundCoverItemHammerOrPickAxe");
         cx.option(context, "addGetUpOption", text, wo.clone(), f, &[Value::Num(player), ore])?;
     }
     let trap = fetch.get_str("trap");
     if !trap.is_nil() && !cx.call(&trap, "getItem", &[])?.is_nil() {
-        return Err(todo("doTrapMenu"));
+        cx.part("placed trap", |cx| m.placed_trap(cx));
     }
     let picker = cx.static_field("IsoObjectPicker", "Instance");
     let corpse = cx.call(&picker, "PickCorpse", &[Value::Num(a.x as f64), Value::Num(a.y as f64)])?;
@@ -371,23 +340,19 @@ fn interact_entries(
         fetch.set_str("animalbody", corpse);
     }
     let animal_body = fetch.get_str("animalbody");
-    if cx.call(player_obj, "getVehicle", &[])?.is_nil() && !animal_body.is_nil() {
-        cx.lua_class("AnimalContextMenu", "doAnimalBodyMenu", Value::Nil, &[context_table.clone(), Value::Num(player), animal_body]);
+    if on_foot && !animal_body.is_nil() {
+        cx.lua_class("AnimalContextMenu", "doAnimalBodyMenu", Value::Nil, &[context.clone(), Value::Num(player), animal_body]);
     }
-    for slot in ["padlockThump", "padlockedThump", "digitalPadlockedThump"] {
-        if !fetch.get_str(slot).is_nil() {
-            return Err(todo("doPadLockMenu"));
-        }
-    }
-    if !fetch.get_str("canBeWaterPiped").is_nil() {
-        return Err(todo("doWaterPipeMenu"));
+    cx.part("padlocks", |cx| m.padlocks(cx));
+    if has("canBeWaterPiped") {
+        cx.part("plumbing", |cx| m.plumb(cx));
     }
     let ground = fetch.get_str("groundType");
-    if cx.call(player_obj, "getVehicle", &[])?.is_nil()
+    if on_foot
         && ground.as_table().is_some_and(|g| !g.get_str("sand").is_nil())
         && cx.is(player_obj, "isRecipeActuallyKnown", &[Value::str("MakeChum")])?
     {
-        return Err(todo("doCreateChumOptions"));
+        cx.part("make chum", |cx| m.make_chum(cx));
     }
     let rope = fetch.get_str("sheetRopeSquare");
     if !rope.is_nil() && cx.is(player_obj, "canClimbSheetRope", &[rope.clone()])? {
@@ -398,29 +363,27 @@ fn interact_entries(
             cx.option(context, "addGetUpOption", text, wo.clone(), f, &[rope, Value::Bool(false), Value::Num(player)])?;
         }
     }
-    if table_at(fetch, "fluidcontainer").is_some_and(|t| !t.is_empty()) {
-        return Err(todo("doFluidContainerMenu"));
-    }
-    let store_water = table_at(fetch, "storeWater");
-    let fluid = table_at(fetch, "fluidcontainer");
-    if let Some(store) = &store_water {
-        if store.entries().iter().any(|(_, o)| !o.is_nil() && !contains_value(fluid.as_ref(), o)) {
-            return Err(todo("doWashClothingOrYourselfMenu"));
-        }
-    }
+    cx.part("liquid containers", |cx| m.fluid_containers(cx));
+    cx.part("water", |cx| m.water(cx));
     let combo = fetch.get_str("comboWasherDryer");
-    if store_water.as_ref().is_some_and(|t| t.is_empty()) && !combo.is_nil() {
-        return Err(todo("toggleComboWasherDryer"));
+    if table_at(fetch, "storeWater").is_some_and(|t| t.is_empty()) && !combo.is_nil() {
+        cx.lua_class(
+            "ISWorldObjectContextMenu",
+            "toggleComboWasherDryer",
+            Value::Nil,
+            &[context.clone(), player_obj.clone(), combo],
+        );
     }
     cx.lua_class(
         "ISFeedingTroughMenu",
         "OnFillWorldObjectContextMenu",
         Value::Nil,
-        &[Value::Num(player), context_table.clone(), wo.clone(), Value::Bool(test)],
+        &[Value::Num(player), context.clone(), wo.clone(), Value::Bool(test)],
     );
+    let fluid = table_at(fetch, "fluidcontainer");
     let barrel = fetch.get_str("rainCollectorBarrel");
     if !barrel.is_nil() && !contains_value(fluid.as_ref(), &barrel) {
-        return Err(todo("addFluidFromItem (rain collector barrel)"));
+        cx.part("rain collector", |cx| m.pour_into(cx, &barrel));
     }
     let world_item = fetch.get_str("worldItem");
     if !world_item.is_nil()
@@ -428,13 +391,15 @@ fn interact_entries(
         && cx.num(&world_item, "getFluidCapacity", &[])? > 0.0
         && !contains_value(fluid.as_ref(), &world_item)
     {
-        return Err(todo("addFluidFromItem (world item)"));
+        cx.part("container on the ground", |cx| m.pour_into(cx, &world_item));
     }
-    if !fetch.get_str("clothingDryer").is_nil() {
-        return Err(todo("onWashingDryer"));
+    for (key, on) in [("clothingDryer", "onToggleClothingDryer"), ("clothingWasher", "onToggleClothingWasher")] {
+        if has(key) {
+            cx.part("washing machine", |cx| m.machine(cx, key, on));
+        }
     }
-    if !fetch.get_str("stove").is_nil() {
-        return Err(todo("doStoveOption"));
+    if has("stove") {
+        cx.part("stove", |cx| m.stove(cx));
     }
     let bed = fetch.get_str("bed");
     let tired = {
@@ -442,37 +407,30 @@ fn interact_entries(
         let stat = cx.static_field("CharacterStat", "FATIGUE");
         cx.num(&stats, "get", &[stat])? as f32 > 0.9
     };
-    if (!bed.is_nil() || tired) && helpers::do_bed_menu(cx, player, test, context, &bed, player_obj)? {
-        return Ok(true);
+    if !bed.is_nil() || tired {
+        cx.part("bed", |cx| helpers::do_bed_menu(cx, player, test, context, &bed, player_obj));
     }
     let light = cx.lua_class(
         "ISWorldObjectContextMenu",
         "doLightSwitchOption",
         Value::Nil,
-        &[Value::Bool(test), context_table.clone(), Value::Num(player)],
+        &[Value::Bool(test), context.clone(), Value::Num(player)],
     );
     if matches!(light, Value::Bool(true)) {
         return Ok(true);
     }
-    if helpers::do_tree_menu(cx, fetch, &context_table, &a.worldobjects, test, player_obj, inventory, context)? {
-        return Ok(true);
+    cx.part("tree", |cx| {
+        helpers::do_tree_menu(cx, fetch, context, &a.worldobjects, test, player_obj, inventory, context)
+    });
+    if !clicked_square.is_nil() {
+        cx.part("fishing", |cx| helpers::do_fishing_menu(cx, m, &a.worldobjects, clicked_square));
     }
-    if !clicked_square.is_nil()
-        && helpers::do_fishing_menu(cx, fetch, &a.worldobjects, test, context, player, clicked_square)?
-    {
-        return Ok(true);
-    }
-    if helpers::do_fuel_menu(cx, fetch, &a.worldobjects, player, test, context)? {
-        return Ok(true);
-    }
+    cx.part("fuel pump", |cx| helpers::do_fuel_menu(cx, fetch, &a.worldobjects, player, test, context));
     let clicked_player = fetch.get_str("clickedPlayer");
     if !clicked_player.is_nil() && !clicked_player.raw_equals(player_obj) {
-        return Err(todo("doClickedPlayerMenu"));
+        cx.part("other player", |cx| m.other_player(cx));
     }
-    if helpers::do_cleaning_menu(cx, fetch, player, &a.worldobjects, test, player_obj, context)? {
-        return Ok(true);
-    }
-    let _ = set_tool_tip;
+    cx.part("cleaning", |cx| helpers::do_cleaning_menu(cx, fetch, player, &a.worldobjects, test, player_obj, context));
     Ok(false)
 }
 

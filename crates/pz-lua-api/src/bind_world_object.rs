@@ -357,6 +357,20 @@ pub(crate) fn register_classes(thread: &mut Thread) {
             .container_count();
         Ok(c.push(Value::from(count as f64)))
     });
+    // isFurnitureOccupied(character): another character sits on it.
+    object.method("isFurnitureOccupied", |c| {
+        let this = receiver_object(c)?;
+        let me = c.arg(1);
+        let taken = (0..4).filter_map(crate::bind_players::player).any(|p| {
+            if matches!(&me, Value::Object(o) if o.as_any().downcast_ref::<crate::bind_character_sim::CharacterObject>().is_some_and(|m| Rc::ptr_eq(&m.0, &p))) {
+                return false;
+            }
+            let Ok(p) = p.try_borrow() else { return false };
+            let seat = p.sit_on_furniture_object.as_ref().filter(|_| p.sitting_on_furniture);
+            seat.and_then(object_from_value).is_some_and(|o| Rc::ptr_eq(&o.object, &this))
+        });
+        Ok(c.push(taken))
+    });
     // getSquare(): the `square` field, null off the map.
     object.method("getSquare", |c| {
         let object = receiver_object(c)?;

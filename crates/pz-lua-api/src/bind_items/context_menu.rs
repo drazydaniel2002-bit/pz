@@ -62,6 +62,24 @@ pub(super) fn register(thread: &mut Thread) {
         Ok(c.push(has))
     });
 
+    // `getComponent(type)`: null without that component.
+    entity.method("getComponent", |c| {
+        let (this, kind) = (c.arg(0), c.arg(1));
+        if kind.is_nil() {
+            return Ok(c.push(Value::Nil));
+        }
+        let value = match component_type(&kind)? {
+            kind if !crate::bind_world_object::has_component(&this, kind)? => Value::Nil,
+            ComponentType::FluidContainer => match crate::bind_world_object::fluid_component(&this)? {
+                Some(held) => crate::bind_fluid_container::fluid_value(&held)?,
+                None => Value::Nil,
+            },
+            ComponentType::ContextMenuConfig => crate::world_menu_logic::scripted::config_value(&this)?,
+            other => return Err(unsupported(format!("GameEntity.getComponent({other:?})"))),
+        };
+        Ok(c.push(value))
+    });
+
     let item = expose_class(thread, INVENTORY_ITEM_CLASS, Some(GAME_ENTITY_CLASS));
     type Getter = fn(&InventoryItem) -> Value;
     for (name, get) in [

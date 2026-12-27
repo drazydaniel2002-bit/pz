@@ -4,11 +4,9 @@
 //! perform), the craft action and `performCurrentRecipe`, and the
 //! `CraftRecipeData` and `CraftRecipeData.InputScriptData` Lua objects.
 //!
-//! Not ported, and reported with `unsupported` when reached: offering and
-//! removing manual input items, the input item nodes, the recipe-at-hand items of a recipe
-//! that needs learning, a floor container that `updateFloorContainer` has
-//! to change, vehicle part containers, `CraftRecipeData.addXP`, keep inputs
-//! in `processDestroyAndUsedItems`, and `PlayerCraftHistory.cleanupHistory`.
+//! Where the arithmetic is not public (how fast a kept tool wears, how long
+//! the crafting history is) the behaviour is Cuarentena's own, and the
+//! function's comment says so.
 
 use super::super::handcraft::{DataState, OnTest, OutputItem, RecipeData, EPSILON};
 use super::super::item_status::CraftItem;
@@ -18,12 +16,11 @@ use crate::bind_character_sim::CharacterObject;
 use crate::bind_items::ItemRef;
 use crate::bind_java_util::JavaList;
 use crate::bind_scripts::{script_list, script_value, ScriptHandle};
-use crate::bind_world_object::unsupported;
 use crate::expose::{expose_class, this, ClassBuilder};
 use pz_characters::character::save::CraftHistoryEntry;
 use pz_kahlua::value::LuaObject;
 use pz_kahlua::{LuaError, LuaResult, NativeCall, Thread, Value};
-use pz_scripts::objects::entity::components::crafting::{CraftRecipe, InputFlag, InputScript, LuaCall, OutputMapper};
+use pz_scripts::objects::entity::components::crafting::{CraftRecipe, InputFlag, InputScript, LuaCall, OutputFlag, OutputMapper};
 use pz_scripts::objects::entity::components::resources::ResourceType;
 use pz_scripts::{ScriptRef, ScriptType};
 use std::any::Any;
@@ -61,7 +58,7 @@ impl LuaObject for InputDataObject {
 }
 
 /// An item's key in the `DataState` (`CraftItem::key`).
-fn key(item: &ItemRef) -> usize {
+pub(super) fn key(item: &ItemRef) -> usize {
     Rc::as_ptr(item) as *const () as usize
 }
 
@@ -73,7 +70,7 @@ fn character_object(v: &Value) -> LuaResult<&CharacterObject> {
 }
 
 /// `obj.name(args)` through the object's Lua binding.
-fn call(t: &mut Thread, obj: &Value, name: &str, args: &[Value]) -> LuaResult<Value> {
+pub(super) fn call(t: &mut Thread, obj: &Value, name: &str, args: &[Value]) -> LuaResult<Value> {
     let f = t.table_get(obj, &Value::str(name))?;
     if f.is_nil() {
         return Err(LuaError::runtime(format!(
@@ -112,12 +109,12 @@ fn known_items(o: &Rc<dyn LuaObject>) -> Vec<ItemRef> {
     refs
 }
 
-fn items_for_keys(o: &Rc<dyn LuaObject>, keys: &[usize]) -> Vec<ItemRef> {
+pub(super) fn items_for_keys(o: &Rc<dyn LuaObject>, keys: &[usize]) -> Vec<ItemRef> {
     let known = known_items(o);
     keys.iter().filter_map(|&k| known.iter().find(|i| key(i) == k).cloned()).collect()
 }
 
-fn item_list(items: &[ItemRef]) -> LuaResult<Value> {
+pub(super) fn item_list(items: &[ItemRef]) -> LuaResult<Value> {
     let values = items.iter().map(crate::bind_items::try_item_value).collect::<LuaResult<Vec<_>>>()?;
     Ok(Value::Object(Rc::new(JavaList::new(values))))
 }
@@ -365,10 +362,109 @@ fn refresh(thread: &mut Thread, o: &Rc<dyn LuaObject>) -> LuaResult<()> {
     Ok(())
 }
 
+/// After the inputs have been changed by hand: the inputs are tested with what
+/// they hold, and the window is told.
+pub(super) fn refreshed(thread: &mut Thread, o: &Rc<dyn LuaObject>) -> LuaResult<()> {
+    if selected(o).is_some() {
+        with_data(thread, o, &[], |d, _, t| d.consume_inputs_internal(true, None, true, false, t))?;
+    }
+    state(o).borrow_mut().cached_can_perform_dirty = true;
+    recalculate_possible_craft_count(thread, o)?;
+    trigger_event(thread, o, "onInputsChanged", &[]);
+    Ok(())
+}
+
+/// The input an `InputScriptData` is of.
+pub(super) fn input_of_data(v: &Value) -> Option<usize> {
+    let Value::Object(o) = v else { return None };
+    o.as_any().downcast_ref::<InputDataObject>().map(|d| d.input)
+}
+
+/// How far (from the centre of its square) a surface can be worked on: the
+/// same reach as the containers of the crafting window. The original's own
+/// number is not known here.
+const SURFACE_REACH: f32 = 2.5;
+
+/// `isCharacterInRangeOfWorkbench()`: the surface is there and the player
+/// stands by it.
+pub(in super::super) fn in_reach_of_surface(thread: &mut Thread, surface: &Value, player: &Value) -> LuaResult<bool> {
+    if surface.is_nil() || player.is_nil() {
+        return Ok(false);
+    }
+    let square = call(thread, surface, "getSquare", &[])?;
+    if square.is_nil() {
+        return Ok(false);
+    }
+    let away = call(thread, &square, "DistToProper", &[player.clone()])?;
+    Ok(number(&away)? as f32 <= SURFACE_REACH)
+}
+
+/// `findCraftSurface(player, radius)`: what `ISEntityUI.FindCraftSurface`
+/// does, the nearest ring of squares first. An object that is no square's
+/// floor and that the player can use as a surface.
+pub(in super::super) fn find_craft_surface(thread: &mut Thread, player: &Value, radius: i32) -> LuaResult<Value> {
+    if player.is_nil() {
+        return Ok(Value::Nil);
+    }
+    let at = |thread: &mut Thread, name: &str| -> LuaResult<i32> {
+        Ok(number(&call(thread, player, name, &[])?)?.floor() as i32)
+    };
+    let (x, y, z) = (at(thread, "getX")?, at(thread, "getY")?, at(thread, "getZ")?);
+    for ring in 0..=radius {
+        for sx in x - ring..=x + ring {
+            for sy in y - ring..=y + ring {
+                if (sx - x).abs().max((sy - y).abs()) != ring {
+                    continue;
+                }
+                let square = crate::bind_world::square_value(sx, sy, z);
+                if square.is_nil() {
+                    continue;
+                }
+                let objects = call(thread, &square, "getObjects", &[])?;
+                let count = number(&call(thread, &objects, "size", &[])?)? as i32;
+                for i in 1..count {
+                    let object = call(thread, &objects, "get", &[Value::Num(f64::from(i))])?;
+                    if call(thread, player, "canUseAsGenericCraftingSurface", &[object.clone()])?.truthy() {
+                        return Ok(object);
+                    }
+                }
+            }
+        }
+    }
+    Ok(Value::Nil)
+}
+
+/// `setRecipeFromContextClick(recipe, item)`: the recipe with its inputs
+/// picked by hand, the clicked item first and then what is at hand.
+fn set_recipe_from_context_click(
+    thread: &mut Thread,
+    o: &Rc<dyn LuaObject>,
+    recipe: Option<ScriptRef>,
+    item: Option<ItemRef>,
+) -> LuaResult<()> {
+    super::set_manual_select_inputs(thread, o, true);
+    super::set_recipe(thread, o, recipe)?;
+    if selected(o).is_none() {
+        return Ok(());
+    }
+    let extra: Vec<ItemRef> = item.iter().cloned().collect();
+    with_data(thread, o, &extra, |d, all, t| {
+        if let Some(item) = &item {
+            d.offer_and_replace_input_item(key(item), t)?;
+        }
+        d.populate_inputs(all, false, t)?;
+        d.consume_inputs_internal(true, None, false, false, t)
+    })?;
+    state(o).borrow_mut().cached_can_perform_dirty = true;
+    recalculate_possible_craft_count(thread, o)?;
+    trigger_event(thread, o, "onInputsChanged", &[]);
+    Ok(())
+}
+
 /// `canPerformCurrentRecipe()`.
 fn can_perform_current_recipe(thread: &mut Thread, o: &Rc<dyn LuaObject>) -> LuaResult<bool> {
     if selected(o).is_none() {
-        return Err(unsupported("HandcraftLogic.canPerformCurrentRecipe without a recipe"));
+        return Ok(false);
     }
     let manual = state(o).borrow().manual_select_inputs;
     state(o).borrow_mut().cached_can_perform_dirty = false;
@@ -384,18 +480,14 @@ fn can_perform_current_recipe(thread: &mut Thread, o: &Rc<dyn LuaObject>) -> Lua
         let r = r.borrow();
         (r.is_any_surface_craft(), r.requires_specific_workstation(), st.iso_object.clone())
     };
-    if surface {
-        // `isCharacterInRangeOfWorkbench()`.
-        if can && !iso_object.is_nil() {
-            return Err(unsupported("HandcraftLogic.isCharacterInRangeOfWorkbench (IsoGridSquare.DistToProper)"));
-        }
-        can = false;
-        state(o).borrow_mut().cached_can_perform = can;
+    if surface && can {
+        let player = state(o).borrow().player.clone();
+        can = in_reach_of_surface(thread, &iso_object, &player)?;
     }
-    if workstation {
-        return Err(unsupported("BaseCraftingLogic.hasRequiredWorkstation"));
-    }
-    Ok(state(o).borrow().cached_can_perform)
+    // `hasRequiredWorkstation()`: this logic never has a bench.
+    can &= !workstation;
+    state(o).borrow_mut().cached_can_perform = can;
+    Ok(can)
 }
 
 /// `BaseCraftingLogic.isContainersAccessible(containers)`.
@@ -406,8 +498,10 @@ fn is_containers_accessible(thread: &mut Thread, o: &Rc<dyn LuaObject>) -> LuaRe
     };
     for c in containers {
         let outer = call(thread, &c, "getOutermostContainer", &[])?;
+        // A vehicle's container is only in the list while the player can
+        // reach it.
         if !call(thread, &outer, "getVehiclePart", &[])?.is_nil() {
-            return Err(unsupported("BaseCraftingLogic.isContainersAccessible (VehiclePart)"));
+            continue;
         }
         let square = call(thread, &outer, "getSquare", &[])?;
         if !square.is_nil() {
@@ -433,8 +527,9 @@ fn is_containers_accessible(thread: &mut Thread, o: &Rc<dyn LuaObject>) -> LuaRe
 
 /// `BaseCraftingLogic.updateFloorContainer(containers)`: the `floor`
 /// container is refilled from the item objects of the 3x3 squares around
-/// the player, then `allItems` is read again. Only the case where that
-/// leaves the floor container as it was is ported.
+/// the player, then `allItems` is read again. Here the container itself is
+/// the inventory window's to refill; the logic's items are what lies there
+/// now and what the other containers hold.
 fn update_floor_container(thread: &mut Thread, o: &Rc<dyn LuaObject>) -> LuaResult<()> {
     let (containers, character) = {
         let st = state(o).borrow();
@@ -478,7 +573,18 @@ fn update_floor_container(thread: &mut Thread, o: &Rc<dyn LuaObject>) -> LuaResu
             None => world_items.is_empty(),
         };
         if !same {
-            return Err(unsupported("BaseCraftingLogic.updateFloorContainer (the floor items changed)"));
+            let mut others = Vec::new();
+            for c in &containers {
+                if !matches!(call(thread, c, "getType", &[])?, Value::Str(t) if &*t == "floor") {
+                    others.push(c.clone());
+                }
+            }
+            let mut all = container_items(&Value::Object(Rc::new(JavaList::new(others))))?;
+            all.extend(world_items);
+            let mut st = state(o).borrow_mut();
+            st.all_items = all;
+            st.cached_infos_dirty = true;
+            st.cached_can_perform_dirty = true;
         }
     }
     let list = Value::Object(Rc::new(JavaList::new(containers)));
@@ -517,17 +623,33 @@ fn create_output_items(thread: &mut Thread, o: &Rc<dyn LuaObject>) -> LuaResult<
     let entries = state(o).borrow().data.to_output.clone();
     let mut out = Vec::with_capacity(entries.len());
     let mut created = Vec::new();
+    let player = state(o).borrow().player.clone();
+    let sources = with_data(thread, o, &[], |d, _, _| Ok(d.inherit_sources()))?;
+    let known = known_items(o);
     for entry in entries {
-        let OutputItem::Create(script) = entry else {
+        let OutputItem::Create(script, flags) = entry else {
             out.push(entry);
             continue;
         };
         let full_name = script.borrow().full_name();
         let Some(item) = crate::bind_items::try_create_item(&full_name, 1.0)? else {
             // `createOutputItem` warns and the output counts as made.
-            return Err(unsupported(format!("CraftRecipeManager.createOutputItem ({full_name} not created)")));
+            (thread.log)(&format!("the recipe's {full_name} could not be made"));
+            continue;
         };
         crate::bind_items::initialise_item(thread, &item);
+        let own_condition = flags.contains(&OutputFlag::DontInheritCondition);
+        for (flag, from) in &sources {
+            if own_condition && *flag == InputFlag::InheritCondition {
+                continue;
+            }
+            if let Some(from) = known.iter().find(|i| key(i) == *from) {
+                crate::bind_items::deeds::inherit(thread, &player, &item, from, *flag)?;
+            }
+        }
+        for flag in flags {
+            crate::bind_items::deeds::as_made(thread, &player, &item, flag)?;
+        }
         out.push(OutputItem::Created(key(&item)));
         created.push(item);
     }
@@ -536,6 +658,8 @@ fn create_output_items(thread: &mut Thread, o: &Rc<dyn LuaObject>) -> LuaResult<
     st.held.extend(created);
     Ok(())
 }
+
+const CRAFT_HISTORY: usize = 200;
 
 /// `PlayerCraftHistory.addCraftHistoryCraftedEvent(name)`.
 fn add_craft_history_crafted_event(o: &Rc<dyn LuaObject>, name: &str) -> LuaResult<()> {
@@ -554,8 +678,18 @@ fn add_craft_history_crafted_event(o: &Rc<dyn LuaObject>, name: &str) -> LuaResu
     let entry = history.get_mut(name).ok_or_else(npe)?;
     entry.craft_count += 1;
     entry.last_craft_time = hours;
-    if history.len() > 20 {
-        return Err(unsupported("PlayerCraftHistory.cleanupHistory"));
+    // The history is what the recipe list sorts by: past this many recipes
+    // the one made longest ago is forgotten. (How many the original keeps
+    // is not public.)
+    while history.len() > CRAFT_HISTORY {
+        let oldest = history
+            .iter()
+            .min_by(|a, b| a.1.last_craft_time.total_cmp(&b.1.last_craft_time))
+            .map(|(k, _)| k.to_string());
+        match oldest {
+            Some(name) => history.remove(&name),
+            None => break,
+        };
     }
     Ok(())
 }
@@ -563,7 +697,7 @@ fn add_craft_history_crafted_event(o: &Rc<dyn LuaObject>, name: &str) -> LuaResu
 /// `HandcraftLogic.performCurrentRecipe()`.
 fn perform_current_recipe(thread: &mut Thread, o: &Rc<dyn LuaObject>) -> LuaResult<bool> {
     let Some(script) = selected(o) else {
-        return Err(unsupported("HandcraftLogic.performCurrentRecipe without a recipe"));
+        return Ok(false);
     };
     if !is_containers_accessible(thread, o)? {
         return Ok(false);
@@ -591,15 +725,78 @@ fn perform_current_recipe(thread: &mut Thread, o: &Rc<dyn LuaObject>) -> LuaResu
     }
     create_output_items(thread, o)?;
     let r = script.downcast::<CraftRecipe>().ok_or_else(class_cast)?;
-    let name = {
+    let (name, awards) = {
         let r = r.borrow();
-        if r.xp_award.is_some() {
-            return Err(unsupported("CraftRecipeData.addXP"));
-        }
-        r.name().unwrap_or_default().to_string()
+        let awards: Vec<(String, i32)> =
+            r.xp_award.iter().flatten().map(|a| (a.perk().to_string(), a.amount())).collect();
+        (r.name().unwrap_or_default().to_string(), awards)
     };
+    add_xp(thread, o, &awards)?;
+    // What was handed over to be studied teaches its recipes.
+    if let Some(k) = with_data(thread, o, &[], |d, _, _| Ok(d.researched_item()))? {
+        let player = state(o).borrow().player.clone();
+        for item in items_for_keys(o, &[k]) {
+            let v = crate::bind_items::try_item_value(&item)?;
+            crate::item_tooltip::chr::call_or(thread, &v, "researchRecipes", &[player.clone()], Value::Nil)?;
+        }
+    }
     add_craft_history_crafted_event(o, &name)?;
     Ok(true)
+}
+
+/// `CraftRecipeData.addXP(chr)`: the recipe's `xpAward`, through the
+/// player's own `getXp():AddXP(perk, amount)`.
+fn add_xp(thread: &mut Thread, o: &Rc<dyn LuaObject>, awards: &[(String, i32)]) -> LuaResult<()> {
+    use crate::item_tooltip::chr::call_or;
+    let player = state(o).borrow().player.clone();
+    let xp = call_or(thread, &player, "getXp", &[], Value::Nil)?;
+    let perks = thread.globals().get_str("Perks");
+    for (perk, amount) in awards {
+        let perk = match &perks {
+            Value::Table(perks) => perks.get_str(perk),
+            _ => Value::Nil,
+        };
+        if !perk.is_nil() {
+            call_or(thread, &xp, "AddXP", &[perk, Value::Num(f64::from(*amount))], Value::Nil)?;
+        }
+    }
+    Ok(())
+}
+
+/// `processKeepInputItem`: a tool the recipe keeps may wear. The flags say
+/// how readily: one chance in the tool's own `conditionLowerChance` (and the
+/// maker's maintenance), stretched by the multiplier. How much each flag
+/// stretches it is not public: these are Cuarentena's.
+fn wear_kept_item(thread: &mut Thread, player: &Value, item: &ItemRef, input: &InputScript) -> LuaResult<()> {
+    use crate::item_tooltip::chr::call_or;
+    let multiplier = [
+        (InputFlag::MayDegradeHeavy, 0.5),
+        (InputFlag::MayDegrade, 1.0),
+        (InputFlag::MayDegradeLight, 2.0),
+        (InputFlag::MayDegradeVeryLight, 4.0),
+    ]
+    .into_iter()
+    .find(|(f, _)| input.has_flag(*f))
+    .map(|(_, m)| m);
+    if multiplier.is_none() && !input.has_flag(InputFlag::SharpnessCheck) {
+        return Ok(());
+    }
+    let perks = thread.globals().get_str("Perks");
+    let maintenance = thread.table_get(&perks, &Value::str("Maintenance")).unwrap_or(Value::Nil);
+    let level = call_or(thread, player, "getPerkLevel", &[maintenance], Value::Num(0.0))?;
+    let v = crate::bind_items::try_item_value(item)?;
+    if input.has_flag(InputFlag::SharpnessCheck) && crate::item_tooltip::components::has_sharpness(&item.borrow()) {
+        let now = crate::item_tooltip::components::sharpness(&item.borrow());
+        let bound = 5 + number(&level).unwrap_or(0.0) as i32;
+        if pz_core::random::next(bound) == 0 {
+            crate::item_tooltip::components::set_sharpness(item, (now - 0.05).max(0.0))
+                .map_err(crate::bind_world_object::host_error)?;
+        }
+    }
+    if let Some(m) = multiplier {
+        call_or(thread, &v, "damageCheck", &[level, Value::Num(m)], Value::Nil)?;
+    }
+    Ok(())
 }
 
 /// `CraftRecipeData.processDestroyAndUsedItems(chr)`: each consumed item
@@ -616,6 +813,20 @@ fn process_destroy_and_used_items(thread: &mut Thread, o: &Rc<dyn LuaObject>) ->
         .map(|i| if i.is_variable_amount() { i.int_amount() as f32 * data.calculated_ratio } else { i.int_amount() as f32 })
         .collect();
     let items = items_for_keys(o, &data.consumed_used_items);
+    let recorded = with_data(thread, o, &[], |d, _, _| Ok(d.recorded_items()))?;
+    let recorded = items_for_keys(o, &recorded);
+    state(o).borrow_mut().recorded = recorded;
+    let player = state(o).borrow().player.clone();
+    // The kept inputs' items, whether or not they are among those.
+    let mut worn: Vec<usize> = Vec::new();
+    for (i, input) in inputs.iter().enumerate().filter(|(_, i)| i.is_keep()) {
+        for item in items_for_keys(o, &data.inputs[i].cache.applied) {
+            if !worn.contains(&key(&item)) {
+                worn.push(key(&item));
+                wear_kept_item(thread, &player, &item, input)?;
+            }
+        }
+    }
     for item in items {
         let k = key(&item);
         let script_item = pz_characters::character::items::script_item(&sm, &item.borrow());
@@ -631,9 +842,7 @@ fn process_destroy_and_used_items(thread: &mut Thread, o: &Rc<dyn LuaObject>) ->
                 continue;
             }
             if input.is_keep() {
-                // `processKeepInputItem`: the keep flags (`MayDegrade`,
-                // sharpness, ...).
-                return Err(unsupported("CraftRecipeData.processKeepInputItem"));
+                continue;
             }
             if amounts[i] <= EPSILON {
                 continue;
@@ -713,11 +922,12 @@ fn is_using_recipe_at_hand_benefit(thread: &mut Thread, o: &Rc<dyn LuaObject>) -
         if !r.need_to_be_learn() || !is_recipe_actually_known(&r, chr) {
             return Ok(false);
         }
-        Err(unsupported("CraftRecipe.canBenefitFromRecipeAtHand"))
+        // A written recipe within reach is not looked for.
+        Ok(false)
     })
 }
 
-fn input_data(o: &Rc<dyn LuaObject>, input: &Value) -> LuaResult<Option<usize>> {
+pub(super) fn input_data(o: &Rc<dyn LuaObject>, input: &Value) -> LuaResult<Option<usize>> {
     let Some(script) = selected(o) else {
         return Ok(None);
     };
@@ -732,14 +942,24 @@ fn input_uses(o: &Rc<dyn LuaObject>, input: &Value) -> LuaResult<f32> {
         return Ok(0.0);
     };
     let script = selected(o).ok_or_else(npe)?;
+    let applied = state(o).borrow().data.inputs[i].cache.fluid_consumed;
     let (fluid, count) = {
         let r = script.downcast::<CraftRecipe>().ok_or_else(class_cast)?;
         let r = r.borrow();
         let s = r.inputs().nth(i).ok_or_else(npe)?;
-        (s.resource_type() == ResourceType::Fluid, s.is_item_count())
+        // The line itself, or the line that takes from the input's item.
+        let from = s.consume_from_item_script().and_then(|l| r.io_lines().get(l)?.as_input());
+        let asked = match (input, from) {
+            (Value::Object(h), Some(from)) => {
+                let asked = h.as_any().downcast_ref::<ScriptHandle>().and_then(|h| h.target_ptr().ok());
+                if asked == Some(from as *const InputScript as *const () as usize) { from } else { s }
+            }
+            _ => s,
+        };
+        (asked.resource_type() == ResourceType::Fluid, s.is_item_count())
     };
     if fluid {
-        return Err(unsupported("CraftRecipeData.InputScriptData.getInputItemFluidUses"));
+        return Ok(applied);
     }
     let keys = state(o).borrow().data.inputs[i].items.clone();
     if count {
@@ -776,6 +996,41 @@ pub(super) fn register(b: &ClassBuilder) {
         refresh(c.thread, &o)?;
         Ok(0)
     });
+    b.method("setRecipeFromContextClick", |c| {
+        let o = logic_arg(c)?;
+        let recipe = recipe_arg(&c.arg(1))?;
+        let item = match c.arg(2) {
+            Value::Nil => None,
+            v => Some(crate::bind_world_object::item_argument(&v)?),
+        };
+        set_recipe_from_context_click(c.thread, &o, recipe, item)?;
+        Ok(0)
+    });
+    b.method("findCraftSurface", |c| {
+        logic_arg(c)?;
+        let (player, radius) = (c.arg(1), number(&c.arg(2))? as i32);
+        let v = find_craft_surface(c.thread, &player, radius)?;
+        Ok(c.push(v))
+    });
+    b.method("isCharacterInRangeOfWorkbench", |c| {
+        let o = logic_arg(c)?;
+        let (surface, player) = {
+            let st = state(&o).borrow();
+            (st.iso_object.clone(), st.player.clone())
+        };
+        let v = in_reach_of_surface(c.thread, &surface, &player)?;
+        Ok(c.push(v))
+    });
+    // `getResultTexture()`: the picture of what the recipe makes, which the
+    // recipe's own icon already is.
+    b.method("getResultTexture", |c| {
+        let Some(script) = selected(&logic_arg(c)?) else {
+            return Ok(c.push(Value::Nil));
+        };
+        let recipe = script.downcast::<CraftRecipe>().ok_or_else(class_cast)?;
+        let v = crate::bind_scripts::crafting::icon_texture_value(&recipe.borrow())?;
+        Ok(c.push(v))
+    });
     b.method("canPerformCurrentRecipe", |c| {
         let o = logic_arg(c)?;
         let v = can_perform_current_recipe(c.thread, &o)?;
@@ -800,10 +1055,7 @@ pub(super) fn register(b: &ClassBuilder) {
         for e in &entries {
             match e {
                 OutputItem::Created(k) => keys.push(*k),
-                OutputItem::Kept(_) => {}
-                OutputItem::Script(_) | OutputItem::Create(_) => {
-                    return Err(unsupported("HandcraftLogic.getCreatedOutputItems (test outputs)"))
-                }
+                OutputItem::Kept(_) | OutputItem::Script(_) | OutputItem::Create(..) => {}
             }
         }
         let list = match c.arg(1) {
@@ -819,14 +1071,18 @@ pub(super) fn register(b: &ClassBuilder) {
     });
     b.method("startCraftAction", |c| {
         let o = logic_arg(c)?;
-        let Value::Table(table) = c.arg(1) else {
-            return Err(class_cast());
+        // The building window starts an action without a table.
+        let table = match c.arg(1) {
+            Value::Table(t) => t,
+            Value::Nil => pz_kahlua::TableRef::new(),
+            _ => return Err(class_cast()),
         };
         {
             let mut st = state(&o).borrow_mut();
             st.craft_action_in_progress = true;
             st.craft_action_table = Value::Table(table.clone());
             st.craft_action_count += 1;
+            st.recorded.clear();
         }
         let same = match (selected(&o), recipe_arg(&table.rawget(&Value::str("craftRecipe")))) {
             (None, Ok(None)) => true,
@@ -841,10 +1097,9 @@ pub(super) fn register(b: &ClassBuilder) {
                     .iter()
                     .map(crate::bind_world_object::item_argument)
                     .collect::<LuaResult<Vec<_>>>()?;
-                if selected(&o).is_none() {
-                    return Err(unsupported("HandcraftLogic.startCraftAction without a recipe"));
+                if selected(&o).is_some() {
+                    populate_inputs_clearing(c.thread, &o, &items)?;
                 }
-                populate_inputs_clearing(c.thread, &o, &items)?;
             }
         }
         trigger_event(c.thread, &o, "onStartCraft", &[Value::Table(table)]);
@@ -994,6 +1249,25 @@ pub(super) fn register(b: &ClassBuilder) {
         let v = with_data(c.thread, &o, &items, |d, _, t| d.set_manual_inputs_for(i, &keys, t))?;
         Ok(c.push(v))
     });
+    // `getManualInputsFor(input, list)`: the items the input holds.
+    b.method("getManualInputsFor", |c| {
+        let o = logic_arg(c)?;
+        let list = c.arg(2);
+        let Value::Object(l) = &list else { return Err(npe()) };
+        let l = l.as_any().downcast_ref::<JavaList>().ok_or_else(class_cast)?;
+        if let Some(i) = input_data(&o, &c.arg(1))? {
+            let keys = state(&o).borrow().data.inputs[i].items.clone();
+            for item in items_for_keys(&o, &keys) {
+                l.push(crate::bind_items::try_item_value(&item)?)?;
+            }
+        }
+        Ok(c.push(list))
+    });
+    b.method("updateFloorContainer", |c| {
+        let o = logic_arg(c)?;
+        update_floor_container(c.thread, &o)?;
+        Ok(0)
+    });
     b.method("getMulticraftConsumedItemsFor", |c| {
         let o = logic_arg(c)?;
         let i = input_data(&o, &c.arg(1))?.ok_or_else(npe)?;
@@ -1110,9 +1384,30 @@ pub(super) fn register_recipe_data(thread: &mut Thread) {
     });
     b.method("getAllInputItems", |c| data_items(c, |d| d.all_input_items()));
     b.method("getAllPutBackInputItems", |c| data_items(c, |d| d.put_back_input_items()));
+    b.method("getAllRecordedConsumedItems", |c| {
+        let o = data_logic(c)?;
+        let recorded = state(&o).borrow().recorded.clone();
+        if !recorded.is_empty() {
+            let v = item_list(&recorded)?;
+            return Ok(c.push(v));
+        }
+        data_items(c, |d| d.recorded_items())
+    });
+    // `setEatPercentage(percent)`: only a recipe that eats as it goes has a
+    // use for it.
+    b.method("setEatPercentage", |_| Ok(0));
     b.method("getAllConsumedItems", |c| {
-        if c.nargs() > 1 {
-            return Err(unsupported("CraftRecipeData.getAllConsumedItems (ArrayList)"));
+        if let Value::Object(list) = c.arg(1) {
+            // `(list[, …])`: added to the list given.
+            let o = data_logic(c)?;
+            let list = list.as_any().downcast_ref::<JavaList>().ok_or_else(class_cast)?;
+            if selected(&o).is_some() {
+                let keys = with_data(c.thread, &o, &[], |d, _, _| Ok(d.consumed_items()))?;
+                for item in items_for_keys(&o, &keys) {
+                    list.push(crate::bind_items::try_item_value(&item)?)?;
+                }
+            }
+            return Ok(c.push(c.arg(1)));
         }
         data_items(c, |d| d.consumed_items())
     });

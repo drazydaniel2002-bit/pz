@@ -8,6 +8,7 @@ static MEMORY: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 pub mod boot;
 pub mod failure;
+mod contacts;
 mod designation;
 mod floor_world;
 pub mod game_loading;

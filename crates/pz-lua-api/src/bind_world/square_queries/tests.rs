@@ -211,9 +211,9 @@ fn light_level_reads_installed_source_and_defaults_to_white() {
     install_square_light(Some(Box::new(|player, x, y, z| {
         assert_eq!((x, y, z), (1, 1, 0));
         match player {
-            2 => Some(SquareLighting { light_level: 0.25, vis: 2 }),
+            2 => Some(SquareLighting { light_level: 0.25, mean: 0.25, vis: 2 }),
             3 => None,
-            _ => Some(SquareLighting { light_level: 0.5, vis: 5 }),
+            _ => Some(SquareLighting { light_level: 0.5, mean: 0.5, vis: 5 }),
         }
     })));
     f.run(

@@ -292,6 +292,69 @@ impl WorldExtras {
     }
 }
 
+thread_local! {
+    /// The first player's camera as the last frame drew it: what is under the
+    /// mouse is what is on the screen.
+    static CAMERA: std::cell::Cell<Option<Camera>> = const { std::cell::Cell::new(None) };
+    /// What the cursor shows, with the pictures: they cannot be loaded while
+    /// the world is drawn.
+    static GHOSTS: std::cell::RefCell<Vec<(pz_lua_api::ghost_tiles::GhostTile, pz_render::Texture)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Notes the camera the first player's view is drawn with.
+pub(crate) fn note_camera(cam: Camera) {
+    CAMERA.set(Some(cam));
+}
+
+/// The cursor of what is being built or carried (`ISBuildingObject`): Lua
+/// gets the square under the mouse once a frame, and says what is to be
+/// shown there and whether the click puts it down.
+pub(crate) fn build_cursor(lua: &mut pz_lua_api::LuaManager) {
+    pz_lua_api::ghost_tiles::clear();
+    GHOSTS.with_borrow_mut(Vec::clear);
+    let Some(cursor) = pz_lua_api::bind_world::dragged(0) else { return };
+    let Some(cam) = CAMERA.get() else { return };
+    let Some([x, y]) = picked_tile_from_mouse(&cam) else { return };
+    let (x, y, z) = (pz_render::iso::fastfloor(x), pz_render::iso::fastfloor(y), pz_render::iso::fastfloor(cam.z));
+    // Build 42.23 has one event for the mouse and one for the pad; before, one
+    // for both.
+    let event = ["OnDoTileBuilding_Keyboard", "OnDoTileBuilding2"].into_iter().find(|e| lua.events.callbacks(e) > 0);
+    let Some(event) = event else { return };
+    let square = pz_lua_api::bind_world::square_value(x, y, z);
+    lua.trigger_event(
+        event,
+        &[
+            pz_kahlua::Value::Table(cursor),
+            pz_kahlua::Value::Bool(true),
+            pz_kahlua::Value::Num(x as f64),
+            pz_kahlua::Value::Num(y as f64),
+            pz_kahlua::Value::Num(z as f64),
+            square,
+        ],
+    );
+    let ghosts = pz_lua_api::ghost_tiles::tiles()
+        .into_iter()
+        .filter_map(|t| pz_render::get_shared_texture(&t.name).map(|texture| (t, texture)))
+        .collect();
+    GHOSTS.set(ghosts);
+}
+
+/// The see-through tiles Lua asked for, over the world.
+pub(crate) fn draw_ghosts(cam: &Camera, out: &mut Vec<pz_render::DrawCmd>) {
+    GHOSTS.with_borrow(|ghosts| {
+        if ghosts.is_empty() {
+            return;
+        }
+        out.push(pz_render::DrawCmd::GlDisable(pz_render::gl::DEPTH_TEST));
+        out.push(pz_render::DrawCmd::BlendFunc(pz_render::gl::SRC_ALPHA, pz_render::gl::ONE_MINUS_SRC_ALPHA));
+        for (t, tex) in ghosts {
+            pz_iso_render::markers::render_ghost_tile(cam, tex, t.rgba, t.at, t.offset, out);
+        }
+        out.push(pz_render::DrawCmd::GlEnable(pz_render::gl::DEPTH_TEST));
+    });
+}
+
 /// Converts the current mouse screen position into an isometric tile coordinate
 /// on `floor(cam.z)` (`UIManager.getTileFromMouse`).
 pub(crate) fn picked_tile_from_mouse(cam: &Camera) -> Option<[f32; 2]> {

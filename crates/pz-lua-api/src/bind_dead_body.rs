@@ -20,7 +20,7 @@ use pz_world::save::visual::DeadBodyRef;
 use crate::expose::{expose_class, int_arg, num_arg, ClassBuilder};
 
 pub const ISO_DEAD_BODY: &str = "zombie.iso.objects.IsoDeadBody";
-const ISO_MOVING_OBJECT: &str = "zombie.iso.IsoMovingObject";
+pub(crate) const ISO_MOVING_OBJECT: &str = "zombie.iso.IsoMovingObject";
 
 pub struct LuaDeadBody {
     pub body: DeadBodyRef,

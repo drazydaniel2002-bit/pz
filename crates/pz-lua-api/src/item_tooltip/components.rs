@@ -82,7 +82,7 @@ pub fn head_condition_max(it: &InventoryItem) -> i32 {
 }
 
 /// `getMaxSharpness()`.
-fn max_sharpness(it: &InventoryItem) -> f32 {
+pub fn max_sharpness(it: &InventoryItem) -> f32 {
     if has_head_condition(it) {
         return head_condition(it) as f32 / head_condition_max(it) as f32;
     }
@@ -289,6 +289,24 @@ pub fn set_sharpness(item: &ItemRef, value: f32) -> pz_entity::runtime_load::Hos
     let result = actual_set_sharpness(item, context, value, &mut notices).map_err(RuntimeHostError::Storage);
     pz_inventory::component_host::emit_native_notices(&notices)?;
     result
+}
+
+/// `setHeadCondition(value)`, for an item that has a head.
+pub fn set_head_condition(item: &ItemRef, value: i32) -> pz_entity::runtime_load::HostResult<()> {
+    use pz_entity::runtime_load::RuntimeHostError;
+    let env = item_env();
+    let Some(context) = env.entity() else { return Ok(()) };
+    let mut notices = Vec::new();
+    let result = actual_attribute_ref(item, context, "HeadCondition").and_then(|instance| {
+        let Some(instance) = instance else { return Ok(()) };
+        let mut instance = instance
+            .try_borrow_mut()
+            .map_err(|_| pz_entity::RuntimeError::BorrowedTransient("AttributeInstance"))?;
+        instance.set_value_from_script_string(&value.to_string(), &mut notices)?;
+        Ok(())
+    });
+    pz_inventory::component_host::emit_native_notices(&notices)?;
+    result.map_err(RuntimeHostError::Storage)
 }
 
 /// `AttributeInstance.stringValue()`.

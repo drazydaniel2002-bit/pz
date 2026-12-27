@@ -60,6 +60,15 @@ pub(crate) fn register(thread: &mut Thread) {
         let r = server_option(c.thread, "SafehouseAllowLoot")? || allow_interact(c.thread, &square, &player)?;
         Ok(c.push(r))
     });
+    // canBeSafehouse(square, player): null outside a server, where nobody
+    // claims a building.
+    class.static_fn("canBeSafehouse", |c| {
+        let client = c.thread.globals().rawget(&Value::str("isClient"));
+        if !client.is_nil() && c.thread.call1(&client, &[])?.truthy() {
+            return Err(unsupported("SafeHouse.canBeSafehouse on a server"));
+        }
+        Ok(c.push(Value::Nil))
+    });
     // isSafehouseAllowClaimWar(safehouse, player): false without the War
     // server option or without a safehouse or a player.
     class.static_fn("isSafehouseAllowClaimWar", |c| {

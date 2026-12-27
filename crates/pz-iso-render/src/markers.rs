@@ -326,6 +326,25 @@ pub fn render_texture_with_depth(
     }
 }
 
+/// A see-through tile over the world: what is about to be built or put down,
+/// drawn where a tile of that square is drawn.
+pub fn render_ghost_tile(cam: &Camera, tex: &Texture, rgba: [f32; 4], at: [f32; 3], offset: [f32; 2], out: &mut Vec<DrawCmd>) {
+    let ts = iso::TILE_SCALE as f32;
+    let [x, y, z] = at;
+    // A tile's picture is 64 by 128 with its square at the bottom.
+    let (left, top) = (32.0 * ts, 96.0 * ts);
+    let sx = iso::x_to_screen(x, y) - cam.off_x as f32 + cam.fix_jiggly_x * cam.zoom - left - offset[0];
+    let sy = iso::y_to_screen(x, y, z, 0) - cam.off_y as f32 + cam.fix_jiggly_y * cam.zoom - top - offset[1];
+    let mut dl = DrawList::default();
+    let [r, g, b, a] = rgba;
+    dl.render(Some(tex), sx, sy, tex.width as f32, tex.height as f32, Rgba(r, g, b, a));
+    for c in dl.cmds {
+        if let DrawCmd::Sprite(s) = c {
+            out.push(DrawCmd::WorldSprite(s, WorldShader::Default { z: 0.0 }));
+        }
+    }
+}
+
 /// A `WorldMarkers` homing point or direction arrow as `update` leaves it
 /// for `renderHomingPoint` / `renderDirectionArrow` (owner: the Lua
 /// callers and `WorldMarkers.update`'s screen-edge placement).

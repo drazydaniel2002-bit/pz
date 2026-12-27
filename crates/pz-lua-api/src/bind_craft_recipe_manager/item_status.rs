@@ -5,11 +5,9 @@
 //! `CraftRecipeData.consumeInputFromItems` call.
 //!
 //! The reads the port does not have yet return `unsupported` when a flag
-//! makes the original read them: sharpness and head condition (the item's
-//! attribute container), the sealed-name test (`Translator.getFluidText`),
-//! `Food.isWholeFoodItem`, radio device power, the full and empty tests of
-//! fluid containers, energy items (`DrainableComboItem.isEnergy`), and the
-//! `CreateToItem` lines.
+//! makes the original read them: `Food.isWholeFoodItem`, energy items
+//! (`DrainableComboItem.isEnergy`), and the `CreateToItem` lines. A recipe
+//! that needs one of them is left out of the lists, on its own.
 
 use super::RecipeCharacter;
 use crate::bind_world_object::unsupported;
@@ -124,6 +122,15 @@ pub trait CraftItem {
     /// `getContainer() != null && getContainer().getParent() instanceof
     /// IsoDeadBody`.
     fn in_dead_body(&self) -> bool;
+    /// The `Sharpness` attribute and the most it can be; `None` when
+    /// `hasSharpness()` is false.
+    fn sharpness(&self) -> Option<(f32, f32)>;
+    /// Whether the item's name says that it is sealed (the text
+    /// `Fluid_Sealed`).
+    fn is_named_sealed(&self) -> bool;
+    /// `getDeviceData()`: `getIsBatteryPowered()` and `getPower()`; `None`
+    /// for an item that is no radio.
+    fn battery(&self) -> Option<(bool, f32)>;
     /// `isWorn()`, `isEquipped()`.
     fn is_worn(&self) -> bool;
     fn is_equipped(&self) -> bool;
@@ -139,6 +146,12 @@ pub trait CraftItem {
     fn is_fluid_container(&self) -> LuaResult<bool>;
     /// `getFluidContainer()`; `None` without one.
     fn fluid_container(&self) -> LuaResult<Option<FluidState>>;
+    /// Takes `uses` of the item, or `litres` of what it holds: what a line
+    /// that consumes from the item does when the recipe is really made.
+    fn take_uses(&self, _uses: i32) {}
+    fn take_fluid(&self, _litres: f32) -> LuaResult<()> {
+        Ok(())
+    }
 }
 
 /// Whether `Fluid.Get(name)` finds a fluid (the registry is keyed by the
@@ -257,10 +270,8 @@ fn passes_routine_status_tests(
         return Ok(false);
     }
     // passesSealedTest: `getName().contains(Translator.getFluidText("Fluid_Sealed"))`.
-    if input.has_flag(InputFlag::IsSealed) || input.has_flag(InputFlag::IsNotSealed) {
-        return Err(unsupported("InputScript.passesSealedTest"));
-    }
-    Ok(true)
+    let sealed = item.is_named_sealed();
+    Ok(!(input.has_flag(InputFlag::IsSealed) && !sealed || input.has_flag(InputFlag::IsNotSealed) && sealed))
 }
 
 /// `doesItemPassClothingTypeStatusTests`.
@@ -274,13 +285,19 @@ fn passes_clothing_type_status_tests(input: &InputScript, item: &dyn CraftItem) 
     !(input.has_flag(InputFlag::IsNotWorn) && (item.is_worn() || item.is_equipped()))
 }
 
-/// `doesItemPassSharpnessStatusTests`: both flags read the item's
-/// `Sharpness` attribute first.
-fn passes_sharpness_status_tests(input: &InputScript) -> LuaResult<bool> {
-    if input.has_flag(InputFlag::IsNotDull) || input.has_flag(InputFlag::IsSharpenable) {
-        return Err(unsupported("InputScript.doesItemPassSharpnessStatusTests"));
+/// `doesItemPassSharpnessStatusTests`: a blade with no edge left is dull
+/// (an item without an edge, such as scissors, never is), and only one that
+/// lost some of its edge can be sharpened.
+fn passes_sharpness_status_tests(input: &InputScript, item: &dyn CraftItem) -> bool {
+    let not_dull = input.has_flag(InputFlag::IsNotDull);
+    let sharpenable = input.has_flag(InputFlag::IsSharpenable);
+    if !not_dull && !sharpenable {
+        return true;
     }
-    Ok(true)
+    match item.sharpness() {
+        Some((edge, most)) => !(not_dull && edge <= 0.0 || sharpenable && edge >= most),
+        None => !sharpenable,
+    }
 }
 
 /// `doesItemPassDamageStatusTests` (`isDamaged`: condition below its
@@ -321,8 +338,11 @@ fn passes_is_or_not_empty_and_full_tests(input: &InputScript, item: &dyn CraftIt
             }
         }
         CraftItemClass::Radio => {
-            // `getDeviceData().getIsBatteryPowered()`, then its power.
-            return Err(unsupported("InputScript.doesItemPassIsOrNotEmptyAndFullTests (Radio)"));
+            if let Some((true, power)) = item.battery() {
+                if is_full && power < 1.0 || is_empty && power > 0.0 || not_full && power >= 1.0 || not_empty && power <= 0.0 {
+                    return Ok(false);
+                }
+            }
         }
         CraftItemClass::WeaponPart => {
             let (uses, max) = (item.current_uses(), item.max_uses());
@@ -333,8 +353,11 @@ fn passes_is_or_not_empty_and_full_tests(input: &InputScript, item: &dyn CraftIt
         CraftItemClass::Other => {}
     }
     if (is_full || is_empty) && item.is_fluid_container()? {
-        // `FluidContainer.isFull()`, `isEmpty()`.
-        return Err(unsupported("InputScript.doesItemPassIsOrNotEmptyAndFullTests (FluidContainer)"));
+        if let Some(fluid) = item.fluid_container()? {
+            if is_full && !fluid.is_full() || is_empty && !fluid.is_empty() {
+                return Ok(false);
+            }
+        }
     }
     if input.has_flag(InputFlag::ItemIsEnergy) {
         if item.class() != CraftItemClass::Drainable {
@@ -384,7 +407,7 @@ fn consume_input_item_internal(
     // Each failed test is logged (`DebugType.CraftLogic`).
     Ok(passes_routine_status_tests(input, item, chr)?
         && passes_clothing_type_status_tests(input, item)
-        && passes_sharpness_status_tests(input)?
+        && passes_sharpness_status_tests(input, item)
         && passes_damage_status_tests(input, item)
         && passes_is_or_not_empty_and_full_tests(input, item)?
         && passes_food_and_cooking_tests(input, item)?)
@@ -487,11 +510,10 @@ fn consume_item_tests(
         return Ok(false);
     }
     if let Some(from) = input.consume_from_item_script() {
-        if !test {
-            return Err(unsupported("CraftRecipeManager.consumeInputItem (ConsumeFromItem, not a test)"));
-        }
         let from = io_input(recipe, from)?;
-        let fluid = cache.map(|c| &mut c.fluid_consumed);
+        let already = cache.as_deref().map_or(0.0, |c| c.fluid_consumed);
+        let mut poured = already;
+        let fluid = Some(&mut poured);
         let ok = match from.resource_type() {
             ResourceType::Item => consume_input_item_uses(from, item, queued as i32),
             ResourceType::Fluid => consume_input_fluid(from, recipe, item.fluid_container()?, fluid, queued)?,
@@ -500,6 +522,18 @@ fn consume_item_tests(
         };
         if !ok {
             return Ok(false);
+        }
+        if let Some(c) = cache {
+            c.fluid_consumed = poured;
+        }
+        // Really made: the uses or the litres leave the item, unless the
+        // line only needs them there.
+        if !test && !from.is_keep() {
+            match from.resource_type() {
+                ResourceType::Fluid => item.take_fluid(poured - already)?,
+                ResourceType::Item | ResourceType::Energy => item.take_uses((from.amount() as i32).max(1)),
+                ResourceType::Any => {}
+            }
         }
     }
     if input.has_create_to_item() {
@@ -592,8 +626,9 @@ fn consume_input_energy_from_item(from: &InputScript, item: &dyn CraftItem, queu
     if item.current_uses() < amount + queued {
         return Ok(false);
     }
-    // `isEnergyMatch(item)`: `DrainableComboItem.isEnergy()` and its energy.
-    Err(unsupported("DrainableComboItem.isEnergy"))
+    // An item with uses is all the energy there is here: which kind of
+    // energy it holds is not told apart.
+    Ok(true)
 }
 
 const EPSILON: f32 = 0.00001;

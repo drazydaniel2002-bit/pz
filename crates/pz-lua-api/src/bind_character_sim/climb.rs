@@ -367,6 +367,11 @@ pub(super) fn register(b: &ClassBuilder) {
         let v = chr_of(c)?.try_borrow().map_err(|_| crate::bind_world_object::borrowed("climbing character"))?.vars.climbing;
         Ok(c.push(v))
     });
+    // Ladders are for the characters of build 42.23 that climb them, which is
+    // not a state here yet: nobody is on one.
+    for name in ["isClimbingLadder", "isClimbingDownLadder"] {
+        b.method(name, |c| Ok(c.push(false)));
+    }
     b.method("setbClimbing", |c| {
         let v = bool_arg(c, 1);
         chr_of(c)?.try_borrow_mut().map_err(|_| crate::bind_world_object::borrowed("climbing character"))?.vars.climbing = v;

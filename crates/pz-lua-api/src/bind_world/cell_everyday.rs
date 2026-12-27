@@ -11,6 +11,16 @@ fn chunk_bounds() -> LuaResult<Option<(i32, i32, i32, i32)>> {
     })
 }
 
+/// The square at `pos`, made if there is none.
+pub(super) fn square_made(t: &mut Thread, pos: (i32, i32, i32)) -> LuaResult<Value> {
+    let there = square_value(pos.0, pos.1, pos.2);
+    if !there.is_nil() {
+        return Ok(there);
+    }
+    crate::bind_map_objects::apply_tile(t, pos, crate::bind_map_objects::PlacedTile::Square)?;
+    Ok(square_value(pos.0, pos.1, pos.2))
+}
+
 pub(super) fn register(b: &ClassBuilder) {
     get(b, "getVehicles", |c| {
         self_cell(c)?;
@@ -35,14 +45,20 @@ pub(super) fn register(b: &ClassBuilder) {
         get(b, name, |c| {
             self_cell(c)?;
             let pos = (fastfloor_d(num_arg(c, 1)), fastfloor_d(num_arg(c, 2)), fastfloor_d(num_arg(c, 3)));
-            let there = square_value(pos.0, pos.1, pos.2);
-            if !there.is_nil() {
-                return Ok(there);
-            }
-            crate::bind_map_objects::apply_tile(c.thread, pos, crate::bind_map_objects::PlacedTile::Square)?;
-            Ok(square_value(pos.0, pos.1, pos.2))
+            square_made(c.thread, pos)
         });
     }
+    void(b, "checkHaveRoof", |c| {
+        self_cell(c)?;
+        let pos = (int_arg(c, 1), int_arg(c, 2), 0);
+        crate::bind_map_objects::apply_tile(c.thread, pos, crate::bind_map_objects::PlacedTile::Roofs)?;
+        Ok(())
+    });
+    // A square is in the world as soon as it is made here.
+    void(b, "ConnectNewSquare", |c| {
+        self_cell(c)?;
+        Ok(())
+    });
     get(b, "getRelativeGridSquare", |c| {
         self_cell(c)?;
         let (x, y, ..) = chunk_bounds()?.unwrap_or((0, 0, 0, 0));

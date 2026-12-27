@@ -12,6 +12,7 @@ pub mod climb_fence;
 pub mod climb_rope;
 pub mod climb_wall;
 pub mod climb_window;
+pub mod everyday;
 pub mod generic_default;
 pub mod idle;
 pub mod player;
@@ -141,6 +142,7 @@ pub fn all<I: 'static>() -> Vec<StateRef<I>> {
         climb_rope::climb_down_sheet_rope(),
     ]
     .into_iter()
+    .chain(everyday::all())
     .chain(zombie::all())
     .chain(animal::all())
     .chain(super::vehicles::all())

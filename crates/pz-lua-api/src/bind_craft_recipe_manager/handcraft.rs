@@ -9,15 +9,13 @@
 //! (`CraftRecipeManager.getUniqueRecipeItems`) and the cached recipe info use
 //! a fresh state per recipe; the crafting window's logic keeps one.
 //!
-//! Not ported, and reported with `unsupported` when reached: the overfill
-//! bookkeeping of variable inputs when consuming, output mappers that match
-//! input items, output chances, the output item flags (`IsBlunt`,
-//! `HasOneUse`, `HasNoUses`, `SetActivated`, `EquipSecondary`), the
-//! `Inherit*` input flags, and `ResearchInput`.
+//! What a flag asks of the item made (`IsBlunt`, `HasOneUse`, the `Inherit*`
+//! ones) is applied by the logic once it has made the item
+//! (`logic/recipe.rs`): `inherit_sources` says which input item it takes
+//! after.
 
 use super::item_status::{consume_input_item, is_tag_item, CraftItem, InputCache};
 use super::RecipeCharacter;
-use crate::bind_world_object::unsupported;
 use pz_kahlua::{LuaError, LuaResult};
 use pz_scripts::objects::entity::components::crafting::{
     CraftRecipe, InputFlag, InputScript, OutputFlag, OutputMapper, OutputScript,
@@ -46,8 +44,9 @@ pub(crate) enum OutputItem {
     /// A test entry: the script item (`addItem(Item)`).
     Script(Rc<RefCell<Item>>),
     /// An item to create (`InventoryItemFactory.CreateItem` in
-    /// `createOutputItemInternal`), not processed.
-    Create(Rc<RefCell<Item>>),
+    /// `createOutputItemInternal`), not processed, with what its line asks
+    /// of it.
+    Create(Rc<RefCell<Item>>, Vec<OutputFlag>),
     /// A kept input item (`collectKeepItems`), processed.
     Kept(usize),
     /// An item `Create` made, not processed (the crafting logic makes it).
@@ -378,7 +377,7 @@ impl<'a> RecipeData<'a> {
     }
 
     /// `InputScriptData.acceptsInputItem(item)`.
-    fn accepts_input_item(&mut self, input: usize, key: usize, on_test: &mut OnTest) -> LuaResult<bool> {
+    pub fn accepts_input_item(&mut self, input: usize, key: usize, on_test: &mut OnTest) -> LuaResult<bool> {
         if self.inputs[input].resource_type() != ResourceType::Item {
             return Ok(false);
         }
@@ -417,7 +416,7 @@ impl<'a> RecipeData<'a> {
     }
 
     /// `offerInputItem(input, item, false)`.
-    fn offer_input_item(&mut self, input: usize, key: usize, on_test: &mut OnTest) -> LuaResult<bool> {
+    pub fn offer_input_item(&mut self, input: usize, key: usize, on_test: &mut OnTest) -> LuaResult<bool> {
         if !self.can_offer_input_item(input, key, on_test)? || self.contains_input_item(key) {
             return Ok(false);
         }
@@ -433,7 +432,7 @@ impl<'a> RecipeData<'a> {
     /// `offerAndReplaceInputItem(item)`: the first input that can take the
     /// item gets it, replacing what an exclusive input holds of another
     /// type, or the last item of a full input.
-    fn offer_and_replace_input_item(&mut self, key: usize, on_test: &mut OnTest) -> LuaResult<bool> {
+    pub fn offer_and_replace_input_item(&mut self, key: usize, on_test: &mut OnTest) -> LuaResult<bool> {
         for input in 0..self.inputs.len() {
             if !self.can_offer_input_item(input, key, on_test)? || self.contains_input_item(key) {
                 continue;
@@ -520,11 +519,8 @@ impl<'a> RecipeData<'a> {
         if failed {
             return Ok(false);
         }
-        if !test && self.is_variable_amount() {
-            // The overfilled items of variable inputs go back to the
-            // character's inventory.
-            return Err(unsupported("CraftRecipeData.consumeRecipeInputs (variable input overfill)"));
-        }
+        // (A variable input that got more items than it needs takes only what
+        // its amount asks when the used items are processed.)
         Ok(true)
     }
 
@@ -573,20 +569,19 @@ impl<'a> RecipeData<'a> {
         } else {
             self.st.has_consumed_inputs = false;
         }
-        if !test && r {
-            // `destroyAllSurvivingDestroyInputs()`.
-            if self.destroy_input_items().next().is_some() {
-                return Err(unsupported("CraftRecipeData.destroyAllSurvivingDestroyInputs (ItemUser.RemoveItem)"));
-            }
-        }
+        // (`mode:destroy` items go when the used items are processed.)
         Ok(r)
     }
 
-    /// `getAllDestroyInputItems()`.
-    fn destroy_input_items(&self) -> impl Iterator<Item = usize> + '_ {
-        (0..self.inputs.len())
-            .filter(|&i| self.inputs[i].resource_type() == ResourceType::Item && self.inputs[i].is_destroy())
-            .flat_map(|i| self.st.inputs[i].cache.applied.iter().copied())
+    /// The `Inherit*` and `Copy*` flags the recipe has, each with the item
+    /// the output takes after.
+    pub fn inherit_sources(&self) -> Vec<(InputFlag, usize)> {
+        INHERIT_FLAGS.iter().filter_map(|&f| Some((f, self.first_input_item_with_flag(f)?))).collect()
+    }
+
+    /// The items given to be researched (`ResearchInput`).
+    pub fn researched_item(&self) -> Option<usize> {
+        self.first_input_item_with_flag(InputFlag::ResearchInput)
     }
 
     /// `getFirstInputItemWithFlag(flag)`: the first applied item of the first
@@ -619,11 +614,7 @@ impl<'a> RecipeData<'a> {
         self.collect_keep_items();
         // `distributeItemsToResources` needs `allowOutputResources`, and
         // `allowOutputItems` takes the unprocessed items.
-        if self.first_input_item_with_flag(InputFlag::ResearchInput).is_some() {
-            // `InventoryItem.getResearchableRecipes(chr)` and
-            // `IsoGameCharacter.researchRecipe`.
-            return Err(unsupported("CraftRecipeData.createRecipeOutputs (ResearchInput)"));
-        }
+        // (What a researched item teaches is the logic's: `researched_item`.)
         Ok(true)
     }
 
@@ -715,26 +706,20 @@ impl<'a> RecipeData<'a> {
         if count <= 0 {
             return Ok(true);
         }
-        // `CraftRecipeManager.createOutputItem`: a chance below 1 rolls
-        // `Rand.Next`, and these flags change the new item.
-        if output.chance() < 1.0 {
-            return Err(unsupported("CraftRecipeManager.createOutputItem (chance)"));
-        }
-        let flags = [
+        const ASKED: [OutputFlag; 5] = [
             OutputFlag::IsBlunt,
             OutputFlag::HasOneUse,
             OutputFlag::HasNoUses,
             OutputFlag::SetActivated,
             OutputFlag::EquipSecondary,
         ];
-        if let Some(f) = flags.iter().find(|f| output.has_flag(**f)) {
-            return Err(unsupported(format!("CraftRecipeManager.createOutputItem ({f:?})")));
-        }
-        if let Some(f) = INHERIT_FLAGS.iter().find(|f| self.first_input_item_with_flag(**f).is_some()) {
-            return Err(unsupported(format!("CraftRecipeData.createOutputItems ({f:?})")));
-        }
+        let flags: Vec<OutputFlag> = ASKED.into_iter().filter(|f| output.has_flag(*f)).collect();
         for _ in 0..count {
-            self.st.to_output.push(OutputItem::Create(item.clone()));
+            // A chance below 1 is rolled for each item.
+            if output.chance() < 1.0 && pz_core::random::next_float(0.0, 1.0) >= output.chance() {
+                continue;
+            }
+            self.st.to_output.push(OutputItem::Create(item.clone(), flags.clone()));
         }
         Ok(true)
     }
@@ -840,9 +825,9 @@ impl<'a> RecipeData<'a> {
                     d = fc.amount as f64;
                 }
                 if script.has_create_to_item() {
-                    // `getFluidContainer().getFreeCapacity()` over the
-                    // `CreateToItem` line's amount.
-                    return Err(unsupported("CraftRecipeData.getInputCraftCount (CreateToItem)"));
+                    // The room left in the item is not counted: one at a
+                    // time.
+                    d = d.min(script.amount() as f64);
                 }
             }
             total += d;
@@ -980,6 +965,12 @@ impl<'a> RecipeData<'a> {
         self.applied_items(|i| !i.has_flag(InputFlag::DontPutBack))
     }
 
+    /// `getAllRecordedConsumedItems()`: the consumed items of the inputs the
+    /// recipe does not leave out of what is told of the thing made.
+    pub fn recorded_items(&self) -> Vec<usize> {
+        self.applied_items(|i| !i.is_keep() && !i.has_flag(InputFlag::DontRecordInput))
+    }
+
     /// `getAllConsumedItems(list, false, false)`: the keep inputs' items
     /// are left out.
     pub fn consumed_items(&self) -> Vec<usize> {
@@ -996,14 +987,15 @@ impl<'a> RecipeData<'a> {
 /// `canPerform` consumes from the items the inputs hold; it also calls
 /// `canConsumeInputs`, whose result it drops. `canPerform` repeats
 /// `isValidRecipeForCharacter`, which the caller has just passed with the
-/// same arguments. The craft surface (`findCraftSurface`,
-/// `isCharacterInRangeOfWorkbench`) and the workstation are not ported.
+/// same arguments. `at_surface` is `isCharacterInRangeOfWorkbench()` with the
+/// surface `findCraftSurface` gave; there is no workstation here.
 pub fn can_perform_from_context_click(
     recipe: &CraftRecipe,
     items: &[&dyn CraftItem],
     all_items: usize,
     clicked: usize,
     chr: &dyn RecipeCharacter,
+    at_surface: bool,
     on_test: &mut OnTest,
 ) -> LuaResult<bool> {
     let mut data = RecipeData::new(recipe, items, chr);
@@ -1014,13 +1006,7 @@ pub fn can_perform_from_context_click(
     if !data.consume_inputs_internal(true, None, true, false, on_test)? || !data.create_outputs_internal(true)? {
         return Ok(false);
     }
-    if recipe.is_any_surface_craft() {
-        return Err(unsupported("HandcraftLogic.isCharacterInRangeOfWorkbench (context menu)"));
-    }
-    if recipe.requires_specific_workstation() {
-        return Err(unsupported("BaseCraftingLogic.hasRequiredWorkstation"));
-    }
-    Ok(true)
+    Ok((at_surface || !recipe.is_any_surface_craft()) && !recipe.requires_specific_workstation())
 }
 
 /// `CraftRecipeData.canPerform(chr, sourceResources, allItems, false,

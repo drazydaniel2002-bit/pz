@@ -11,6 +11,7 @@ pub mod projection;
 pub mod pyramid;
 pub mod rasterize;
 pub mod renderer;
+pub mod streets;
 pub mod style;
 pub mod triangulate;
 pub mod vbo;

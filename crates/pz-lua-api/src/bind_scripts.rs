@@ -20,14 +20,14 @@
 //! and `searchFolders` (file system), `resolveGetItemTypes` (mutates Java
 //! lists from Lua callbacks). TODO(inventory, IsoGameCharacter, Texture).
 
-mod sprite_config;
-mod crafting;
-mod item;
+pub(crate) mod sprite_config;
+pub(crate) mod crafting;
+pub(crate) mod item;
 mod item_recipes;
 pub(crate) use item_recipes::RecipeKnowledge;
 mod models;
 pub(crate) mod recipes;
-mod vehicles;
+pub(crate) mod vehicles;
 
 pub(crate) use crafting::icon_texture_value as recipe_icon_texture;
 
@@ -946,11 +946,8 @@ fn register_base(thread: &mut Thread, sm: &Rc<ScriptManager>) {
         Ok(enum_value(COMPONENT_TYPE_CLASS, t.name()))
     });
     let b = expose_class(thread, CRAFT_RECIPE_COMPONENT_CLASS, Some(COMPONENT_SCRIPT_CLASS));
-    get_obj(&b, "getCraftRecipe", |h, c: &CraftRecipeComponentScript| match c.craft_recipe() {
-        Some(_) => h.child(CRAFT_RECIPE_CLASS, "craftRecipe", |c: &CraftRecipeComponentScript| c.craft_recipe()),
-        None => Value::Nil,
-    });
-    get(&b, "getBuildCategory", |c: &CraftRecipeComponentScript| c.build_category().map(str::to_string));
+    get(&b, "getCraftRecipe", |c: &CraftRecipeComponentScript| script_value(c.craft_recipe_script().as_ref()));
+    get(&b, "getBuildCategory", |c: &CraftRecipeComponentScript| c.build_category());
 }
 
 pub const COMPONENT_TYPE_CLASS: &str = "zombie.entity.ComponentType";
@@ -971,10 +968,12 @@ fn component_value(h: &ScriptHandle, index: usize) -> LuaResult<Value> {
 }
 
 /// The craft recipe an entity script embeds (`CraftRecipeComponentScript`).
-fn entity_recipe(h: &ScriptHandle) -> Value {
-    h.child(CRAFT_RECIPE_CLASS, "component:CraftRecipe/craftRecipe", |e: &GameEntityScript| {
-        e.component::<CraftRecipeComponentScript>(ComponentType::CraftRecipe)?.craft_recipe()
-    })
+pub(crate) fn entity_recipe(entity: &ScriptRef) -> Option<ScriptRef> {
+    entity
+        .downcast::<GameEntityScript>()?
+        .borrow()
+        .component::<CraftRecipeComponentScript>(ComponentType::CraftRecipe)?
+        .craft_recipe_script()
 }
 
 // ---- ScriptManager ----
@@ -1070,29 +1069,20 @@ const MANAGER_LISTS: &[(&str, ScriptType)] = &[
 
 /// Entities whose `CraftRecipe` component holds a buildable recipe, with
 /// the recipe's name (`getAllBuildableRecipes`' scan).
-fn buildable_recipes(sm: &ScriptManager) -> Vec<(ScriptRef, Option<String>)> {
+pub(crate) fn buildable_recipes(sm: &ScriptManager) -> Vec<(ScriptRef, Option<String>)> {
     let mut out = Vec::new();
     for e in sm.collection(ScriptType::Entity).get_all_scripts() {
-        let Some(entity) = e.downcast::<GameEntityScript>() else { continue };
-        let entity = entity.borrow();
-        let recipe = entity
-            .component::<CraftRecipeComponentScript>(ComponentType::CraftRecipe)
-            .and_then(CraftRecipeComponentScript::craft_recipe);
-        if let Some(r) = recipe.filter(|r| r.is_buildable_recipe()) {
-            out.push((e.clone(), r.name().map(str::to_string)));
+        let Some(recipe) = entity_recipe(&e).and_then(|r| r.downcast::<CraftRecipe>()) else { continue };
+        let recipe = recipe.borrow();
+        if recipe.is_buildable_recipe() {
+            out.push((e.clone(), recipe.name().map(str::to_string)));
         }
     }
     out
 }
 
 fn entity_recipe_value(entity: &ScriptRef) -> Value {
-    match script_value(Some(entity)) {
-        Value::Object(o) => match o.as_any().downcast_ref::<ScriptHandle>() {
-            Some(h) => entity_recipe(h),
-            None => Value::Nil,
-        },
-        _ => Value::Nil,
-    }
+    script_value(entity_recipe(entity).as_ref())
 }
 
 /// Collects all `CraftRecipe` scripts (standalone `craftRecipe` blocks and
@@ -1104,14 +1094,8 @@ fn for_each_craft_recipe(sm: &ScriptManager, mut f: impl FnMut(&CraftRecipe)) {
         }
     }
     for e in sm.collection(ScriptType::Entity).get_all_scripts() {
-        if let Some(entity) = e.downcast::<GameEntityScript>() {
-            let entity = entity.borrow();
-            if let Some(r) = entity
-                .component::<CraftRecipeComponentScript>(ComponentType::CraftRecipe)
-                .and_then(CraftRecipeComponentScript::craft_recipe)
-            {
-                f(r);
-            }
+        if let Some(r) = entity_recipe(&e).and_then(|r| r.downcast::<CraftRecipe>()) {
+            f(&r.borrow());
         }
     }
 }

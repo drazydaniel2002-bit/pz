@@ -27,6 +27,8 @@ pub fn reset_session_bindings() {
     crate::bind_everyday_globals::reset_session_handles();
     crate::bind_global_gameplay::reset_session_handles();
     crate::bind_spawn_debugger::reset_session_handles();
+    crate::lua_zombies::reset_session_handles();
+    crate::lua_paths::reset_session_handles();
     crate::bind_ambient_audio::reset_session_handles();
     crate::bind_type_util::reset_session_handles();
     crate::bind_character_sim::reset_session_handles();

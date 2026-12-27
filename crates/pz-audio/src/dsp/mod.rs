@@ -4,6 +4,8 @@
 //! Each effect processes interleaved blocks in place and takes its
 //! parameters in the order of the matching `FMOD_DSP_<TYPE>_*` indices.
 
+pub mod dynamics;
+pub mod eq;
 pub mod fader;
 pub mod pan;
 
@@ -19,6 +21,29 @@ pub trait Dsp: Send {
     fn set_param(&mut self, _index: usize, _value: f32) {}
 }
 
+/// Multiply a block by a gain for each side that goes from one value to
+/// another: a level that jumps from block to block is heard as a buzz.
+pub fn ramp(buf: &mut [f32], channels: usize, from: [f32; 2], to: [f32; 2]) {
+    if from == to {
+        if to != [1.0; 2] {
+            for frame in buf.chunks_exact_mut(channels) {
+                for (c, s) in frame.iter_mut().enumerate() {
+                    *s *= to[c.min(1)];
+                }
+            }
+        }
+        return;
+    }
+    let step = 1.0 / (buf.len() / channels).max(1) as f32;
+    for (i, frame) in buf.chunks_exact_mut(channels).enumerate() {
+        let t = (i + 1) as f32 * step;
+        for (c, s) in frame.iter_mut().enumerate() {
+            let c = c.min(1);
+            *s *= from[c] + (to[c] - from[c]) * t;
+        }
+    }
+}
+
 use crate::bank::{effect_type, Effect, ParamValue};
 
 /// Build the runtime DSP for a bank effect, or `None` for effects that do
@@ -28,7 +53,7 @@ pub fn from_effect(e: &Effect, _rate: u32, event_range: (f32, f32)) -> Option<Bo
     let f = |i: usize| e.params.get(i).map_or(0.0, ParamValue::as_f32);
     let b = |i: usize| matches!(e.params.get(i), Some(ParamValue::Bool(true)));
     match e.kind {
-        effect_type::FADER => Some(Box::new(fader::Fader { gain_db: f(0) })),
+        effect_type::FADER => Some(Box::new(fader::Fader { gain_db: f(0), last: None })),
         effect_type::PAN => {
             let i = |k: usize| match e.params.get(k) {
                 Some(ParamValue::Int(v)) => *v,
@@ -42,6 +67,9 @@ pub fn from_effect(e: &Effect, _rate: u32, event_range: (f32, f32)) -> Option<Bo
             p.min_extent = f(16);
             Some(Box::new(p))
         }
+        effect_type::LIMITER => Some(Box::new(dynamics::Limiter::new(f(0), f(1), f(2)))),
+        effect_type::COMPRESSOR => Some(Box::new(dynamics::Compressor::new(f(0), f(1), f(2), f(3), f(4)))),
+        effect_type::MULTIBAND_EQ => Some(Box::new(eq::MultibandEq::new(f))),
         _ => None,
     }
 }

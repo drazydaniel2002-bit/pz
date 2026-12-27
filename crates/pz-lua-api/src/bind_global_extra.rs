@@ -14,106 +14,40 @@
 //!   `sendRemoveAndGrabAnimalFromTrailer(animalOrBody, player, vehicle, item)`
 
 use crate::bind_character_sim::{character_value, LuaGameCharacterRef};
-use crate::bind_characters::{shared_characters, LuaItem};
-use crate::bind_java_util::JavaList;
-use crate::bind_registry::shared_script_manager;
+use crate::bind_spawn_debugger::chance_arg;
 use crate::expose::{global, int_arg, str_arg};
-use pz_characters::character::zombie::ZombieSpawn;
-use pz_characters::character::{DefaultSimContext, GameCharacter};
-use pz_characters::survivor::SurvivorDesc;
-use pz_kahlua::{LuaError, LuaResult, Thread, Value};
+use crate::lua_zombies;
+use pz_kahlua::{Thread, Value};
 use std::cell::RefCell;
-use std::rc::Rc;
 
 thread_local! {
     static FAKE_ATTACKER: RefCell<Option<LuaGameCharacterRef>> = const { RefCell::new(None) };
-    static SPAWNED_AREA_ZOMBIES: RefCell<Vec<LuaGameCharacterRef>> = const { RefCell::new(Vec::new()) };
     static STATS_TRANSMISSION: RefCell<bool> = const { RefCell::new(false) };
 }
 
 pub(crate) fn reset_session_handles() {
     FAKE_ATTACKER.with(|f| *f.borrow_mut() = None);
-    SPAWNED_AREA_ZOMBIES.with(|z| z.borrow_mut().clear());
     STATS_TRANSMISSION.with(|s| *s.borrow_mut() = false);
-}
-
-fn spawn_area_zombie(x: f32, y: f32, z: f32, female: Option<bool>) -> LuaResult<LuaGameCharacterRef> {
-    let sm = shared_script_manager();
-    let chars = shared_characters();
-    let ctx = DefaultSimContext;
-    let mut create_survivor = || {
-        let mut ch = chars.borrow_mut();
-        let mut d = SurvivorDesc::<LuaItem>::new(&mut ch, &sm)?;
-        if let Some(f) = female {
-            d.set_female(f);
-        }
-        Ok(Rc::new(RefCell::new(d)))
-    };
-    let mut zombie = GameCharacter::new_zombie(
-        &sm,
-        &ctx,
-        ZombieSpawn {
-            descriptor: None,
-            create_survivor: &mut create_survivor,
-        },
-    )
-    .map_err(|e| LuaError::runtime(format!("addZombiesInOutfitArea failed: {e}")))?;
-    zombie.set_x(x);
-    zombie.set_y(y);
-    zombie.set_z(z);
-    if let Some(f) = female {
-        zombie.zombie.female = f;
-    }
-    let z_ref = Rc::new(RefCell::new(zombie));
-    SPAWNED_AREA_ZOMBIES.with(|s| s.borrow_mut().push(z_ref.clone()));
-    Ok(z_ref)
 }
 
 pub fn register(thread: &mut Thread) {
     // `addZombiesInOutfitArea(x1, y1, x2, y2, z, totalZombies, outfit, femaleChance)`
     global(thread, "addZombiesInOutfitArea", |c| {
-        let x1 = int_arg(c, 0);
-        let y1 = int_arg(c, 1);
-        let x2 = int_arg(c, 2);
-        let y2 = int_arg(c, 3);
-        let z = int_arg(c, 4) as f32;
+        let [x1, y1, x2, y2, z] = [0, 1, 2, 3, 4].map(|i| int_arg(c, i));
         let total = int_arg(c, 5).max(0) as usize;
-        let _outfit = str_arg(c, 6);
-        let female_chance = match c.arg(7) {
-            Value::Num(n) => Some((n as i32).clamp(0, 100)),
-            _ => None,
-        };
-        let (min_x, max_x) = if x1 <= x2 { (x1, x2) } else { (x2, x1) };
-        let (min_y, max_y) = if y1 <= y2 { (y1, y2) } else { (y2, y1) };
-        let span_x = (max_x - min_x) as f32;
-        let span_y = (max_y - min_y) as f32;
-
-        let list = JavaList::new(Vec::with_capacity(total));
-        for i in 0..total {
-            let t = if total <= 1 {
-                0.5
-            } else {
-                i as f32 / (total - 1) as f32
-            };
-            let px = min_x as f32 + span_x * t + 0.5;
-            let py = min_y as f32 + span_y * t + 0.5;
-            let female = female_chance.map(|pct| ((i * 37) % 100) < pct as usize);
-            let zb = spawn_area_zombie(px, py, z, female)?;
-            list.push(character_value(&zb))?;
-        }
-        Ok(c.push(Value::Object(Rc::new(list))))
+        let outfit = str_arg(c, 6);
+        let within = |a: i32, b: i32| (a.min(b) + pz_core::random::next((a - b).abs() + 1)) as f32 + 0.5;
+        let place = |_| (within(x1, x2), within(y1, y2), z as f32);
+        let made = lua_zombies::several(c.thread, total, outfit.as_deref(), chance_arg(c, 7), Some(1.0), place)?;
+        Ok(c.push(lua_zombies::list(&made)))
     });
 
     // `addZombiesInBuilding(buildingDef, totalZombies, outfit, roomDef, femaleChance)`
     global(thread, "addZombiesInBuilding", |c| {
         let bdef = c.arg(0);
         let total = int_arg(c, 1).max(0) as usize;
-        let _outfit = str_arg(c, 2);
+        let outfit = str_arg(c, 2);
         let _room = c.arg(3);
-        let female_chance = match c.arg(4) {
-            Value::Num(n) => Some((n as i32).clamp(0, 100)),
-            _ => None,
-        };
         let (bx, by) = if !bdef.is_nil() {
             let gx = c.thread.table_get(&bdef, &Value::str("getX"))?;
             let gy = c.thread.table_get(&bdef, &Value::str("getY"))?;
@@ -133,13 +67,9 @@ pub fn register(thread: &mut Thread) {
         } else {
             (0.0, 0.0)
         };
-        let list = JavaList::new(Vec::with_capacity(total));
-        for i in 0..total {
-            let female = female_chance.map(|pct| ((i * 37) % 100) < pct as usize);
-            let zb = spawn_area_zombie(bx + 0.5, by + 0.5, 0.0, female)?;
-            list.push(character_value(&zb))?;
-        }
-        Ok(c.push(Value::Object(Rc::new(list))))
+        let place = |_| (bx + 0.5, by + 0.5, 0.0);
+        let made = lua_zombies::several(c.thread, total, outfit.as_deref(), chance_arg(c, 4), Some(1.0), place)?;
+        Ok(c.push(lua_zombies::list(&made)))
     });
 
     // `getFakeAttacker()`: lazily constructed `IsoZombie` used by debug/clothing blood tools.
@@ -148,7 +78,7 @@ pub fn register(thread: &mut Thread) {
         let attacker = match existing {
             Some(z) => z,
             None => {
-                let z = spawn_area_zombie(0.0, 0.0, 0.0, Some(false))?;
+                let z = lua_zombies::body(&lua_zombies::Order { female: Some(false), ..Default::default() })?;
                 FAKE_ATTACKER.with(|f| *f.borrow_mut() = Some(z.clone()));
                 z
             }

@@ -9,13 +9,15 @@ pub struct SquareLighting {
     /// `getLightLevel(playerIndex)`: `max(r, g, b)` of `lightInfo()`
     /// (`getLightLevel2()` for -1).
     pub light_level: f32,
+    /// The mean of `lightInfo()`'s red, green and blue.
+    pub mean: f32,
     /// Visibility bits: 1 seen, 2 canSee, 4 couldSee.
     pub vis: u8,
 }
 
 /// A square no lighting frame has decoded keeps its constructor's
 /// `ColorInfo` (white) and no visibility bits.
-const UNDECODED: SquareLighting = SquareLighting { light_level: 1.0, vis: 0 };
+const UNDECODED: SquareLighting = SquareLighting { light_level: 1.0, mean: 1.0, vis: 0 };
 
 pub type SquareLightSource = Box<dyn Fn(i32, i32, i32, i32) -> Option<SquareLighting>>;
 
@@ -30,7 +32,7 @@ pub fn install_square_light(source: Option<SquareLightSource>) {
     drop(retired);
 }
 
-pub(crate) fn square_lighting(player: i32, x: i32, y: i32, z: i32) -> SquareLighting {
+pub fn square_lighting(player: i32, x: i32, y: i32, z: i32) -> SquareLighting {
     let source = SQUARE_LIGHT.with(|s| s.borrow().clone());
     source.and_then(|f| f(player, x, y, z)).unwrap_or(UNDECODED)
 }
@@ -305,6 +307,11 @@ pub(super) fn register(b: &ClassBuilder) {
     edge(b, "isBlockedTo", |env, a, other| env.is_blocked_to(a, other));
     edge(b, "isWallTo", |env, a, other| a.is_wall_to(other, env.sprites, env.cell));
     edge(b, "isWindowTo", |env, a, other| a.is_window_to(other, env.sprites, env.cell));
+    edge(b, "isSomethingTo", |env, a, other| {
+        a.is_wall_to(other, env.sprites, env.cell)
+            || a.is_window_to(other, env.sprites, env.cell)
+            || a.is_door_to(other, env.sprites, env.cell)
+    });
     edge(b, "isDoorTo", |env, a, other| a.is_door_to(other, env.sprites, env.cell));
     // `getWorldObjects()`: the square's `worldObjects` in order. Lua gets a
     // snapshot ArrayList; writes to it do not reach the square.
@@ -349,6 +356,21 @@ pub(super) fn register(b: &ClassBuilder) {
             .map(|object| square_object_value(object, (x, y, z)))
             .collect::<LuaResult<Vec<_>>>()?;
         Ok(crate::bind_java_util::list_value(items))
+    });
+    // `switchLight(on)`: every lamp of the square.
+    get(b, "switchLight", |c| {
+        let (x, y, z) = self_square(c)?;
+        let on = matches!(c.arg(1), Value::Bool(true));
+        let objects = with_square(x, y, z, |square| {
+            Ok(square.objects.iter().map(|slot| slot.ref_handle()).collect::<Vec<_>>())
+        })?;
+        for object in objects {
+            let mut object = object.try_borrow_mut().map_err(|_| crate::bind_world_object::borrowed("IsoLightSwitch"))?;
+            if let pz_world::objects::ObjectKind::LightSwitch(light) = &mut object.kind {
+                light.activated = on && light.bulb_item.is_some();
+            }
+        }
+        Ok(Value::Nil)
     });
     // `getSpecialObjects()`: the square's special objects (doors, windows,
     // thumpables, curtains, etc.) resolved from `special_objects`.

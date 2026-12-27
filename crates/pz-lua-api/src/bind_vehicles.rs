@@ -217,14 +217,23 @@ fn register_vehicle(thread: &mut Thread) {
         Ok(c.push(f(d)))
     });
     vmethod!(b, "getScriptName", |v, c| Value::str(&v.script_name()));
+    // The same object `ScriptManager` gives for the script.
     vmethod!(b, "getScript", |v, c| v.script().map_or(Value::Nil, |s| {
-        Value::Object(Rc::new(LuaVehicleScript(s)))
+        crate::bind_scripts::script_value(Some(&pz_scripts::ScriptRef::from_shared(s)))
     }));
     vmethod!(b, "getPartById", |v, c| {
         let id = str_arg(c, 1);
         id.and_then(|id| v.part_by_id(&id))
             .map_or(Value::Nil, |p| vlua::part_value(&p))
     });
+    vmethod!(b, "getPartIndex", |v, c| {
+        Value::from(str_arg(c, 1).map_or(-1, |id| v.part_index(&id)))
+    });
+    vmethod!(b, "getBrakingForce", |v, c| f(v.braking_force()));
+    // As any `IsoObject`: a vehicle has neither a name nor a sprite.
+    for name in ["getName", "getSprite", "getProperties", "getTextureName", "getSpriteName"] {
+        b.method(name, |c| Ok(c.push(Value::Nil)));
+    }
     vmethod!(b, "getPartByIndex", |v, c| v
         .part_by_index(int_arg(c, 1))
         .map_or(Value::Nil, |p| vlua::part_value(&p)));
@@ -483,6 +492,10 @@ fn register_part(thread: &mut Thread) {
                 .position(|x| Rc::ptr_eq(x, &p))
                 .map_or(-1, |i| i as i32) as f64,
         )
+    });
+    pmethod!(b, "getScriptPart", |p, c| match (p.vehicle().script(), p.id()) {
+        (Some(script), Some(id)) => crate::bind_scripts::vehicles::part_of(&script, &id),
+        _ => Value::Nil,
     });
     pmethod!(b, "getArea", |p, c| opt(p.area()));
     pmethod!(b, "getCategory", |p, c| opt(p.st().category.clone()));
@@ -776,12 +789,23 @@ fn register_door_window_light(thread: &mut Thread) {
     });
 }
 
+/// The vehicle script a method is called on.
+fn this_script(c: &NativeCall<'_>) -> LuaResult<Rc<std::cell::RefCell<pz_scripts::objects::vehicles::VehicleScript>>> {
+    if let Value::Object(o) = c.arg(0) {
+        let handle = o.as_any().downcast_ref::<crate::bind_scripts::ScriptHandle>();
+        if let Some(script) = handle.and_then(|h| h.root.downcast()) {
+            return Ok(script);
+        }
+    }
+    with_this::<LuaVehicleScript, _>(c, |s| s.0.clone())
+}
+
 fn register_script(thread: &mut Thread) {
     let b = expose_class(thread, vlua::VEHICLE_SCRIPT_CLASS, None);
     macro_rules! smethod {
         ($name:literal, |$s:ident| $body:expr) => {
             b.method($name, |c| {
-                let s = with_this::<LuaVehicleScript, _>(c, |s| s.0.clone())?;
+                let s = this_script(c)?;
                 let $s = s.borrow();
                 let r: Value = $body;
                 Ok(c.push(r))

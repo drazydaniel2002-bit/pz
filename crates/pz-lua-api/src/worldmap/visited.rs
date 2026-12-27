@@ -13,6 +13,11 @@ thread_local! {
 /// `ZomboidFileSystem.getFileNameInCurrentSave("map_visited.bin")`; `None`
 /// without an installed file system.
 fn save_file() -> Option<PathBuf> {
+    file_in_save("map_visited.bin")
+}
+
+/// `ZomboidFileSystem.getFileNameInCurrentSave(name)`.
+pub(super) fn file_in_save(name: &str) -> Option<PathBuf> {
     let fs = super::FS.with(|f| f.borrow().clone())?;
     let saves = crate::bind_save::save_dir(&fs);
     let mode = crate::bind_save::game_mode_cache_name().ok()?;
@@ -25,7 +30,7 @@ fn save_file() -> Option<PathBuf> {
         PathBuf::from(saves)
             .join(mode)
             .join(&core.game_save_world)
-            .join("map_visited.bin"),
+            .join(name),
     )
 }
 

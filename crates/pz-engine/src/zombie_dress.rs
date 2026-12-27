@@ -8,6 +8,7 @@ use pz_lua_api::bind_character_sim::LuaGameCharacter;
 use pz_lua_api::bind_sandbox::{current_bool, current_double};
 use pz_lua_api::bind_world::try_with_world_read;
 use pz_lua_api::bind_zombie_outfits::{shared_zombie_outfits, LuaDressWorld};
+use pz_lua_api::lua_zombies::Dress;
 
 /// The world `ZombiesZoneDefinition` reads. Each query reads the world on
 /// its own: dressing creates items, and their Lua callbacks may take the
@@ -64,6 +65,30 @@ pub fn dress_zombie(thread: &Thread, chr: &mut LuaGameCharacter) -> Result<(), S
     if !chr.is_zombie() || !(chr.zombie.dress_in_random_outfit || !chr.zombie.persistent_outfit_init) {
         return Ok(());
     }
+    with_wardrobe(thread, |cx| chr.model_manager_dress_in_random_outfit(cx))
+}
+
+/// The clothes a script asks for ([`pz_lua_api::lua_zombies::Dresser`]).
+pub fn dress_as_told(thread: &Thread, chr: &mut LuaGameCharacter, what: Dress<'_>) -> Result<(), String> {
+    with_wardrobe(thread, |cx| match what {
+        Dress::Persistent(name) => chr.dress_in_persistent_outfit(name, cx),
+        Dress::Named(name) => {
+            chr.zombie.persistent_outfit_init = true;
+            chr.zombie_dress_in_named_outfit(name, cx)
+        }
+        Dress::Random => {
+            chr.zombie.persistent_outfit_init = true;
+            chr.zombie.dress_in_random_outfit = false;
+            chr.zzd_dress_in_random_outfit(cx)
+        }
+    })
+}
+
+/// Runs `f` with everything dressing a zombie reads.
+fn with_wardrobe(
+    thread: &Thread,
+    f: impl FnOnce(&mut ZombieDressCx<'_>) -> pz_scripts::ScriptResult<()>,
+) -> Result<(), String> {
     let days = pz_lua_api::bind_climate::shared_game_time()
         .borrow()
         .world_age_days_since_begin(sandbox_int("TimeSinceApo", 1));
@@ -94,7 +119,7 @@ pub fn dress_zombie(thread: &Thread, chr: &mut LuaGameCharacter) -> Result<(), S
             chance_of_attached_weapon: sandbox_int("ZombieLore.ChanceOfAttachedWeapon", 6),
         };
         let mut cx = ZombieDressCx { chars: &chars, dress, outfits: &mut outfits, world: &mut world, settings };
-        chr.model_manager_dress_in_random_outfit(&mut cx)
+        f(&mut cx)
     });
     match result {
         None => Err("no outfits or clothing assets to dress the zombie".into()),

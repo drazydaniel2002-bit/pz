@@ -331,8 +331,9 @@ impl<I: 'static> GameCharacter<I> {
                     t.small_vehicle = v.small;
                     t.passenger_exposed = v.exposed;
                 }
-                t.lunge_blocked =
-                    cx.world.line_clear_collide(self.vars.x, self.vars.y, t.x, t.y, fastfloor(self.vars.z), Some(id), LCC_CLOSE_TO_WALLS);
+                // The lunge asks from four squares on.
+                t.lunge_blocked = length(self.vars.x - t.x, self.vars.y - t.y) <= 4.0
+                    && cx.world.line_clear_collide(self.vars.x, self.vars.y, t.x, t.y, fastfloor(self.vars.z), Some(id), LCC_CLOSE_TO_WALLS);
             }
         }
         if let Some(crate::character::state::ThumpTarget::Object(o)) = self.zombie.thump_target {

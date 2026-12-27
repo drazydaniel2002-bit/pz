@@ -1197,6 +1197,7 @@ fn register_device_fields(thread: &mut Thread) {
             });
         };
     }
+    dget!("getMediaType", |d| Value::Num(f64::from(d.media_type)));
     dget!("getDeviceName", |d| Value::str(&d.device_name));
     dget!("getIsTwoWay", |d| Value::Bool(d.two_way));
     dget!("getTransmitRange", |d| Value::Num(d.transmit_range as f64));

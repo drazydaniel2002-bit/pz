@@ -128,6 +128,8 @@ pub struct Pan {
     pub min_extent: f32,
     /// Listener-relative position: x right, y up, z forward.
     pub position: [f32; 3],
+    /// The gains the last block ended with.
+    pub(crate) last: Option<(f32, f32)>,
 }
 
 impl Pan {
@@ -140,6 +142,7 @@ impl Pan {
             sound_size: 0.0,
             min_extent: 0.0,
             position: [0.0, 0.0, 0.0],
+            last: None,
         }
     }
 
@@ -197,15 +200,17 @@ impl Dsp for Pan {
 
     fn process(&mut self, buf: &mut [f32], channels: usize) {
         let (l, r) = self.stereo_gains();
+        let (from_l, from_r) = self.last.replace((l, r)).unwrap_or((l, r));
         for frame in buf.chunks_exact_mut(channels) {
             let m = frame.iter().sum::<f32>() / channels as f32;
-            if channels >= 2 {
-                frame[0] = m * l;
-                frame[1] = m * r;
-                frame[2..].iter_mut().for_each(|s| *s = 0.0);
-            } else {
-                frame[0] = m * (l + r) * 0.5;
+            for (c, s) in frame.iter_mut().enumerate() {
+                *s = if c < 2 { m } else { 0.0 };
             }
+        }
+        if channels >= 2 {
+            super::ramp(buf, channels, [from_l, from_r], [l, r]);
+        } else {
+            super::ramp(buf, 1, [(from_l + from_r) * 0.5; 2], [(l + r) * 0.5; 2]);
         }
     }
 }

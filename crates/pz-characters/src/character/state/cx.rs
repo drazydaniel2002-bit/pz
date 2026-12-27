@@ -509,10 +509,10 @@ pub trait StateWorld<I> {
     fn game_speed(&self) -> i32 {
         1
     }
-    /// `getDeferredMovement(tempo).getLengthSquared()`: the root motion the
-    /// animation has for `chr` this frame (`runningTime`).
-    fn deferred_movement_length_sq(&self, _chr: i32) -> f32 {
-        0.0
+    /// `getDeferredMovement(tempo)`: the root motion the animation has for
+    /// `chr` this frame.
+    fn deferred_movement(&self, _chr: i32) -> (f32, f32) {
+        (0.0, 0.0)
     }
     /// The characters on a square (`getMovingObjects()`).
     fn characters_on_square(&self, _sq: (i32, i32, i32)) -> Vec<i32> {
@@ -526,8 +526,8 @@ pub trait StateWorld<I> {
     /// characters, bumps; the world owns the other characters).
     fn separate(&mut self, _chr: &mut GameCharacter<I>) {}
     /// `getPathFindBehavior2().shouldBeMoving()`.
-    fn path_should_be_moving(&self, _chr: i32) -> bool {
-        false
+    fn path_should_be_moving(&self, chr: &GameCharacter<I>) -> bool {
+        self.path_behavior(chr.id).is_some_and(|b| b.should_be_moving(chr))
     }
     /// `getAdvancedAnimator().containsAnyIdleNodes()`.
     fn contains_any_idle_nodes(&self, _chr: i32) -> bool {

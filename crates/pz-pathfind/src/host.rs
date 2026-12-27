@@ -440,6 +440,19 @@ impl PathHost {
         slot.behavior.update_speed(chr, &mut ctx, speed_mul)
     }
 
+    /// `f` with character `id`'s behaviour, its queued results delivered,
+    /// and what the behaviour reads (the goals without a method here).
+    pub fn with_behavior<G: GetSquare, R>(
+        &mut self,
+        id: CharacterId,
+        chr: &mut dyn PathMover,
+        env: &PathEnv<'_, '_, '_, G>,
+        f: impl FnOnce(&mut PathFindBehavior2, &mut dyn PathMover, &mut PathContext<'_, '_, '_, G>) -> R,
+    ) -> R {
+        let slot = self.slots.flushed(id, chr, env.seating);
+        f(&mut slot.behavior, chr, &mut context(&mut self.service, env))
+    }
+
     /// `getPathFindBehavior2().cancel()`: only the flag, as in Java (the
     /// request runs on and its result is still delivered).
     pub fn path_cancel(&mut self, id: CharacterId, chr: &mut dyn PathMover) {

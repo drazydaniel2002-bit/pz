@@ -10,18 +10,14 @@
 //! - Coroutine stack inspection: `getCoroutineTop`, `getCoroutineObjStack`,
 //!   `getCoroutineCallframeStack`
 
-use crate::bind_character_sim::{character_value, LuaGameCharacterRef};
-use crate::bind_characters::{desc_arg, shared_characters, LuaItem};
+use crate::bind_character_sim::character_value;
+use crate::bind_characters::desc_arg;
 use crate::bind_dead_body::dead_body_value;
-use crate::bind_java_util::JavaList;
-use crate::bind_registry::shared_script_manager;
 use crate::bind_world::{square_coords, with_cell_square_mut};
 use crate::expose::{bool_arg, expose_class, global, int_arg, num_arg, str_arg, JavaEnum};
-use pz_characters::character::zombie::ZombieSpawn;
-use pz_characters::character::{DefaultSimContext, GameCharacter};
-use pz_characters::survivor::SurvivorDesc;
+use crate::lua_zombies::{self, Order};
 use pz_kahlua::value::LuaObject;
-use pz_kahlua::{LuaError, LuaResult, TableRef, Thread, Value};
+use pz_kahlua::{TableRef, Thread, Value};
 use pz_vehicles::lua::vehicle_value;
 use pz_vehicles::vehicle::{BaseVehicle, VehicleRef};
 use pz_world::save::visual::{CorpseVisual, HumanVisual, IsoDeadBody, MovingBase};
@@ -38,7 +34,6 @@ pub const LUA_CALL_FRAME_CLASS: &str = "se.krka.kahlua.vm.LuaCallFrame";
 #[derive(Default)]
 struct SpawnDebuggerState {
     next_body_id: i16,
-    spawned_zombies: Vec<LuaGameCharacterRef>,
     spawned_vehicles: Vec<VehicleRef>,
     write_breakpoints: HashMap<usize, HashSet<String>>,
     read_breakpoints: HashMap<usize, HashSet<String>>,
@@ -50,11 +45,6 @@ thread_local! {
 
 pub(crate) fn reset_session_handles() {
     STATE.with(|s| *s.borrow_mut() = SpawnDebuggerState::default());
-}
-
-/// Drain zombies created via `createZombie` / `addZombiesInOutfit` / `spawnHorde`.
-pub fn take_spawned_zombies() -> Vec<LuaGameCharacterRef> {
-    STATE.with(|s| std::mem::take(&mut s.borrow_mut().spawned_zombies))
 }
 
 /// Drain vehicles created via `addVehicle` / `addVehicleDebug`.
@@ -118,48 +108,12 @@ fn dir_from_value(v: &Value) -> Option<IsoDirections> {
     }
 }
 
-fn spawn_one_zombie(
-    x: f32,
-    y: f32,
-    z: f32,
-    desc: Option<Rc<RefCell<SurvivorDesc<LuaItem>>>>,
-    palette: i32,
-    dir: Option<IsoDirections>,
-    female_override: Option<bool>,
-) -> LuaResult<LuaGameCharacterRef> {
-    let sm = shared_script_manager();
-    let chars = shared_characters();
-    let ctx = DefaultSimContext;
-    let mut create_survivor = || {
-        let mut ch = chars.borrow_mut();
-        let mut d = SurvivorDesc::<LuaItem>::new(&mut ch, &sm)?;
-        if let Some(f) = female_override {
-            d.set_female(f);
-        }
-        Ok(Rc::new(RefCell::new(d)))
-    };
-    let descriptor = desc.map(|d| (d, palette.max(1)));
-    let mut zombie = GameCharacter::new_zombie(
-        &sm,
-        &ctx,
-        ZombieSpawn {
-            descriptor,
-            create_survivor: &mut create_survivor,
-        },
-    )
-    .map_err(|e| LuaError::runtime(format!("createZombie failed: {e}")))?;
-    zombie.set_x(x);
-    zombie.set_y(y);
-    zombie.set_z(z);
-    if let Some(d) = dir {
-        zombie.set_forward_iso_direction(d);
+/// `femaleChance`: `null` leaves it to the zombie.
+pub(crate) fn chance_arg(c: &pz_kahlua::NativeCall<'_>, i: usize) -> Option<i32> {
+    match c.arg(i) {
+        Value::Num(n) => Some((n as i32).clamp(0, 100)),
+        _ => None,
     }
-    if let Some(f) = female_override {
-        zombie.zombie.female = f;
-    }
-    let z_ref = Rc::new(RefCell::new(zombie));
-    STATE.with(|s| s.borrow_mut().spawned_zombies.push(z_ref.clone()));
-    Ok(z_ref)
 }
 
 fn spawn_vehicle(
@@ -368,80 +322,66 @@ pub fn register(thread: &mut Thread) {
         Ok(c.push(dead_body_value(&body_ref)))
     });
 
+    // `createZombie(x, y, z, descriptor, palette, dir)`.
     global(thread, "createZombie", |c| {
-        let x = num_arg(c, 0) as f32;
-        let y = num_arg(c, 1) as f32;
-        let z = num_arg(c, 2) as f32;
-        let desc = if c.arg(3).is_nil() {
-            None
-        } else {
-            Some(desc_arg(c, 3)?)
+        let descriptor = match c.arg(3) {
+            Value::Nil => None,
+            _ => Some((desc_arg(c, 3)?, int_arg(c, 4).max(1))),
         };
-        let palette = int_arg(c, 4);
-        let dir = dir_from_value(&c.arg(5));
-        let z_ref = spawn_one_zombie(x, y, z, desc, palette, dir, None)?;
-        Ok(c.push(character_value(&z_ref)))
+        let order = Order {
+            x: num_arg(c, 0) as f32,
+            y: num_arg(c, 1) as f32,
+            z: num_arg(c, 2) as f32,
+            descriptor,
+            dir: dir_from_value(&c.arg(5)),
+            ..Default::default()
+        };
+        let made = lua_zombies::make(c.thread, order)?;
+        Ok(c.push(made.map_or(Value::Nil, |z| character_value(&z))))
     });
 
+    // `addZombiesInOutfit(x, y, z, total, outfit, femaleChance[, crawler,
+    // fallOnFront, fakeDead, knockedDown, invulnerable, sitting, health])`.
     global(thread, "addZombiesInOutfit", |c| {
-        let x = num_arg(c, 0) as f32 + 0.5;
-        let y = num_arg(c, 1) as f32 + 0.5;
-        let z = num_arg(c, 2) as f32;
+        let (x, y, z) = (num_arg(c, 0).floor() as f32, num_arg(c, 1).floor() as f32, num_arg(c, 2) as f32);
         let total = int_arg(c, 3).max(0) as usize;
-        let _outfit = str_arg(c, 4);
-        let female_chance = match c.arg(5) {
-            Value::Num(n) => Some((n as i32).clamp(0, 100)),
-            _ => None,
+        let outfit = str_arg(c, 4);
+        let health = match c.arg(12) {
+            Value::Num(n) => n as f32,
+            _ => 1.0,
         };
-        let is_fake_dead = c.nargs() > 8 && bool_arg(c, 8);
-        let health_opt = if c.nargs() > 12 {
-            match c.arg(12) {
-                Value::Num(n) if n > 0.0 => Some(n as f32),
-                _ => None,
+        // The first one in the middle of the square, the others around it.
+        let spread = || 0.1 + pz_core::random::next(800) as f32 / 1000.0;
+        let place = |i| if i == 0 { (x + 0.5, y + 0.5, z) } else { (x + spread(), y + spread(), z) };
+        let made = lua_zombies::several(c.thread, total, outfit.as_deref(), chance_arg(c, 5), Some(health), place)?;
+        let [crawler, on_front, fake_dead, knocked_down, invulnerable, sitting] =
+            [6, 7, 8, 9, 10, 11].map(|i| c.nargs() > i && bool_arg(c, i));
+        let ctx = crate::bind_character_sim::current_sim_context();
+        for zombie in &made {
+            let mut zombie = zombie.borrow_mut();
+            zombie.vars.knocked_down |= knocked_down || crawler;
+            if crawler {
+                zombie.vars.crawling = true;
+                zombie.zombie.can_walk = false;
+                zombie.vars.on_floor = true;
+                zombie.zombie.crawler_type = 1;
             }
-        } else {
-            None
-        };
-
-        let list = JavaList::new(Vec::with_capacity(total));
-        for i in 0..total {
-            let female = female_chance.map(|pct| ((i * 37) % 100) < pct as usize);
-            let z_ref = spawn_one_zombie(x, y, z, None, 1, None, female)?;
-            {
-                let mut zb = z_ref.borrow_mut();
-                if is_fake_dead {
-                    zb.set_fake_dead(&DefaultSimContext, true);
-                }
-                if let Some(h) = health_opt {
-                    zb.health = h;
-                }
+            zombie.environment.fall_on_front |= on_front;
+            zombie.vars.no_damage |= invulnerable;
+            zombie.vars.sit_against_wall |= sitting;
+            if fake_dead {
+                zombie.set_fake_dead(&*ctx, true);
             }
-            list.push(character_value(&z_ref))?;
         }
-        Ok(c.push(Value::Object(Rc::new(list))))
+        Ok(c.push(lua_zombies::list(&made)))
     });
 
+    // `spawnHorde(x1, y1, x2, y2, z, count)`.
     global(thread, "spawnHorde", |c| {
-        let x1 = num_arg(c, 0) as f32;
-        let y1 = num_arg(c, 1) as f32;
-        let x2 = num_arg(c, 2) as f32;
-        let y2 = num_arg(c, 3) as f32;
-        let z = num_arg(c, 4) as f32;
+        let [x1, y1, x2, y2, z] = [0, 1, 2, 3, 4].map(|i| num_arg(c, i) as f32);
         let count = int_arg(c, 5).max(0) as usize;
-        let (min_x, max_x) = if x1 <= x2 { (x1, x2) } else { (x2, x1) };
-        let (min_y, max_y) = if y1 <= y2 { (y1, y2) } else { (y2, y1) };
-        let span_x = (max_x - min_x).max(0.0);
-        let span_y = (max_y - min_y).max(0.0);
-        for i in 0..count {
-            let t = if count <= 1 {
-                0.5
-            } else {
-                i as f32 / (count - 1) as f32
-            };
-            let px = min_x + span_x * t;
-            let py = min_y + span_y * t;
-            let _ = spawn_one_zombie(px, py, z, None, 1, None, None)?;
-        }
+        let along = |a: f32, b: f32| a.min(b) + (a - b).abs() * (pz_core::random::next(10_000) as f32 / 10_000.0);
+        lua_zombies::several(c.thread, count, None, None, None, |_| (along(x1, x2), along(y1, y2), z))?;
         Ok(0)
     });
 
@@ -752,7 +692,7 @@ mod tests {
         let f = stdlib::load_string(src, Some("spawn_debugger"), t.globals().clone()).unwrap();
         t.pcall(&f, &[]).unwrap();
 
-        let zombies = take_spawned_zombies();
+        let (zombies, _) = lua_zombies::take();
         assert_eq!(zombies.len(), 6); // 1 createZombie + 3 addZombiesInOutfit + 2 spawnHorde
         let vehicles = take_spawned_vehicles();
         assert_eq!(vehicles.len(), 2);

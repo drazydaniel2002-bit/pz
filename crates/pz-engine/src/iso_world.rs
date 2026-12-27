@@ -313,6 +313,26 @@ pub(crate) fn opt_bool(sb: &pz_sandbox::SandboxOptions, name: &str) -> bool {
         .is_some_and(|o| o.config.get_value_as_string() == "true")
 }
 
+/// `SandboxOptions.applySettings()`: when the game starts and how long its
+/// days are.
+fn apply_start(s: &pz_sandbox::SandboxOptions, g: &mut pz_core::game_time::GameTime) {
+    g.start_year = s.first_year() + opt_int(s, "StartYear") - 1;
+    g.start_month = opt_int(s, "StartMonth") - 1;
+    g.start_day = opt_int(s, "StartDay") - 1;
+    g.minutes_per_day = s.day_length_minutes() as f32;
+    g.start_time_of_day = match opt_int(s, "StartTime") {
+        1 => 7.0,
+        3 => 12.0,
+        4 => 14.0,
+        5 => 17.0,
+        6 => 21.0,
+        7 => 0.0,
+        8 => 2.0,
+        9 => 5.0,
+        _ => 9.0,
+    };
+}
+
 pub(crate) fn opt_int(sb: &pz_sandbox::SandboxOptions, name: &str) -> i32 {
     sb.option_by_name(name)
         .and_then(|o| o.config.get_value_as_string().parse::<f64>().ok())
@@ -724,6 +744,7 @@ impl IsoWorld {
     /// `OnGameTimeLoaded`). Returns `Err` where the original throws out of
     /// the loader (`unexpectedError`).
     pub fn init(&mut self, lua: &mut LuaManager) -> Result<(), String> {
+        pz_lua_api::lua_zombies::install_dresser(crate::zombie_dress::dress_as_told);
         self.farm_globals = Some(lua.thread.globals().clone());
         // Server-system registration loads gos_*.bin from this actual world.
         pz_lua_api::global_objects_save::set_save_dir(Some(self.save_dir.clone()));
@@ -848,13 +869,14 @@ impl IsoWorld {
                     // tracked yet (as `StateLighting`).
                     return Some(SquareLighting {
                         light_level: pz_lighting::jni::light_level2(0),
+                        mean: pz_lighting::jni::light_level2(0),
                         vis: 0,
                     });
                 }
                 let render = render.upgrade()?;
                 let render = render.try_borrow().ok()?;
                 let light = render.as_ref()?.lighting.square_light(player, x, y, z)?;
-                Some(SquareLighting { light_level: light.light_level_value(), vis: light.vis })
+                Some(SquareLighting { light_level: light.light_level_value(), mean: light.light_mean(), vis: light.vis })
             },
         )));
         // `ItemPickerJava.Parse()` (with `InitSandboxLootSettings()`,
@@ -1005,6 +1027,7 @@ impl IsoWorld {
             _ => None,
         };
         pz_lua_api::hud::world_markers::with_markers(|m| m.init());
+        pz_lua_api::ghost_tiles::set_draw_world(true);
         // TODO(port): `FishSchoolManager.init`;
         // `GameEntityManager.Init`.
         let fish_seed = self.rand.next(i32::MAX);
@@ -1414,22 +1437,7 @@ end
                     // the table prefix.
                     s.load_server_zombies_file(&self.file_in_save("zombies.ini"));
                     // `applySettings()`.
-                    let mut g = gt.borrow_mut();
-                    g.start_year = s.first_year() + opt_int(&s, "StartYear") - 1;
-                    g.start_month = opt_int(&s, "StartMonth") - 1;
-                    g.start_day = opt_int(&s, "StartDay") - 1;
-                    g.minutes_per_day = s.day_length_minutes() as f32;
-                    g.start_time_of_day = match opt_int(&s, "StartTime") {
-                        1 => 7.0,
-                        3 => 12.0,
-                        4 => 14.0,
-                        5 => 17.0,
-                        6 => 21.0,
-                        7 => 0.0,
-                        8 => 2.0,
-                        9 => 5.0,
-                        _ => 9.0,
-                    };
+                    apply_start(&s, &mut gt.borrow_mut());
                     if let Some(v) = &vars {
                         s.to_lua(v);
                     }
@@ -1458,6 +1466,9 @@ end
         if let Some(v) = &vars {
             s.update_from_lua(v);
         }
+        // A world without settings of its own (the tutorial) starts the day
+        // its options say too, not the one `GameTime` is made with.
+        apply_start(&s, &mut g);
         g.multiplier_bias = match opt_int(&s, "Speed") {
             1 => 0.8,
             2 => 0.9,

@@ -268,10 +268,20 @@ impl Thread {
         f: &Value,
         args: &[Value],
     ) -> Result<Vec<Value>, (Value, String, LuaError)> {
+        self.guarded(|t| t.call(f, args))
+    }
+
+    /// Runs host code that calls Lua the way `pcall` runs a function: when it
+    /// fails, the frames, the stack and the upvalues it left are put back, and
+    /// the caller can go on using the thread.
+    pub fn guarded<R>(
+        &mut self,
+        run: impl FnOnce(&mut Self) -> LuaResult<R>,
+    ) -> Result<R, (Value, String, LuaError)> {
         let depth = self.frames.len();
         let base = self.top;
         let upv_floor = self.frames.last().map(|f| f.local_base).unwrap_or(0);
-        match self.call(f, args) {
+        match run(self) {
             Ok(v) => Ok(v),
             Err(e) => {
                 self.close_upvalues(upv_floor);

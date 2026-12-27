@@ -1265,17 +1265,25 @@ pub fn remove(t: &mut Thread, c: &ContainerRef, item: &ItemRef) -> LuaResult<()>
     Ok(())
 }
 
-/// `ItemUser.RemoveItem(item)`. A floor item's `IsoWorldInventoryObject`
-/// (`transmitRemoveItemFromSquare`) and worn clothing (`Clothing.Unwear`)
-/// are not ported; vehicle part containers are not shared yet.
-pub fn item_user_remove_item(t: &mut Thread, item: &ItemRef) -> LuaResult<()> {
-    let Some(c) = container_of(item) else {
-        // An item with no container is only removed from its square.
-        return Err(crate::bind_world_object::unsupported("ItemUser.RemoveItem (IsoWorldInventoryObject)"));
-    };
-    if c.borrow().kind == "floor" {
-        return Err(crate::bind_world_object::unsupported("ItemUser.RemoveItem (IsoWorldInventoryObject)"));
+/// The square and the world object of an item that lies on the ground.
+fn on_the_ground(t: &mut Thread, item: &ItemRef) -> LuaResult<Option<(Value, Value)>> {
+    let world = call(t, &item_value(item), "getWorldItem", &[])?;
+    if world.is_nil() {
+        return Ok(None);
     }
+    let square = call(t, &world, "getSquare", &[])?;
+    Ok((!square.is_nil()).then_some((square, world)))
+}
+
+/// `ItemUser.RemoveItem(item)`: from the ground, or from its container (and
+/// from whoever wears it or has it in hand).
+pub fn item_user_remove_item(t: &mut Thread, item: &ItemRef) -> LuaResult<()> {
+    if let Some((square, world)) = on_the_ground(t, item)? {
+        call(t, &square, "transmitRemoveItemFromSquare", &[world])?;
+    }
+    let Some(c) = container_of(item) else {
+        return Ok(());
+    };
     let p = parent(&c);
     let v = item_value(item);
     if instance_of(&p, ISO_GAME_CHARACTER) {
@@ -1284,7 +1292,7 @@ pub fn item_user_remove_item(t: &mut Thread, item: &ItemRef) -> LuaResult<()> {
             matches!(i.kind, ItemKind::Clothing(_) | ItemKind::AlarmClockClothing(..)) && item_env().owner(item).is_worn(&i)
         };
         if worn {
-            return Err(crate::bind_world_object::unsupported("ItemUser.RemoveItem (Clothing.Unwear)"));
+            call(t, &p, "removeWornItem", std::slice::from_ref(&v))?;
         }
         call(t, &p, "removeFromHands", std::slice::from_ref(&v))?;
         let back = call(t, &p, "getClothingItem_Back", &[])?;
@@ -1325,7 +1333,22 @@ pub fn item_user_use_item(t: &mut Thread, item: &ItemRef, uses: i32, keep: bool,
         i.get_replace_on_deplete().is_some_and(|r| !r.is_empty()) && i.get_current_uses() <= 0
     };
     if replace {
-        return Err(crate::bind_world_object::unsupported("ItemUser.UseItem (replaceOnDeplete)"));
+        // The empty one takes its place, in the same container or on the same
+        // square.
+        let empty = item.borrow().get_replace_on_deplete_full_type().filter(|t| !t.is_empty());
+        if let Some(empty) = empty {
+            if let Some((square, world)) = on_the_ground(t, item)? {
+                let mut at = Vec::new();
+                for name in ["getOffX", "getOffY", "getOffZ"] {
+                    at.push(crate::item_tooltip::chr::call_or(t, &world, name, &[], Value::Num(0.5))?);
+                }
+                call(t, &square, "AddWorldInventoryItem", &[Value::str(&empty), at.remove(0), at.remove(0), at.remove(0)])?;
+            } else if let Some(c) = container_of(item) {
+                add_item_type(t, &c, &empty)?;
+            }
+        }
+        item_user_remove_item(t, item)?;
+        return Ok(n);
     }
     let remove = {
         let i = item.borrow();

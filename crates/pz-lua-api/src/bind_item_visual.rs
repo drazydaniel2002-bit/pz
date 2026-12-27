@@ -605,7 +605,7 @@ fn register_item_visual(thread: &mut Thread) {
 }
 
 /// A `BloodBodyPartType` (enum object) or its index.
-fn part_index(c: &NativeCall<'_>, i: usize) -> usize {
+pub(crate) fn part_index(c: &NativeCall<'_>, i: usize) -> usize {
     if let Value::Object(o) = c.arg(i) {
         if let Some(e) = o.as_any().downcast_ref::<crate::expose::JavaEnum>() {
             return e.ordinal.max(0) as usize;

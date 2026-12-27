@@ -690,6 +690,15 @@ fn with_ctx_result<R, E>(
                 vec![chr.clone(), Value::str(kind), Value::Num(f64::from(amount))],
             ),
             SimEvent::ContainerUpdate => ("OnContainerUpdate", vec![]),
+            // `IsoZombie.onKilled` of a zombie a script killed: its
+            // pockets, then the events with it.
+            SimEvent::Killed { victim, .. } => {
+                let zombie = chr_from_value(chr).filter(|z| z.try_borrow().is_ok_and(|z| z.is_zombie() && z.id == victim));
+                let Some(zombie) = zombie else { continue };
+                crate::zombie_inventory::do_zombie_inventory(c.thread, &mut zombie.borrow_mut()).map_err(java_error)?;
+                sink(c.thread, "OnZombieDead", std::slice::from_ref(chr));
+                ("OnCharacterDeath", vec![chr.clone()])
+            }
             SimEvent::ItemFall(item) => {
                 ("onItemFall", vec![crate::bind_items::item_value(&item)])
             }
@@ -2127,6 +2136,9 @@ fn register_character(
         }
         Ok(0)
     });
+    // `IsoObject`'s: someone is on no square's list of objects, nor plugged in.
+    b.method("getObjectIndex", |c| Ok(c.push(-1)));
+    b.method("checkObjectPowered", |c| Ok(c.push(false)));
     b.method("createKeyRing", key_ring::create_key_ring);
     b.method(
         "canUseAsGenericCraftingSurface",
@@ -2503,6 +2515,16 @@ fn register_character(
         Ok(c.push(v))
     });
     b.method("isRunning", running_query);
+    // `IsoPlayer.isBuildButtonDown()` and `isBuildButtonReleased()`: the left
+    // button, when it was the world and not a window that was pressed.
+    b.method("isBuildButtonDown", |c| {
+        let v = pz_ui::with_ui(|m| m.mouse.world_press && m.mouse.is_button_down(0));
+        Ok(c.push(v))
+    });
+    b.method("isBuildButtonReleased", |c| {
+        let v = pz_ui::with_ui(|m| m.mouse.world_press && m.mouse.is_button_released(0));
+        Ok(c.push(v))
+    });
     // IsoObject.getDir delegates to the virtual getForwardIsoDirection;
     // characters inherit its read of the current dir field.
     for name in ["getDir", "getForwardIsoDirection"] {

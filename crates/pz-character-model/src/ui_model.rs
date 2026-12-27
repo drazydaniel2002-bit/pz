@@ -140,12 +140,14 @@ pub fn ui_model_draws(
         alpha: 1.0,
         final_scale: 1.0,
     };
+    // A clear writes only where the depth mask lets it, and the world leaves
+    // the mask off: the character came out in slivers, whatever had not moved
+    // hidden by its own depth of the frame before.
     let mut out = vec![
-        // glClear(GL_DEPTH_BUFFER_BIT) before the attributes are pushed.
-        DrawCmd::Clear(gl::DEPTH_BUFFER_BIT),
         DrawCmd::PushAttrib,
-        DrawCmd::Clip(Some(cam.scissor(target.1))),
         DrawCmd::DepthMask(true),
+        DrawCmd::Clip(Some(cam.scissor(target.1))),
+        DrawCmd::Clear(gl::DEPTH_BUFFER_BIT),
     ];
     out.extend(
         render_slot(slot, player, &u, res)

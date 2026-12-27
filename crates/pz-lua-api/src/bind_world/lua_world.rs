@@ -342,8 +342,11 @@ fn register_world_zones(b: &ClassBuilder, fs: Rc<RefCell<GameFs>>) {
         let (n, t, x, y, z, w, h) = zone_args(c);
         let p = props_arg(c, 8);
         grid(|g| {
-            g.register_room_tone(&n, &t, x, y, z, w, h, as_props(&p))
-                .map_err(zone_error)
+            match g.register_room_tone(&n, &t, x, y, z, w, h, as_props(&p)) {
+                // Off the map being played: no room there to sound.
+                Err(ZoneError::NoCell) => Ok(()),
+                done => done.map_err(zone_error),
+            }
         })
     });
     void(b, "registerSpawnOrigin", |c| {
@@ -394,6 +397,11 @@ fn register_world_zones(b: &ClassBuilder, fs: Rc<RefCell<GameFs>>) {
 fn register_world_settings(b: &ClassBuilder) {
     let core = crate::bind_core::shared_core;
     let str_or_nil = |v: Option<String>| v.map_or(Value::Nil, |s| Value::str(&s));
+    // The map in full screen has nothing of the world showing behind it.
+    void(b, "setDrawWorld", |c| {
+        crate::ghost_tiles::set_draw_world(c.arg(1).truthy());
+        Ok(())
+    });
     void(b, "setGameMode", move |c| {
         self_world(c)?;
         if core().borrow().uses_named_game_mode() {

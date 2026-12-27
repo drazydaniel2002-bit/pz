@@ -77,6 +77,7 @@ fn dead_bodies(t: &mut Thread) {
 }
 
 fn sprites(t: &mut Thread) {
+    crate::ghost_tiles::register(t);
     let b = &expose_class(t, "zombie.iso.sprite.IsoSprite", None);
     let prop = |name: &'static str, key: &'static str| {
         b.method(name, move |c| {
@@ -101,6 +102,10 @@ fn sprites(t: &mut Thread) {
         let load = name.starts_with("Load");
         b.method(name, move |c| {
             let this = c.arg(0);
+            if load {
+                let name = crate::ghost_tiles::name_arg(c, 1);
+                crate::ghost_tiles::show(&this, name);
+            }
             let texture = if load { c.arg(1) } else { call_or(c.thread, &this, "getName", &[], Value::Nil)? };
             let f = c.thread.globals().get_str("getTexture");
             let v = if texture.is_nil() || f.is_nil() { Value::Nil } else { c.thread.call1(&f, &[texture])? };
@@ -301,6 +306,7 @@ fn vehicles(t: &mut Thread) {
         }
         Ok(c.push(false))
     });
+    container_owner(b);
     // The hitch joins at once: there is no swinging to begin or to end.
     for name in [
         "beginAttachingTrailer", "stopAttachingTrailer", "setActiveInBullet", "setPhysicsActive", "setDebugZ", "onJump",
@@ -310,8 +316,24 @@ fn vehicles(t: &mut Thread) {
     }
 }
 
+/// What the loot window asks the owner of any container, as an `IsoObject`:
+/// neither a vehicle nor a person refuses items, and neither is a fire.
+fn container_owner(b: &ClassBuilder) {
+    for (name, answer) in [
+        ("isItemAllowedInContainer", true),
+        ("isRemoveItemAllowedFromContainer", true),
+        ("isPropaneBBQ", false),
+        ("hasPropaneTank", false),
+        ("isFireInteractionObject", false),
+        ("isLit", false),
+    ] {
+        b.method(name, move |c| Ok(c.push(answer)));
+    }
+}
+
 fn characters(t: &mut Thread) {
     let b = &expose_class(t, crate::bind_character_sim::ISO_GAME_CHARACTER_CLASS, None);
+    container_owner(b);
     // `addBasicPatch(part)`: a cotton patch over the hole of what is worn.
     b.method("addBasicPatch", |c| {
         let (this, part) = (c.arg(0), c.arg(1));
@@ -415,6 +437,59 @@ fn statics(t: &mut Thread) {
     }
 }
 
+fn items(t: &mut Thread) {
+    let b = &expose_class(t, crate::bind_items::INVENTORY_ITEM_CLASS, None);
+    // `col`: the tint the item is drawn with.
+    b.method("getColor", |c| {
+        let [r, g, b, a] = crate::bind_items::item_arg(c, 0)?.borrow().col;
+        Ok(c.push(crate::bind_misc_classes::color_value_of(r, g, b, a)))
+    });
+    // The script's; an empty list without one.
+    b.method("getTags", |c| {
+        let this = c.arg(0);
+        let script = call_or(c.thread, &this, "getScriptItem", &[], Value::Nil)?;
+        let tags = call_or(c.thread, &script, "getTags", &[], Value::Nil)?;
+        Ok(c.push(if tags.is_nil() { list_value(Vec::new()) } else { tags }))
+    });
+    b.method("getClothingItemExtra", |c| {
+        let this = c.arg(0);
+        let script = call_or(c.thread, &this, "getScriptItem", &[], Value::Nil)?;
+        let v = call_or(c.thread, &script, "getClothingItemExtra", &[], Value::Nil)?;
+        Ok(c.push(v))
+    });
+    b.method("getEngineLoudness", |c| {
+        let script = crate::bind_items::item_arg(c, 0)?.borrow().template.script.clone();
+        Ok(c.push(num(script.map_or(0.0, |s| s.0.borrow().engine_loudness))))
+    });
+    // Too heavy to put away: it goes to the floor when the hands need it.
+    b.method("isForceDropHeavyItem", |c| {
+        let kind = crate::bind_items::item_arg(c, 0)?.borrow().get_full_type();
+        let kind = kind.rsplit('.').next().unwrap_or("");
+        if ["Generator", "CorpseMale", "CorpseFemale", "Animal", "CorpseAnimal"].contains(&kind) {
+            return Ok(c.push(true));
+        }
+        let this = c.arg(0);
+        let heavy = match c.thread.globals().get_str("ItemTag") {
+            Value::Table(tags) => tags.get_str("HEAVY_ITEM"),
+            _ => Value::Nil,
+        };
+        let v = !heavy.is_nil() && call_or(c.thread, &this, "hasTag", &[heavy], Value::from(false))?.truthy();
+        Ok(c.push(v))
+    });
+    let w = &expose_class(t, "zombie.inventory.types.HandWeapon", None);
+    type Field = fn(&mut pz_inventory::item::WeaponData) -> &mut f32;
+    for (name, field) in [("setMinDamage", (|w| &mut w.min_damage) as Field), ("setMaxDamage", |w| &mut w.max_damage)] {
+        w.method(name, move |c| {
+            let v = num_arg(c, 1) as f32;
+            let item = crate::bind_items::item_arg(c, 0)?;
+            if let pz_inventory::item::ItemKind::Weapon(w) = &mut item.borrow_mut().kind {
+                *field(w) = v;
+            }
+            Ok(0)
+        });
+    }
+}
+
 fn item_visuals(t: &mut Thread) {
     let b: &ClassBuilder = &expose_class(t, "zombie.core.skinnedmodel.visual.ItemVisual", None);
     // `copyBlood(other)` and the like: part by part.
@@ -447,4 +522,5 @@ pub(crate) fn register(t: &mut Thread) {
     characters(t);
     statics(t);
     item_visuals(t);
+    items(t);
 }

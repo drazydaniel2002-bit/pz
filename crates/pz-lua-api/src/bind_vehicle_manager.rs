@@ -189,9 +189,17 @@ fn vehicle_id_of(c: &mut pz_kahlua::NativeCall<'_>, v: &Value) -> Option<i16> {
     pz_kahlua::exec::raw_tonumber(&res).map(|n| n as i16)
 }
 
+/// The vehicle Lua registered under `id`, else the engine's own.
+fn vehicle_with_id(id: i16) -> Value {
+    let told = ID_MAP.with(|m| m.borrow().by_id.get(&id).cloned());
+    told.or_else(|| pz_vehicles::manager::vehicle_by_id(id).map(|v| pz_vehicles::lua::vehicle_value(&v)))
+        .unwrap_or(Value::Nil)
+}
+
 /// Every vehicle of the loaded map.
 pub(crate) fn vehicle_list() -> Value {
-    let items: Vec<Value> = ID_MAP.with(|m| m.borrow().by_id.values().cloned().collect());
+    let vehicles = pz_vehicles::manager::cell_vehicles();
+    let items = vehicles.iter().map(pz_vehicles::lua::vehicle_value).collect();
     Value::Object(Rc::new(JavaList::new(items)))
 }
 
@@ -225,7 +233,7 @@ fn register_vehicle_id_map(thread: &mut Thread) {
     });
     cls.method("get", |c| {
         let id = int_arg(c, 1) as i16;
-        let val = ID_MAP.with(|m| m.borrow().by_id.get(&id).cloned().unwrap_or(Value::Nil));
+        let val = vehicle_with_id(id);
         Ok(c.push(val))
     });
     cls.method("containsKey", |c| {
@@ -286,7 +294,7 @@ fn register_vehicle_manager(thread: &mut Thread) {
     });
     cls.method("getVehicleByID", |c| {
         let id = int_arg(c, 1) as i16;
-        let val = ID_MAP.with(|m| m.borrow().by_id.get(&id).cloned().unwrap_or(Value::Nil));
+        let val = vehicle_with_id(id);
         Ok(c.push(val))
     });
     cls.method("getVehicles", |c| {

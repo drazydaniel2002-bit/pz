@@ -341,6 +341,24 @@ impl LightingThread {
     }
 }
 
+thread_local! {
+    /// The light outside in each player's last light frame (0 before one).
+    static AMBIENT: std::cell::Cell<[f32; 4]> = const { std::cell::Cell::new([0.0; 4]) };
+}
+
+fn note_ambient(player: i32, ambient: f32) {
+    let mut all = AMBIENT.get();
+    if let Some(a) = all.get_mut(player as usize) {
+        *a = ambient;
+    }
+    AMBIENT.set(all);
+}
+
+/// `RenderSettings.getAmbientForPlayer(playerIndex)`.
+pub fn ambient_for_player(player: i32) -> f32 {
+    AMBIENT.get().get(player as usize).copied().unwrap_or(0.0)
+}
+
 /// The lighting side of the world: the pz-lighting session, its inputs
 /// built from pz-world and the decoded results per player.
 pub struct WorldLighting {
@@ -1269,6 +1287,7 @@ impl WorldLighting {
         ci.luma_inverted = luma_inverted(here, ahead);
         let cone = self.cone.calculate(&ci);
         let render = settings.player_settings(pi);
+        note_ambient(pi, render.ambient);
         let mut infos = Vec::new();
         for cy in p.chunk_y_min..p.chunk_y_min + p.chunk_grid_width {
             for cx in p.chunk_x_min..p.chunk_x_min + p.chunk_grid_width {

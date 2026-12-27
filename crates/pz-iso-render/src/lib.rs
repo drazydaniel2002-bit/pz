@@ -88,6 +88,10 @@ pub struct Camera {
     pub fix_jiggly_y: f32,
     pub fix_jiggly_square_x: f32,
     pub fix_jiggly_square_y: f32,
+    /// How far, in unzoomed screen pixels, the view the tiles are drawn with
+    /// ([`Camera::off_x`]) is from the one centred on the character: the
+    /// look-ahead pan and what rounding to whole pixels leaves.
+    pub aside: [f32; 2],
 }
 
 impl Camera {
@@ -110,7 +114,16 @@ impl Camera {
             fix_jiggly_y: 0.0,
             fix_jiggly_square_x: 0.0,
             fix_jiggly_square_y: 0.0,
+            aside: [(off_x as i32) as f32 - off_x, (off_y as i32) as f32 - off_y],
         }
+    }
+
+    /// Where the view's centre is on the character's floor. Models and trees
+    /// are drawn around it and tiles from the offsets: taken from anywhere
+    /// else the two would come apart when the camera moves.
+    pub fn centre(&self) -> (f32, f32) {
+        let [px, py] = self.aside;
+        (self.x + pz_render::iso::x_to_iso(px, py, 0.0), self.y + pz_render::iso::y_to_iso(px, py, 0.0))
     }
 
     /// `PlayerCamera.center` for a camera character at `(x, y, z)` with
@@ -136,11 +149,13 @@ impl Camera {
     ) -> Self {
         let w = width as f32 * zoom;
         let h = height as f32 * zoom;
-        let off_x = pz_render::iso::x_to_screen(x, y) - w / 2.0 + PLAYER_OFFSET_X as f32 + right_click_x;
-        let off_y = pz_render::iso::y_to_screen(x, y, z, 0) - h / 2.0 + PLAYER_OFFSET_Y as f32 + right_click_y;
+        let own_x = pz_render::iso::x_to_screen(x, y) - w / 2.0 + PLAYER_OFFSET_X as f32;
+        let own_y = pz_render::iso::y_to_screen(x, y, z, 0) - h / 2.0 + PLAYER_OFFSET_Y as f32;
+        let (off_x, off_y) = ((own_x + right_click_x) as i32, (own_y + right_click_y) as i32);
         Camera {
-            off_x: off_x as i32,
-            off_y: off_y as i32,
+            off_x,
+            off_y,
+            aside: [off_x as f32 - own_x, off_y as f32 - own_y],
             ..Camera::centred(x, y, z, width, height, zoom)
         }
     }

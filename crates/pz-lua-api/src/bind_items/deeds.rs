@@ -9,6 +9,7 @@
 use pz_inventory::item::{ClothingPatch, ItemKind};
 use pz_inventory::InventoryItem;
 use pz_kahlua::{LuaResult, NativeCall, Thread, Value};
+use pz_scripts::objects::entity::components::crafting::{InputFlag, OutputFlag};
 use pz_scripts::objects::items::Item;
 
 use super::{env, f, food, item_arg, item_arg_value, item_value, opt_str, part_arg, this, ItemOutcome, ItemRef,
@@ -545,6 +546,7 @@ fn weapon(b: &ClassBuilder) {
     read(b, "getDamageCategory", |i| script_text(i, |s| s.damage_category.clone()));
     read(b, "isDamageMakeHole", |i| Value::from(script(i, |s| s.damage_make_hole).unwrap_or(false)));
     read(b, "getRackSound", |i| script_text(i, |s| s.rack_sound.clone()));
+    read(b, "getShellFallSound", |i| script_text(i, |s| s.shell_fall_sound.clone()));
     read(b, "getTreeDamage", |i| Value::from(script(i, |s| s.tree_damage).unwrap_or(0)));
     read(b, "isInsertAllBulletsReload", |i| Value::from(script(i, |s| s.insert_all_bullets_reload).unwrap_or(false)));
     read(b, "needToBeClosedOnceReload", |i| Value::from(script(i, |s| s.need_to_be_closed_once_reload).unwrap_or(false)));
@@ -745,4 +747,175 @@ fn moveable(b: &ClassBuilder) {
         });
         Value::from(sprite.is_empty() || !grid || single)
     });
+}
+
+/// What an item made by a recipe takes after one of those it was made from
+/// (`Inherit*`, `CopyClothing` in the recipe). The flags' names say what;
+/// the shares are Cuarentena's: a condition goes over as the part of its
+/// maximum that was left.
+pub(crate) fn inherit(thread: &mut Thread, player: &Value, new: &ItemRef, from: &ItemRef, flag: InputFlag) -> LuaResult<()> {
+    if std::rc::Rc::ptr_eq(new, from) {
+        return Ok(());
+    }
+    let old = from.borrow().clone();
+    let share = |part: i32, whole: i32| if whole > 0 { part as f32 / whole as f32 } else { 1.0 };
+    match flag {
+        InputFlag::InheritCondition => {
+            let left = share(old.condition, old.condition_max);
+            let max = new.borrow().condition_max;
+            condition(new, of_share(left, max, old.condition));
+            new.borrow_mut().have_been_repaired = old.have_been_repaired;
+        }
+        // The head of a tool taken off its handle, or put on one.
+        InputFlag::IsHeadPart => {
+            let left = share(old.condition, old.condition_max);
+            let max = components::head_condition_max(&new.borrow());
+            if max > 0 {
+                components::set_head_condition(new, of_share(left, max, old.condition)).map_err(host)?;
+            }
+        }
+        InputFlag::InheritHeadCondition => {
+            let max = components::head_condition_max(&old);
+            if max > 0 {
+                let left = share(components::head_condition(&old), max);
+                let head = components::head_condition_max(&new.borrow());
+                if head > 0 {
+                    components::set_head_condition(new, of_share(left, head, 1)).map_err(host)?;
+                } else {
+                    let max = new.borrow().condition_max;
+                    condition(new, of_share(left, max, 1));
+                }
+            }
+        }
+        InputFlag::InheritSharpness => {
+            components::set_sharpness(new, components::sharpness(&old)).map_err(host)?;
+        }
+        InputFlag::InheritEquipped => {
+            let held = [("isPrimaryHandItem", "setPrimaryHandItem"), ("isSecondaryHandItem", "setSecondaryHandItem")];
+            let (was, now) = (super::try_item_value(from)?, super::try_item_value(new)?);
+            for (is, set) in held {
+                if call_or(thread, player, is, &[was.clone()], Value::Bool(false))?.truthy() {
+                    call_or(thread, player, set, &[now.clone()], Value::Nil)?;
+                }
+            }
+        }
+        _ => {
+            let mut n = new.borrow_mut();
+            let n = &mut *n;
+            match flag {
+                InputFlag::InheritColor => {
+                    n.col = old.col.clone();
+                    n.custom_color = old.custom_color;
+                    (n.color_red, n.color_green, n.color_blue) = (old.color_red, old.color_green, old.color_blue);
+                    if let (Some(to), Some(of)) = (&mut n.visual, &old.visual) {
+                        to.tint = of.tint.clone();
+                    }
+                }
+                InputFlag::InheritModelVariation => n.model_index = old.model_index,
+                InputFlag::InheritUses | InputFlag::InheritUsesAndEmpty => n.uses = old.uses,
+                InputFlag::InheritFavorite => n.favorite |= old.favorite,
+                InputFlag::InheritAmmunition => {
+                    n.current_ammo_count = old.current_ammo_count;
+                    if let (ItemKind::Weapon(to), ItemKind::Weapon(of)) = (&mut n.kind, &old.kind) {
+                        to.contains_clip = of.contains_clip;
+                        to.round_chambered = of.round_chambered;
+                        to.is_jammed = of.is_jammed;
+                    }
+                }
+                InputFlag::InheritWeight => {
+                    n.actual_weight = old.actual_weight;
+                    n.weight = old.weight;
+                    n.custom_weight = true;
+                }
+                InputFlag::InheritName => {
+                    n.name = old.name.clone();
+                    n.custom_name = old.custom_name;
+                }
+                InputFlag::CopyClothing => {
+                    if let (ItemKind::Clothing(to), ItemKind::Clothing(of)) = (&mut n.kind, &old.kind) {
+                        let kept = to.clone();
+                        *to = of.clone();
+                        to.sprite_name = kept.sprite_name;
+                    }
+                    if let (Some(to), Some(of)) = (&mut n.visual, &old.visual) {
+                        to.tint = of.tint.clone();
+                        to.arrays = of.arrays.clone();
+                    }
+                }
+                _ => inherit_food(n, &old, flag),
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `share` of a maximum; an item that is not broken does not come out broken.
+fn of_share(share: f32, max: i32, was: i32) -> i32 {
+    let v = (share * max as f32).round() as i32;
+    if was > 0 { v.max(1) } else { v }
+}
+
+fn host(e: pz_entity::runtime_load::RuntimeHostError) -> pz_kahlua::LuaError {
+    pz_kahlua::LuaError::runtime(format!("{e:?}"))
+}
+
+fn inherit_food(new: &mut InventoryItem, old: &InventoryItem, flag: InputFlag) {
+    let (ItemKind::Food(to), ItemKind::Food(of)) = (&mut new.kind, &old.kind) else { return };
+    match flag {
+        // How much of it there is and what it feeds.
+        InputFlag::InheritFood => {
+            to.base_hunger = of.base_hunger;
+            to.hung_change = of.hung_change;
+            to.thirst_change = of.thirst_change;
+            to.unhappy_change = of.unhappy_change;
+            to.boredom_change = of.boredom_change;
+            to.stress_change = of.stress_change;
+            to.calories = of.calories;
+            to.proteins = of.proteins;
+            to.lipids = of.lipids;
+            to.carbohydrates = of.carbohydrates;
+            to.poison = of.poison;
+            to.poison_power = of.poison_power;
+            to.poison_detection_level = of.poison_detection_level;
+        }
+        // Kept as the part of its life that is over.
+        InputFlag::InheritFoodAge => {
+            let of_life = |age: f32, max: i32| if max > 0 { age / max as f32 } else { 0.0 };
+            to.age = if to.off_age_max == of.off_age_max || to.off_age_max <= 0 || of.off_age_max <= 0 {
+                of.age
+            } else {
+                of_life(of.age, of.off_age_max) * to.off_age_max as f32
+            };
+            to.last_aged = of.last_aged;
+        }
+        InputFlag::InheritCooked => {
+            to.cooked = of.cooked;
+            to.burnt = of.burnt;
+            to.cooking_time = of.cooking_time;
+            to.cooked_in_microwave = of.cooked_in_microwave;
+            to.heat = of.heat;
+        }
+        InputFlag::InheritFreezingTime => {
+            to.freezing_time = of.freezing_time;
+            to.frozen = of.frozen;
+        }
+        _ => {}
+    }
+}
+
+/// How a recipe's line wants the item it makes.
+pub(crate) fn as_made(thread: &mut Thread, player: &Value, item: &ItemRef, flag: OutputFlag) -> LuaResult<()> {
+    match flag {
+        OutputFlag::IsBlunt => components::set_sharpness(item, 0.0).map_err(host)?,
+        OutputFlag::HasOneUse => item.borrow_mut().uses = 1,
+        OutputFlag::HasNoUses => item.borrow_mut().uses = 0,
+        OutputFlag::SetActivated => item.borrow_mut().activated = true,
+        OutputFlag::EquipSecondary => {
+            let v = super::try_item_value(item)?;
+            call_or(thread, player, "setSecondaryHandItem", &[v], Value::Nil)?;
+        }
+        // The rest is about the liquid inside, which its own code has seen to.
+        _ => {}
+    }
+    Ok(())
 }

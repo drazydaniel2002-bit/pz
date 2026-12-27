@@ -351,6 +351,17 @@ pub fn register(thread: &mut Thread) {
     register_vehicle_gauge(thread);
     let mu = expose_class(thread, MOODLES_UI, Some(UIELEMENT));
     mu.static_fn("getInstance", |c| Ok(c.push(el_value(moodles::instance()))));
+    // `wiggle(player, moodleType)`: that player's moodles.
+    mu.static_fn("wiggle", |c| {
+        let index = crate::bind_character_sim::chr_from_value(&c.arg(0))
+            .and_then(|p| (0..4).find(|&n| crate::bind_players::player(n).is_some_and(|q| Rc::ptr_eq(&p, &q))));
+        if let (Some(index), Some(key)) = (index, crate::bind_registry::key_arg(c, 1)?) {
+            if let Some((name, _)) = MOODLE_TYPES.iter().find(|(n, _)| n.eq_ignore_ascii_case(key.path())) {
+                wiggle_moodle(index, name);
+            }
+        }
+        Ok(0)
+    });
     mu.method("wiggle", |c| {
         let e = element_of(&c.arg(0))
             .filter(|e| e.ext::<MoodlesUI>().is_some())

@@ -102,6 +102,11 @@ pub struct SquareInfo {
 pub trait VehicleWorld {
     /// `getCell().getGridSquare(x, y, z)`.
     fn square(&self, x: i32, y: i32, z: i32) -> Option<SquareInfo>;
+    /// The room of a square, asked from anywhere in the frame: `None` while
+    /// the map is lent to something that changes it.
+    fn room_if_free(&self, x: i32, y: i32, z: i32) -> Option<Option<String>> {
+        Some(self.square(x, y, z).and_then(|s| s.room_def))
+    }
     /// `IsoWorld.instance.getMetaGrid().isValidChunk(wx, wy)`.
     fn is_valid_chunk(&self, wx: i32, wy: i32) -> bool;
     /// `currentCell.getChunk(wx, wy)` exists and is `loaded`.

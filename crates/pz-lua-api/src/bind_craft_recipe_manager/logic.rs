@@ -8,11 +8,17 @@
 //! listeners, the manual input flags, the view settings kept in the
 //! player's mod data, the containers and their items, the recipe list with
 //! its category filter and sort, the cached recipe info, and (in `recipe`)
-//! the selected recipe, the craft action and `performCurrentRecipe`. The
-//! filter string, manual input selection and the input item nodes report
-//! `unsupported`.
+//! the selected recipe, the craft action and `performCurrentRecipe`; choosing
+//! the items by hand is in `manual`, and `build` is the building window's
+//! `BuildLogic`, which is this same object with a few methods more.
+//!
+//! What the search box matches, and how the recipes sort by use, are
+//! Cuarentena's own: the original's code for them is not public.
 
+mod build;
+mod manual;
 mod recipe;
+pub(super) use recipe::{find_craft_surface, in_reach_of_surface};
 pub(crate) use recipe::data_mapper_output_item;
 
 use super::handcraft::DataState;
@@ -22,7 +28,7 @@ use crate::bind_items::ItemRef;
 use crate::bind_java_util::JavaList;
 use crate::bind_scripts::{script_list, script_value, ScriptHandle};
 use crate::bind_world_object::unsupported;
-use crate::expose::{enum_value, expose_class, expose_enum, this};
+use crate::expose::{enum_value, expose_class, expose_enum, this, ClassBuilder};
 use pz_characters::Characters;
 use pz_kahlua::value::LuaObject;
 use pz_kahlua::{LuaError, LuaResult, NativeCall, TableRef, Thread, Value};
@@ -43,8 +49,29 @@ const NODE_TYPE_CLASS: &str = "zombie.entity.components.crafting.recipe.CraftRec
 const EXPANDED_STATE_CLASS: &str =
     "zombie.entity.components.crafting.recipe.CraftRecipeListNode$CraftRecipeListNodeExpandedState";
 
-/// The `panel` argument of the view settings in `HandcraftLogic`.
-const PANEL: &str = "handcraft";
+/// Which window the logic is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Handcraft,
+    Build,
+}
+
+impl Kind {
+    /// The `panel` argument of the view settings.
+    fn panel(self) -> &'static str {
+        match self {
+            Kind::Handcraft => "handcraft",
+            Kind::Build => "build",
+        }
+    }
+
+    fn class(self) -> &'static str {
+        match self {
+            Kind::Handcraft => HANDCRAFT_LOGIC_CLASS,
+            Kind::Build => build::BUILD_LOGIC_CLASS,
+        }
+    }
+}
 
 /// `BaseCraftingLogic.CachedRecipeComparator.CompareMode`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -174,6 +201,7 @@ struct Handler {
 }
 
 struct State {
+    kind: Kind,
     player: Value,
     character: LuaGameCharacterRef,
     iso_object: Value,
@@ -210,9 +238,15 @@ struct State {
     craft_action_table: Value,
     /// `numCraftActionInProgress`.
     craft_action_count: i32,
+    /// `getAllRecordedConsumedItems()` of the last thing made: the items are
+    /// gone from the containers by the time they are asked for.
+    recorded: Vec<ItemRef>,
+    /// The nodes of the list to choose the inputs from, one per kind of item.
+    input_nodes: Vec<Rc<manual::InputNode>>,
 }
 
 pub struct HandcraftLogicObject {
+    kind: Kind,
     state: RefCell<State>,
     sm: Rc<ScriptManager>,
     chars: Rc<RefCell<Characters>>,
@@ -220,7 +254,7 @@ pub struct HandcraftLogicObject {
 
 impl LuaObject for HandcraftLogicObject {
     fn class_name(&self) -> &str {
-        HANDCRAFT_LOGIC_CLASS
+        self.kind.class()
     }
     fn as_any(&self) -> &dyn Any {
         self
@@ -344,7 +378,7 @@ impl State {
 
     /// `(String) player.getModData().rawget(panel + suffix)`.
     fn mod_data_string(&self, suffix: &str) -> LuaResult<Option<Rc<str>>> {
-        match self.mod_data().get_own(&Value::str(&format!("{PANEL}{suffix}"))) {
+        match self.mod_data().get_own(&Value::str(&format!("{}{suffix}", self.kind.panel()))) {
             Value::Nil => Ok(None),
             Value::Str(s) => Ok(Some(s)),
             _ => Err(class_cast()),
@@ -352,7 +386,7 @@ impl State {
     }
 
     fn set_mod_data(&self, suffix: &str, value: Value) {
-        self.mod_data().rawset(Value::str(&format!("{PANEL}{suffix}")), value);
+        self.mod_data().rawset(Value::str(&format!("{}{suffix}", self.kind.panel())), value);
     }
 
     /// `getRecipeSortMode(panel)`.
@@ -373,7 +407,7 @@ impl State {
     /// equals "true".
     fn last_manual_input_mode(&self) -> bool {
         matches!(
-            self.mod_data().get_own(&Value::str(&format!("{PANEL}ManualInputs"))),
+            self.mod_data().get_own(&Value::str(&format!("{}ManualInputs", self.kind.panel()))),
             Value::Str(s) if &*s == "true"
         )
     }
@@ -464,20 +498,15 @@ fn create_cached_recipe_info(
 ) -> LuaResult<Info> {
     let recipe = script.downcast::<CraftRecipe>().ok_or_else(class_cast)?;
     let recipe = recipe.borrow();
-    let (valid, mut can_perform) = cached_recipe_info(thread, &obj.sm, &obj.chars, player, &recipe, items)?;
+    let info = cached_recipe_info(thread, &obj.sm, &obj.chars, player, &recipe, items);
+    let (valid, mut can_perform) = super::or_left_out(info, &recipe, (false, false))?;
     // `HandcraftLogic`: an `AnySurfaceCraft` recipe also needs the craft
     // surface in range. That only reads state, so it is tested only when it
     // can change the result.
     if can_perform && recipe.is_any_surface_craft() {
-        // `isCharacterInRangeOfWorkbench()`.
-        can_perform = !iso_object.is_nil()
-            && return_unsupported("HandcraftLogic.isCharacterInRangeOfWorkbench (IsoGridSquare.DistToProper)")?;
+        can_perform = recipe::in_reach_of_surface(thread, iso_object, player)?;
     }
     Ok(Info { valid, can_perform, available: valid && can_perform })
-}
-
-fn return_unsupported(what: &str) -> LuaResult<bool> {
-    Err(unsupported(what))
 }
 
 /// `getCachedRecipeInfo(recipe)`.
@@ -517,7 +546,18 @@ fn compare_recipes(st: &State, cheat: bool, a: &ScriptRef, b: &ScriptRef) -> Lua
         CompareMode::Name => Ok(by_name),
         // `IsoPlayer.getPlayerCraftHistory()`.
         CompareMode::LastUsed | CompareMode::MostUsed => {
-            Err(unsupported("BaseCraftingLogic.CachedRecipeComparator (PlayerCraftHistory)"))
+            // What has never been made goes last, by name.
+            let used = |s: &ScriptRef| -> LuaResult<f64> {
+                let name = s.downcast::<CraftRecipe>().ok_or_else(class_cast)?.borrow().name().map(str::to_string);
+                let chr = st.character.borrow();
+                let entry = name.and_then(|n| chr.player_fields.craft_history.get(&n).copied());
+                Ok(match (entry, st.compare_mode) {
+                    (None, _) => -1.0,
+                    (Some(e), CompareMode::MostUsed) => f64::from(e.craft_count),
+                    (Some(e), _) => e.last_craft_time,
+                })
+            };
+            Ok(used(b)?.total_cmp(&used(a)?).then(by_name))
         }
     }
 }
@@ -612,7 +652,7 @@ fn filter_recipe_list(
     }
     rebuild_cached_recipe_info(thread, o)?;
     let filtered = state(o).borrow().filtered.clone();
-    filter_and_sort_recipe_list(o, filter.as_deref(), category.as_deref(), &filtered, &known, player0.as_ref())?;
+    filter_and_sort_recipe_list(thread, o, filter.as_deref(), category.as_deref(), &filtered, &known)?;
     // `setInitialExpandedStates(this, player.isBuildCheat())`.
     let Some(player0) = player0 else {
         return Err(npe());
@@ -642,22 +682,65 @@ fn has_player_learned(thread: &mut Thread, recipe: &CraftRecipe, chr: &LuaGameCh
     Ok(known(recipe.name()) || known(recipe.meta_recipe()) || known(recipe.translation_name()))
 }
 
-/// `BaseCraftingLogic.filterAndSortRecipeList` without a filter string:
-/// the known recipes (for a category, those of the category; for "*", the
-/// player's favourites), sorted.
+/// What the search box looks in: `getFilterMode`'s three choices, which the
+/// window adds to the text after `-@-`.
+#[derive(Clone, Copy, PartialEq)]
+enum SearchIn {
+    RecipeName,
+    InputName,
+    OutputName,
+}
+
+/// Whether a recipe is one the text of the search box asks for. The text is
+/// looked for in any part of the name, whatever its case; with a `!` before it,
+/// it is the full type of an item.
+fn matches_search(recipe: &CraftRecipe, text: &str, place: SearchIn) -> bool {
+    let (exact, text) = match text.strip_prefix('!') {
+        Some(rest) => (true, rest.to_string()),
+        None => (false, text.to_lowercase()),
+    };
+    let item = |s: &ScriptRef| {
+        s.downcast::<pz_scripts::objects::items::Item>().is_some_and(|i| {
+            let i = i.borrow();
+            if exact { i.full_name() == text } else { i.display_name().to_lowercase().contains(&text) }
+        })
+    };
+    match place {
+        SearchIn::RecipeName => recipe
+            .translation_name()
+            .or_else(|| recipe.name())
+            .is_some_and(|n| n.to_lowercase().contains(&text)),
+        SearchIn::InputName => recipe.inputs().any(|i| i.possible_input_items().iter().any(item)),
+        SearchIn::OutputName => {
+            recipe.outputs().any(|o| recipe.output_mapper_for(o).is_some_and(|m| m.result_items().iter().any(item)))
+        }
+    }
+}
+
+/// `BaseCraftingLogic.filterAndSortRecipeList`: the known recipes (for a
+/// category, those of the category; for "*", the player's favourites) that the
+/// search box asks for, sorted.
 fn filter_and_sort_recipe_list(
+    thread: &mut Thread,
     o: &Rc<dyn LuaObject>,
     filter: Option<&str>,
     category: Option<&str>,
     out: &NodeCollection,
     known: &[ScriptRef],
-    _player: Option<&LuaGameCharacterRef>,
 ) -> LuaResult<()> {
     out.clear();
-    let list: Vec<ScriptRef> = if null_or_whitespace(category) {
+    let mut list: Vec<ScriptRef> = if null_or_whitespace(category) {
         known.to_vec()
     } else if category == Some("*") {
-        return Err(unsupported("IsoPlayer.isFavouriteRecipe"));
+        let player = state(o).borrow().player.clone();
+        let mut favourites = Vec::new();
+        for script in known {
+            let name = script.full_type().map_err(|e| LuaError::runtime(e.0))?;
+            if crate::bind_scripts::item::is_favourite_recipe(thread, &player, &name)? {
+                favourites.push(script.clone());
+            }
+        }
+        favourites
     } else {
         let category = category.unwrap_or_default();
         known
@@ -669,8 +752,14 @@ fn filter_and_sort_recipe_list(
             .cloned()
             .collect()
     };
-    if !null_or_whitespace(filter) {
-        return Err(unsupported("BaseCraftingLogic.filterAndSortRecipeList with a filter string"));
+    if let Some(filter) = filter.filter(|f| !null_or_whitespace(Some(f))) {
+        let (text, place) = filter.split_once("-@-").unwrap_or((filter, "RecipeName"));
+        let place = match place {
+            "InputName" => SearchIn::InputName,
+            "OutputName" => SearchIn::OutputName,
+            _ => SearchIn::RecipeName,
+        };
+        list.retain(|s| s.downcast::<CraftRecipe>().is_some_and(|r| matches_search(&r.borrow(), text.trim(), place)));
     }
     for script in &list {
         let recipe = script.downcast::<CraftRecipe>().ok_or_else(class_cast)?;
@@ -704,14 +793,15 @@ fn set_initial_expanded_states(st: &State, cheat: bool, parent: Option<&Rc<Node>
     }
 }
 
-/// `new HandcraftLogic(player, craftBench, isoObject)`.
-fn construct(c: &mut NativeCall<'_>, sm: &Rc<ScriptManager>, chars: &Rc<RefCell<Characters>>) -> LuaResult<usize> {
+/// `new HandcraftLogic(player, craftBench, isoObject)` and `new
+/// BuildLogic(…)`. What a craft bench holds of its own is not looked at.
+fn construct(
+    c: &mut NativeCall<'_>,
+    sm: &Rc<ScriptManager>,
+    chars: &Rc<RefCell<Characters>>,
+    kind: Kind,
+) -> LuaResult<usize> {
     let player = c.arg(0);
-    if !c.arg(1).is_nil() {
-        // `sourceResources.addAll(craftBench.getResources())` and the bench's
-        // `CraftRecipeData`.
-        return Err(unsupported("HandcraftLogic with a CraftBench"));
-    }
     let character = match &player {
         // `getRecipeSortMode()` reads `player.getModData()`.
         Value::Nil => return Err(npe()),
@@ -722,6 +812,7 @@ fn construct(c: &mut NativeCall<'_>, sm: &Rc<ScriptManager>, chars: &Rc<RefCell<
         _ => return Err(class_cast()),
     };
     let mut st = State {
+        kind,
         player: player.clone(),
         character,
         iso_object: c.arg(2),
@@ -749,12 +840,14 @@ fn construct(c: &mut NativeCall<'_>, sm: &Rc<ScriptManager>, chars: &Rc<RefCell<
         craft_action_in_progress: false,
         craft_action_table: Value::Nil,
         craft_action_count: 0,
+        recorded: Vec::new(),
+        input_nodes: Vec::new(),
     };
     let mode = st.recipe_sort_mode()?;
     st.set_sort_mode_internal(&mode);
     let manual = st.last_manual_input_mode();
     let o: Rc<dyn LuaObject> =
-        Rc::new(HandcraftLogicObject { state: RefCell::new(st), sm: sm.clone(), chars: chars.clone() });
+        Rc::new(HandcraftLogicObject { kind, state: RefCell::new(st), sm: sm.clone(), chars: chars.clone() });
     // No listener can exist yet, so the event reaches nobody.
     set_manual_select_inputs(c.thread, &o, manual);
     Ok(c.push(Value::Object(o)))
@@ -783,25 +876,12 @@ fn set_recipe(thread: &mut Thread, o: &Rc<dyn LuaObject>, recipe: Option<ScriptR
     recipe::base_set_recipe(thread, o, recipe)
 }
 
-/// Methods that need the parts of the crafting logic not ported yet.
-const NOT_PORTED: &[&str] = &[
-    "getSourceResources",
-    "getResidualFluidFromInput",
-    "getInputItemNodes",
-    "getInputItemNodesForInput",
-    "getSatisfiedInputItems",
-    "getSatisfiedInputFluids",
-    "offerInputItem",
-    "removeInputItem",
-    "clearManualInputsFor",
-    "getResultTexture",
-];
-
 pub fn register(thread: &mut Thread, sm: Rc<ScriptManager>, chars: Rc<RefCell<Characters>>) {
     expose_enum(thread, NODE_TYPE_CLASS, &["GROUP", "RECIPE"]);
     expose_enum(thread, EXPANDED_STATE_CLASS, &["CLOSED", "PARTIAL", "OPEN"]);
     register_nodes(thread);
     register_info(thread);
+    manual::register_nodes(thread);
     recipe::register_recipe_data(thread);
 
     let base = expose_class(thread, BASE_CRAFTING_LOGIC_CLASS, None);
@@ -817,13 +897,52 @@ pub fn register(thread: &mut Thread, sm: Rc<ScriptManager>, chars: Rc<RefCell<Ch
         };
         Ok(c.push(Value::str(&format!("recipeFavourite:{s}"))))
     });
-    let b = expose_class(thread, HANDCRAFT_LOGIC_CLASS, Some(BASE_CRAFTING_LOGIC_CLASS));
-    b.ctor(move |c| construct(c, &sm, &chars));
-
-    for name in NOT_PORTED {
-        b.method(name, move |_| Err(unsupported(format!("HandcraftLogic.{name}"))));
+    // `callLuaObject(name, params)` and `callLuaBool`: the function a script
+    // names, called with the table; nothing and false when there is none.
+    for (name, truth) in [("callLuaObject", false), ("callLuaBool", true)] {
+        base.static_fn(name, move |c| {
+            let Value::Str(function) = c.arg(0) else {
+                return Ok(c.push(if truth { Value::Bool(false) } else { Value::Nil }));
+            };
+            let f = crate::bind_item_container::function_object(c.thread, &function);
+            let params = c.arg(1);
+            let v = if f.is_nil() {
+                Value::Nil
+            } else {
+                let made = crate::global_objects::pcall_logged(c.thread, &f, &[params]);
+                made.and_then(|v| v.into_iter().next()).unwrap_or(Value::Nil)
+            };
+            Ok(c.push(if truth { Value::Bool(v.truthy()) } else { v }))
+        });
     }
-    recipe::register(&b);
+    build::register(thread, &sm, &chars);
+    let b = expose_class(thread, HANDCRAFT_LOGIC_CLASS, Some(BASE_CRAFTING_LOGIC_CLASS));
+    b.ctor(move |c| construct(c, &sm, &chars, Kind::Handcraft));
+    methods(&b);
+}
+
+/// The methods both logics have.
+fn methods(b: &ClassBuilder) {
+    recipe::register(b);
+    manual::register(b);
+
+    // `getLastSelectedRecipe()`: the one this window had open last.
+    b.method("getLastSelectedRecipe", |c| {
+        let o = logic(c)?;
+        let Some(name) = state(&o).borrow().mod_data_string("LastRecipe")? else {
+            return Ok(c.push(Value::Nil));
+        };
+        let known = state(&o).borrow().complete_recipe_list.clone();
+        let found = known.into_iter().find(|r| r.full_type().is_ok_and(|n| *n == *name));
+        Ok(c.push(script_value(found.as_ref())))
+    });
+    // `hasRequiredWorkstation()`: a recipe that needs none has it.
+    b.method("hasRequiredWorkstation", |c| {
+        let Some(recipe) = state(&logic(c)?).borrow().recipe.clone() else { return Ok(c.push(true)) };
+        let recipe = recipe.downcast::<CraftRecipe>().ok_or_else(class_cast)?;
+        let v = !recipe.borrow().requires_specific_workstation();
+        Ok(c.push(v))
+    });
 
     b.method("getPlayer", |c| {
         let v = state(&logic(c)?).borrow().player.clone();
@@ -1169,8 +1288,18 @@ fn register_nodes(thread: &mut Thread) {
         };
         Ok(c.push(v))
     });
-    n.method("getGroup", |_| Err(unsupported("CraftRecipeListNode.getGroup (CraftRecipeGroup)")));
-    n.method("toggleExpandedState", |_| Err(unsupported("CraftRecipeListNode.toggleExpandedState")));
+    // The group, told by its name.
+    n.method("getGroup", move |c| {
+        let v = node(c)?.group.map_or(Value::Nil, |g| Value::str(&g.translation_key()));
+        Ok(c.push(v))
+    });
+    // A click on a group opens it, or closes it when it is open.
+    n.method("toggleExpandedState", move |c| {
+        let n = node(c)?;
+        let next = if n.expanded.get() == Expanded::Open { Expanded::Closed } else { Expanded::Open };
+        n.expanded.set(next);
+        Ok(0)
+    });
 }
 
 fn register_info(thread: &mut Thread) {

@@ -21,7 +21,7 @@ use pz_character_model::model_tree::{CharacterModelInput, ModelSlot, TextureSour
 use pz_character_model::scene::{
     character_shadow, render_character_object, ShadowInput, ShadowSmoothing,
 };
-use pz_character_model::texture_creator::{create_textures, SmartTextureJob, TextureCreatorInput};
+use pz_character_model::texture_creator::{create_textures, TextureCreatorInput};
 use pz_characters::character::CharacterKind;
 use pz_fs::GameFs;
 use pz_inventory::visual::human::HumanVisualOwner;

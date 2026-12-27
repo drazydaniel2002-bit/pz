@@ -209,6 +209,8 @@ pub enum PlacedTile {
     Floor(String),
     /// `getOrCreateGridSquare`: an empty square.
     Square,
+    /// `checkHaveRoof`: which squares of the column have a roof above.
+    Roofs,
     Remove { object: IsoObjectRef, transmit: bool, safe: Option<bool> },
     Existing { object: IsoObjectRef, index: i32, special: bool },
 }

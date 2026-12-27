@@ -6,8 +6,8 @@
 //! The original works on the Java objects directly. This port calls the
 //! same methods through the objects' Lua bindings, so a method that the
 //! port does not bind yet fails with its name instead of a silent default.
-//! The helpers for objects that the port cannot build yet stop with
-//! `unsupported` on the path where such an object is really present.
+//! Each part of the menu runs on its own ([`Cx::part`]): what the port does
+//! not do yet for some object leaves out those options and no others.
 
 mod entries;
 mod fetch;
@@ -15,12 +15,13 @@ mod fuel;
 mod water;
 mod helpers;
 mod object_power;
+mod objects;
+pub(crate) mod scripted;
 mod reads;
 pub(crate) mod sprite_grid;
 
 use pz_kahlua::{LuaError, LuaResult, NativeCall, NativeFunction, TableRef, Thread, Value};
 
-use crate::bind_world_object::unsupported;
 use crate::expose::expose_class;
 
 const CLASS: &str = "zombie.iso.ISWorldObjectContextMenuLogic";
@@ -52,9 +53,21 @@ pub(crate) fn register(thread: &mut Thread) {
         let r = entries::create_menu_entries(&mut Cx { t: c.thread }, &args)?;
         Ok(c.push(r))
     });
-    class.static_fn("callCustomFunction", |_c| {
-        Err(unsupported("ISWorldObjectContextMenuLogic.callCustomFunction"))
+    // callCustomFunction(entry, context, object, player) for the things of
+    // the world, callCustomFunction(entry, item, player) for the items: the
+    // function that the script names, with its `extraParam` at the end.
+    class.static_fn("callCustomFunction", |c| {
+        let entry = scripted::entry_of(&c.arg(0))?;
+        let mut args: Vec<Value> = (1..c.nargs()).map(|i| c.arg(i)).collect();
+        args.push(entry.extra());
+        let cx = Cx { t: c.thread };
+        let f = cx.func(entry.function().unwrap_or_default());
+        if !f.is_nil() {
+            cx.t.call(&f, &args)?;
+        }
+        Ok(0)
     });
+    scripted::register(thread);
 }
 
 fn table_arg(c: &NativeCall<'_>, i: usize, what: &str) -> LuaResult<TableRef> {
@@ -92,6 +105,19 @@ impl Cx<'_> {
         all.push(obj.clone());
         all.extend_from_slice(args);
         self.t.call1(&f, &all)
+    }
+
+    /// Runs one part of the menu. A part that fails is logged and leaves out
+    /// its own options, never the rest of the menu; its result is `None`.
+    pub fn part<R>(&mut self, what: &str, run: impl FnOnce(&mut Cx<'_>) -> LuaResult<R>) -> Option<R> {
+        match self.t.guarded(|t| run(&mut Cx { t })) {
+            Ok(r) => Some(r),
+            Err((message, trace, _)) => {
+                let message = pz_kahlua::exec::java_value_of(&message);
+                (self.t.log)(&format!("context menu, {what}: {message}\n{trace}"));
+                None
+            }
+        }
     }
 
     /// A boolean method.

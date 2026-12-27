@@ -921,6 +921,16 @@ fn blood_part_arg(c: &NativeCall<'_>, i: usize) -> Option<usize> {
     }
 }
 
+/// The work of one tick tires these parts of the character's body.
+pub(crate) fn strain_parts(c: &mut NativeCall<'_>, chr: &Value, parts: &[String], f: f32) -> LuaResult<()> {
+    let Some(target) = chr_from_value(chr) else { return Ok(()) };
+    let chars = shared_characters();
+    with_ctx(c, chr, |ctx| {
+        target.borrow_mut().strain_parts(&chars.borrow(), ctx, parts, f);
+        Ok(())
+    })
+}
+
 fn body(b: &ClassBuilder) {
     use pz_characters::character::SimContext;
     use pz_characters::Characters;

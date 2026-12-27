@@ -341,6 +341,7 @@ impl<I: 'static> State<I> for PlayerGetUpState {
     }
     fn exit(&self, owner: &mut GameCharacter<I>, _cx: &mut StateCx<'_, I>) {
         owner.clear_variable("getUpWalk");
+        owner.clear_variable("forceGetUp");
         if owner.vars.on_bed {
             owner.vars.block_turning = false;
             owner.vars.hide_weapon_model = false;

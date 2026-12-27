@@ -209,7 +209,36 @@ fn sprite_handle(owner: Option<Rc<SpriteRegistry>>, body: ObjectSprite, props: b
     Value::Object(handle)
 }
 
+/// The tile behind a sprite of Lua's, of the kind that has one.
+pub(crate) fn idx_of(v: &Value) -> Option<SpriteIdx> {
+    let Value::Object(o) = v else { return None };
+    if let Some(loose) = o.as_any().downcast_ref::<crate::ghost_tiles::LooseSprite>() {
+        return loose_idx(loose).ok().flatten();
+    }
+    match o.as_any().downcast_ref::<SpriteObj>()?.body {
+        ObjectSprite::Tile(idx) => Some(idx),
+        _ => None,
+    }
+}
+
+/// The definition of the tile a sprite made by Lua shows.
+fn loose_idx(loose: &crate::ghost_tiles::LooseSprite) -> LuaResult<Option<SpriteIdx>> {
+    let Some(name) = loose.name.borrow().clone() else { return Ok(None) };
+    with_manager(|m| {
+        Ok(Some(match m.named_map.get(&*name) {
+            Some(&i) => i,
+            None => m.add_sprite_named(&name),
+        }))
+    })
+}
+
 fn self_sprite(c: &NativeCall<'_>, props: bool) -> LuaResult<SpriteObj> {
+    if let Value::Object(o) = c.arg(0) {
+        if let Some(loose) = o.as_any().downcast_ref::<crate::ghost_tiles::LooseSprite>().filter(|_| !props) {
+            let idx = loose_idx(loose)?.ok_or_else(|| LuaError::runtime("IsoSprite has no texture yet"))?;
+            return Ok(SpriteObj { owner: SPRITES.with_borrow(Clone::clone), body: ObjectSprite::Tile(idx), props });
+        }
+    }
     match c.arg(0) {
         Value::Object(o) => match o.as_any().downcast_ref::<SpriteObj>() {
             Some(s) if s.props == props => Ok(SpriteObj { owner: s.owner.clone(), body: s.body.retained(), props }),
@@ -274,6 +303,15 @@ pub fn register(thread: &mut Thread) {
         let sprite = self_sprite(c, false)?;
         let n = sprite.edit(|_, _, s| Ok(s.name.clone()))?;
         Ok(c.push(n.map_or(Value::Nil, |n| Value::str(&n))))
+    });
+    // `getType()`: the kind of tile it is (`IsoObjectType`).
+    s.method("getType", |c| {
+        let sprite = self_sprite(c, false)?;
+        let kind = sprite.edit(|_, _, s| Ok(s.tile_type))?;
+        let manager = manager()?;
+        let manager = manager.try_borrow().map_err(|_| crate::bind_world_object::borrowed("IsoSpriteManager"))?;
+        let v = crate::expose::enum_value(crate::bind_iso_enums::ISO_OBJECT_TYPE, manager.tables.object_type_name(kind));
+        Ok(c.push(v))
     });
     s.method("getID", |c| {
         let sprite = self_sprite(c, false)?;

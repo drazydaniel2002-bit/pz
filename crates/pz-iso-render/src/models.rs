@@ -47,10 +47,11 @@ pub struct ModelCamera {
 
 impl ModelCamera {
     /// For an offscreen buffer of `width` x `height` pixels (screen size
-    /// times zoom) centred on the camera's character.
+    /// times zoom) that shows what `cam` shows of the tiles.
     pub fn new(cam: &Camera, width: f32, height: f32) -> Self {
         let (w, h) = (width / 1920.0, height / 1920.0);
-        ModelCamera { projection: Mat4::ortho(-w / 2.0, w / 2.0, -h / 2.0, h / 2.0, -10.0, 10.0), cx: cam.x, cy: cam.y, cz: cam.z, cam: *cam, view3d: None }
+        let (cx, cy) = cam.centre();
+        ModelCamera { projection: Mat4::ortho(-w / 2.0, w / 2.0, -h / 2.0, h / 2.0, -10.0, 10.0), cx, cy, cz: cam.z, cam: *cam, view3d: None }
     }
 
     /// Port extension: a camera for the 3D view, with `view` and `projection`
@@ -255,6 +256,32 @@ mod tests {
         assert!((px - 64.0).abs() < 0.01 && (py - 32.0).abs() < 0.01, "{px} {py}");
         let up = mc.mvp(&mc.model_view(10.0, 10.0, 1.0, ModelBasis::Vehicle)).transform([0.0, 0.0, 0.0]);
         assert!((-up[1] * 1080.0 / 2.0 + 192.0).abs() < 0.05, "{:?}", up);
+    }
+
+    /// Wherever the character stands and however far the camera looks aside,
+    /// models, trees' centre and tiles move together, to the pixel.
+    #[test]
+    fn models_stay_on_their_tiles_when_the_camera_moves() {
+        for (x, y, z, pan, zoom) in [
+            (10615.5, 9400.5, 0.0, [0.0, 0.0], 1.0),
+            (10615.51, 9400.27, 0.0, [280.3, -90.8], 1.0),
+            (157.37, 160.91, 0.0, [-333.3, 171.7], 0.5),
+            (2000.13, 7000.77, 2.0, [500.6, 12.2], 2.25),
+        ] {
+            let cam = Camera::player_with_pan(x, y, z, 1920, 1080, zoom, pan[0], pan[1]);
+            let mc = ModelCamera::new(&cam, 1920.0 * zoom, 1080.0 * zoom);
+            for (dx, dy, dz) in [(0.0, 0.0, 0.0), (3.5, -2.25, 0.0), (-6.0, 1.0, 1.0)] {
+                let (x, y, z) = (x + dx, y + dy, z + dz);
+                let c = mc.mvp(&mc.model_view(x, y, z, ModelBasis::Vehicle)).transform([0.0, 0.0, 0.0]);
+                let model = [(c[0] + 1.0) * 960.0 * zoom, (1.0 - c[1]) * 540.0 * zoom];
+                // The feet are 56 pixels under the origin (`T(0, -0.48, 0)`).
+                let tile = [
+                    pz_render::iso::x_to_screen(x, y) - cam.off_x as f32,
+                    pz_render::iso::y_to_screen(x, y, z, 0) - cam.off_y as f32 + crate::PLAYER_OFFSET_Y as f32,
+                ];
+                assert!((0..2).all(|i| (model[i] - tile[i]).abs() < 0.2), "{x} {y} {pan:?}: {model:?} {tile:?}");
+            }
+        }
     }
 
     /// Model depth is in tile depth units: one square east is nearer by

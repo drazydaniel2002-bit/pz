@@ -1,17 +1,12 @@
 //! The `do*` helpers of `ISWorldObjectContextMenuLogic` that
 //! `createMenuEntries` reaches for a click on the floor or on a bed. Each
-//! one checks its `fetch` slot first, as the original does; the parts for
-//! objects that this port does not handle yet stop with `unsupported`.
+//! one checks its `fetch` slot first, as the original does.
 
 use pz_kahlua::{LuaResult, TableRef, Value};
 
+use super::objects::Menu;
 use super::{append, contains_key, Cx};
 use crate::bind_globals::instance_of;
-use crate::bind_world_object::unsupported;
-
-fn todo(name: &str) -> pz_kahlua::LuaError {
-    unsupported(format!("ISWorldObjectContextMenuLogic.{name}"))
-}
 
 /// A new submenu for `option` of `menu` (`getNew` + `addSubMenu`).
 pub(super) fn sub_menu(cx: &mut Cx<'_>, menu: &Value, option: &Value) -> LuaResult<Value> {
@@ -49,7 +44,7 @@ pub(super) fn set_tool_tip(cx: &mut Cx<'_>, option: &Value, name: Option<Value>,
     Ok(())
 }
 
-fn set_not_available(option: &Value) -> LuaResult<()> {
+pub(super) fn set_not_available(option: &Value) -> LuaResult<()> {
     option.as_table().ok_or_else(super::null_pointer)?.set_str("notAvailable", true);
     Ok(())
 }
@@ -205,7 +200,7 @@ fn world_items_near(cx: &mut Cx<'_>, squares: &TableRef, seen: &TableRef, player
 
 /// `handleInteraction(x, y, test, context, worldobjects, player, inventory)`:
 /// the device options of the radios lying near the click.
-pub(super) fn handle_interaction(cx: &mut Cx<'_>, x: i32, y: i32, test: bool, context: &Value, worldobjects: &TableRef, player_obj: &Value) -> LuaResult<bool> {
+pub(super) fn handle_interaction(cx: &mut Cx<'_>, m: &Menu<'_>, x: i32, y: i32, test: bool, worldobjects: &TableRef, player_obj: &Value) -> LuaResult<bool> {
     let core = cx.global("getCore", &[])?;
     if cx.call(&core, "getGameMode", &[])?.as_str() == Some("LastStand") {
         return Ok(false);
@@ -251,8 +246,7 @@ pub(super) fn handle_interaction(cx: &mut Cx<'_>, x: i32, y: i32, test: bool, co
         let first = group.rawget(&Value::Num(1.0));
         let item = if instance_of(&first, "IItemProvider") { cx.call(&first, "getItem", &[])? } else { Value::Nil };
         if instance_of(&item, "Radio") {
-            let _ = context;
-            return Err(todo("handleInteraction (a radio item on the ground)"));
+            m.radio_on_ground(cx, &first)?;
         }
     }
     Ok(false)
@@ -261,7 +255,8 @@ pub(super) fn handle_interaction(cx: &mut Cx<'_>, x: i32, y: i32, test: bool, co
 /// `handleGrabWorldItem(fetch, x, y, test, context, worldobjects, player,
 /// inventory)`: the Grab options for the items and the corpse near the
 /// click.
-pub(super) fn handle_grab_world_item(cx: &mut Cx<'_>, fetch: &TableRef, x: i32, y: i32, test: bool, context: &Value, worldobjects: &TableRef, player_obj: &Value, inventory: &Value) -> LuaResult<bool> {
+pub(super) fn handle_grab_world_item(cx: &mut Cx<'_>, m: &Menu<'_>, x: i32, y: i32, test: bool, worldobjects: &TableRef) -> LuaResult<bool> {
+    let (fetch, context, player_obj, inventory) = (&m.a.fetch, &m.context, &m.player_obj, &m.inventory);
     if !cx.call(player_obj, "getVehicle", &[])?.is_nil() {
         return Ok(false);
     }
@@ -293,91 +288,28 @@ pub(super) fn handle_grab_world_item(cx: &mut Cx<'_>, fetch: &TableRef, x: i32, 
     if items.is_empty() && !grab_body {
         return Ok(false);
     }
-    Err(todo("handleGrabWorldItem (items or a corpse near the click)"))
+    m.grab(cx, &items, grab_body)?;
+    Ok(false)
 }
 
-/// `doWindowMenu(fetch, worldobjects, test, context, window,
-/// invincibleWindow, player, hasRemoveBarricadeTool, hasHammer)`: the
-/// Window (or escape rope) submenu.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn do_window_menu(cx: &mut Cx<'_>, fetch: &TableRef, worldobjects: &TableRef, test: bool, context: &Value, window: &Value, invincible: bool, player_obj: &Value) -> LuaResult<Option<Value>> {
-    let window_frame = fetch.get_str("windowFrame");
-    let thumpable_window = fetch.get_str("thumpableWindow");
-    let key = if !window.is_nil() || !window_frame.is_nil() || !thumpable_window.is_nil() {
-        "ContextMenu_Window"
-    } else {
-        "ContextMenu_escape_rope"
-    };
-    let text = cx.text(key)?;
-    let option = cx.option(context, "addOption", text, Value::Nil, Value::Nil, &[])?;
-    let sub = sub_menu(cx, context, &option)?;
-    let curtain = fetch.get_str("curtain");
-    if !window.is_nil() && !invincible {
-        return Err(todo("doWindowMenu (a window)"));
-    }
-    for key in [
-        "window",
-        "hoppableN",
-        "hoppableN_2",
-        "hoppableW",
-        "hoppableW_2",
-        "thumpableWindowN",
-        "thumpableWindowN_2",
-        "thumpableWindowW",
-        "thumpableWindowW_2",
-    ] {
-        let object = fetch.get_str(key);
-        if object.is_nil() {
-            continue;
-        }
-        if instance_of(&object, "IsoObject") && cx.sprite_has(&object, "makeWindowInvincible")? {
-            continue;
-        }
-        let _ = worldobjects;
-        return Err(todo("doWindowMenu (sheet rope options for a window or hoppable)"));
-    }
-    let mut curtain = curtain;
-    if curtain.is_nil() && !window_frame.is_nil() {
-        curtain = cx.call(&window_frame, "HasCurtains", &[])?;
-    }
-    if curtain.is_nil() && !thumpable_window.is_nil() {
-        curtain = cx.call(&thumpable_window, "HasCurtains", &[])?;
-    }
-    if !curtain.is_nil() && !invincible {
-        return Err(todo("doWindowMenu (curtains)"));
-    }
-    if !window_frame.is_nil() && window.is_nil() && thumpable_window.is_nil() {
-        return Err(todo("doWindowMenu (a window frame)"));
-    }
-    let _ = (test, player_obj);
-    Ok(Some(sub))
+/// `doWindowMenu`: the Window (or escape rope) submenu.
+pub(super) fn do_window_menu(cx: &mut Cx<'_>, m: &Menu<'_>) -> LuaResult<Value> {
+    let fetch = &m.a.fetch;
+    let any = ["window", "windowFrame", "thumpableWindow"].iter().any(|k| !fetch.get_str(k).is_nil());
+    let text = cx.text(if any { "ContextMenu_Window" } else { "ContextMenu_escape_rope" })?;
+    let option = cx.option(&m.context, "addOption", text, Value::Nil, Value::Nil, &[])?;
+    let sub = sub_menu(cx, &m.context, &option)?;
+    cx.part("window", |cx| m.window(cx, &sub));
+    Ok(sub)
 }
 
-/// `doDoorMenu(fetch, context table, worldobjects, test, context, player,
-/// hasHammer)`: the Door submenu.
-pub(super) fn do_door_menu(cx: &mut Cx<'_>, fetch: &TableRef, context: &Value) -> LuaResult<Option<Value>> {
+/// `doDoorMenu`: the Door submenu.
+pub(super) fn do_door_menu(cx: &mut Cx<'_>, m: &Menu<'_>) -> LuaResult<Value> {
     let text = cx.text("ContextMenu_Door_option")?;
-    let option = cx.option(context, "addOption", text, Value::Nil, Value::Nil, &[])?;
-    let sub = sub_menu(cx, context, &option)?;
-    if !fetch.get_str("door").is_nil() {
-        return Err(todo("doDoorMenu (a door)"));
-    }
-    Ok(Some(sub))
-}
-
-/// `doThumpableWindowFrameMenu`: only for a thumpable window without a
-/// window on its edge.
-pub(super) fn do_thumpable_window_frame_menu(cx: &mut Cx<'_>, fetch: &TableRef) -> LuaResult<bool> {
-    let thumpable = fetch.get_str("thumpableWindow");
-    if thumpable.is_nil() {
-        return Ok(false);
-    }
-    let square = cx.call(&thumpable, "getSquare", &[])?;
-    let dir = cx.call(&thumpable, "getGridSquareEdgeFacingDirection", &[])?;
-    if !cx.call(&square, "getWindow", &[dir])?.is_nil() {
-        return Ok(false);
-    }
-    Err(todo("doThumpableWindowFrameMenu"))
+    let option = cx.option(&m.context, "addOption", text, Value::Nil, Value::Nil, &[])?;
+    let sub = sub_menu(cx, &m.context, &option)?;
+    cx.part("door", |cx| m.door(cx, &sub));
+    Ok(sub)
 }
 
 /// `doBedMenu(player, test, context, bed, playerObj)`.
@@ -576,9 +508,8 @@ fn get_bed_quality(cx: &mut Cx<'_>, player_obj: &Value, bed: &Value) -> LuaResul
             break;
         }
     }
-    if !cx.call(player_obj, "getVehicle", &[])?.is_nil() {
-        return Err(todo("getBedQuality (in a vehicle)"));
-    }
+    // `do_sleep_option` never asks from inside a vehicle: the seats have
+    // their own sleep option in `ISVehicleMenu`.
     if bed.is_nil() {
         if has_pillow {
             return Ok("floorPillow".into());
@@ -671,15 +602,13 @@ pub(super) fn do_tree_menu(cx: &mut Cx<'_>, fetch: &TableRef, context_table: &Va
 
 /// `doFishingMenu(fetch, worldobjects, test, context, player, square,
 /// playerNum, inventory)`.
-pub(super) fn do_fishing_menu(cx: &mut Cx<'_>, fetch: &TableRef, worldobjects: &TableRef, test: bool, context: &Value, player: f64, square: &Value) -> LuaResult<bool> {
-    if !joypad_state(cx, player).is_nil() {
-        return Err(todo("doFishingMenu (joypad)"));
-    }
+pub(super) fn do_fishing_menu(cx: &mut Cx<'_>, m: &Menu<'_>, worldobjects: &TableRef, square: &Value) -> LuaResult<bool> {
+    let (fetch, test, context) = (&m.a.fetch, m.a.test, &m.context);
     if matches!(fetch.get_str("canTrapFish"), Value::Bool(true)) {
         if test {
             return Ok(true);
         }
-        return Err(todo("doFishNetOptions"));
+        m.fishing_net(cx)?;
     }
     let args = [cx.call(square, "getX", &[])?, cx.call(square, "getY", &[])?];
     let no_fish = matches!(cx.lua_class("Fishing", "isNoFishZone", Value::Nil, &args), Value::Bool(true));
@@ -690,7 +619,7 @@ pub(super) fn do_fishing_menu(cx: &mut Cx<'_>, fetch: &TableRef, worldobjects: &
         if test {
             return Ok(true);
         }
-        return Err(todo("doPlacedFishNetOptions"));
+        m.placed_net(cx)?;
     }
     if matches!(fetch.get_str("canFish"), Value::Bool(true)) {
         let text = cx.text("ContextMenu_Fishing")?;
@@ -701,7 +630,7 @@ pub(super) fn do_fishing_menu(cx: &mut Cx<'_>, fetch: &TableRef, worldobjects: &
         option.as_table().ok_or_else(super::null_pointer)?.set_str("iconTexture", icon);
     }
     if matches!(fetch.get_str("canAddChum"), Value::Bool(true)) {
-        return Err(todo("doChumOptions"));
+        m.bait_water(cx, square)?;
     }
     Ok(false)
 }
@@ -881,10 +810,9 @@ pub(super) fn pre_pickup_ground_cover_item(cx: &mut Cx<'_>, menu: &Value, worldo
 pub(super) fn do_destroy_menu(cx: &mut Cx<'_>, worldobjects: &TableRef, inventory: &Value, context: &Value, player_obj: &Value) -> LuaResult<()> {
     let tag = cx.item_tag("SLEDGEHAMMER");
     let hammer = cx.call(inventory, "getFirstTagRecurse", &[tag])?;
-    if hammer.is_nil() && cx.is(player_obj, "isBuildCheat", &[])? {
-        return Err(todo("doDestroyMenu (build cheat sledgehammer)"));
-    }
-    if hammer.is_nil() || cx.is(&hammer, "isBroken", &[])? {
+    // The build cheat destroys without a sledgehammer.
+    let cheat = hammer.is_nil() && cx.is(player_obj, "isBuildCheat", &[])?;
+    if !cheat && (hammer.is_nil() || cx.is(&hammer, "isBroken", &[])?) {
         return Ok(());
     }
     if is_client(cx)? {
@@ -896,6 +824,9 @@ pub(super) fn do_destroy_menu(cx: &mut Cx<'_>, worldobjects: &TableRef, inventor
     let text = cx.text("ContextMenu_Destroy")?;
     let f = cx.func("ISWorldObjectContextMenu.onDestroy");
     let option = cx.option(context, "addOption", text, Value::Table(worldobjects.clone()), f, &[player_obj.clone(), hammer.clone()])?;
+    if cheat {
+        return Ok(());
+    }
     let icon = cx.call(&hammer, "getIcon", &[])?;
     let icon = cx.call(&icon, "splitIcon", &[])?;
     option.as_table().ok_or_else(super::null_pointer)?.set_str("iconTexture", icon);

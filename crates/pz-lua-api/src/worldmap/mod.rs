@@ -8,6 +8,7 @@ pub mod host;
 pub mod map_definitions;
 pub mod present;
 pub mod style;
+pub mod symbols;
 pub mod ui;
 pub mod visited;
 
@@ -92,6 +93,8 @@ fn map_el(c: &NativeCall<'_>) -> LuaResult<Rc<UIElement>> {
         Value::Object(o) => {
             if let Some(a) = o.as_any().downcast_ref::<WorldMapApi>() {
                 a.el.upgrade()
+            } else if let Some(el) = symbols::element_behind(&*o) {
+                Some(el)
             } else {
                 element_of(&Value::Object(o))
             }
@@ -150,6 +153,7 @@ pub fn end_frame() {
 /// `WorldMapImages`, `MapSymbolDefinitions` and `MapItem` keep their state.)
 pub fn reset() {
     visited::reset();
+    symbols::reset();
     host::reset_current_map_files();
 }
 
@@ -229,6 +233,7 @@ pub fn register(thread: &mut Thread) {
     pz_worldmap::pyramid::install_tile_textures(Box::new(SharedTileTextures));
     register_element(thread);
     register_api(thread);
+    symbols::register(thread);
     register_option(thread);
     style::register(thread);
     map_definitions::register(thread);
@@ -303,6 +308,7 @@ fn reset_view(m: &UIWorldMap) {
 
 fn register_api(thread: &mut Thread) {
     let b = expose_class(thread, UIWORLDMAP_V1, None);
+    symbols::register_on_api(&b);
     macro_rules! int_get {
         ($name:literal, $f:ident) => {
             b.method($name, |c| {

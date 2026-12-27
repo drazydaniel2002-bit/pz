@@ -34,6 +34,11 @@ pub(super) fn register(b: &ClassBuilder, event: Option<Rc<RefCell<Event>>>) {
     }
 }
 
+/// What a player is about to put down, as Lua's cursor object.
+pub fn dragged(player: i32) -> Option<TableRef> {
+    cell(|cell| Ok(cell.drag.get(player))).ok().flatten()
+}
+
 fn set_drag(capture: &RefCell<SetDragCapture>, c: &mut NativeCall<'_>) -> LuaResult<usize> {
     self_cell(c)?;
     let table = match c.arg(1) {

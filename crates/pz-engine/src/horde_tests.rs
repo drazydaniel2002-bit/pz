@@ -341,7 +341,7 @@ impl Horde {
         install_square_light(Some(Box::new(|_, x, y, _| {
             let (dx, dy) = (x as f32 - CENTRE, y as f32 - CENTRE);
             let seen = dx * dx + dy * dy < 40.0 * 40.0;
-            Some(SquareLighting { light_level: 1.0, vis: if seen { 7 } else { 0 } })
+            Some(SquareLighting { light_level: 1.0, mean: 1.0, vis: if seen { 7 } else { 0 } })
         })));
         let fs = Rc::new(RefCell::new(pz_fs::GameFs::new(&dir)));
         fs.borrow_mut().set_cache_dir(&dir);
@@ -455,6 +455,7 @@ impl Horde {
             fix_jiggly_y: 0.0,
             fix_jiggly_square_x: 0.0,
             fix_jiggly_square_y: 0.0,
+            aside: [0.0; 2],
         };
         let camera = pz_iso_render::models::ModelCamera::new(&cam, 1920.0 * 2.0, 1080.0 * 2.0);
         let models = self.world.models.as_mut().unwrap();

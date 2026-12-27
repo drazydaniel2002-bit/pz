@@ -2860,7 +2860,9 @@ impl BaseVehicle {
                     .map(|_| (self.xi(), self.yi(), fastfloor(self.z())));
                 self.st_mut().current = cur;
             }
-            if let Some((cx, cy, _)) = self.st().current {
+            // Taken out first: the block below writes the state.
+            let current = self.st().current;
+            if let Some((cx, cy, _)) = current {
                 let chunk = (
                     crate::jmath::coorddivision(cx, 8),
                     crate::jmath::coorddivision(cy, 8),

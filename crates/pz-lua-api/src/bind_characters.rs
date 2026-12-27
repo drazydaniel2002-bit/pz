@@ -1604,6 +1604,39 @@ fn register_human_visual(thread: &mut Thread) {
     use pz_inventory::visual::HumanVisual;
     let b = expose_class(thread, HUMAN_VISUAL_CLASS, None);
     // `HumanVisual.isFemale()` etc. ask the owner (`IHumanVisual`).
+    // What the body itself has on, part by part.
+    type OfPart = fn(&HumanVisual, usize) -> f32;
+    for (name, get) in [
+        ("getBlood", HumanVisual::get_blood as OfPart),
+        ("getDirt", HumanVisual::get_dirt),
+        ("getHole", HumanVisual::get_hole),
+    ] {
+        b.method(name, move |c| {
+            let part = crate::bind_item_visual::part_index(c, 1);
+            let v = visual(c, |hv, _| get(hv, part))?;
+            Ok(c.push(f64::from(v)))
+        });
+    }
+    type SetPart = fn(&mut HumanVisual, usize, f32);
+    for (name, set) in [("setBlood", HumanVisual::set_blood as SetPart), ("setDirt", HumanVisual::set_dirt)] {
+        b.method(name, move |c| {
+            let (part, v) = (crate::bind_item_visual::part_index(c, 1), num_arg(c, 2) as f32);
+            visual(c, |hv, _| set(hv, part, v))?;
+            Ok(0)
+        });
+    }
+    b.method("removeBlood", |c| {
+        visual(c, |hv, _| hv.remove_blood())?;
+        Ok(0)
+    });
+    b.method("removeDirt", |c| {
+        visual(c, |hv, _| hv.remove_dirt())?;
+        Ok(0)
+    });
+    b.method("getTotalBlood", |c| {
+        let v = visual(c, |hv, _| hv.get_total_blood())?;
+        Ok(c.push(f64::from(v)))
+    });
     b.method("isFemale", |c| {
         let v = visual(c, |_, o| o.is_female())?;
         Ok(c.push(v))

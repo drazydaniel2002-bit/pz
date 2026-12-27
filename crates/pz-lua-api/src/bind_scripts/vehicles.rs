@@ -70,6 +70,16 @@ fn part_value(h: &ScriptHandle, i: usize) -> Value {
     )
 }
 
+/// `VehiclePart.getScriptPart()`: the part `id` of a vehicle's script.
+pub fn part_of(script: &std::rc::Rc<std::cell::RefCell<VehicleScript>>, id: &str) -> Value {
+    let Some(i) = script.borrow().parts().iter().position(|p| p.id.as_deref() == Some(id)) else { return Value::Nil };
+    let root = super::script_value(Some(&pz_scripts::ScriptRef::from_shared(script.clone())));
+    match &root {
+        Value::Object(o) => o.as_any().downcast_ref::<ScriptHandle>().map_or(Value::Nil, |h| part_value(h, i)),
+        _ => Value::Nil,
+    }
+}
+
 fn area_value(h: &ScriptHandle, i: usize) -> Value {
     h.child_mut(
         AREA_CLASS,
