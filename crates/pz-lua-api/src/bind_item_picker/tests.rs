@@ -457,7 +457,7 @@ fn a_car_has_in_it_what_its_kind_carries() {
     assert_eq!(has(&cook, "TruckBed"), ["Apple"]);
     // The usual one, most of the time; once, and never again.
     let mut usual = 0;
-    for _ in 0..40 {
+    for _ in 0..200 {
         let v = van(0);
         fill_vehicle(&mut t, &v).unwrap();
         usual += i32::from(has(&v, "TruckBed") == ["Rock"] && has(&v, "GloveBox") == ["Apple"]);
@@ -466,7 +466,8 @@ fn a_car_has_in_it_what_its_kind_carries() {
         fill_vehicle(&mut t, &v).unwrap();
         assert_eq!(count(&v), before);
     }
-    assert!((25..40).contains(&usual), "{usual} of 40");
+    // One in twelve has the special one: without any in 200 it is not luck.
+    assert!((150..200).contains(&usual), "{usual} of 200");
 }
 
 #[test]
