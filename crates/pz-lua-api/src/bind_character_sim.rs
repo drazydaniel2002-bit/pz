@@ -766,7 +766,11 @@ impl LuaObject for CharacterObject {
             ],
         }
     }
+    /// Every use Lua makes of a character goes through here.
     fn as_any(&self) -> &dyn Any {
+        if self.1 == CharacterKind::Zombie {
+            crate::zombies_at_hand::bring(&self.0);
+        }
         self
     }
 }

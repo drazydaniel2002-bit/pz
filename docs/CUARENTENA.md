@@ -523,6 +523,8 @@ golpear y que la rueda no movía la cámara.
 - **Las puertas.** Un zombi que va hacia un ruido se paraba delante de una puerta cerrada, porque al chocar con ella no
   sabía adónde iba. Ahora la golpea, igual que el que persigue a alguien. Lo vigila
   `a_zombie_after_a_noise_hits_the_door_in_its_way`.
+- **Los zombis que guarda Lua.** Un guion que se quedaba con un zombi de un fotograma para otro (el tutorial y muchos
+  mods) lo encontraba muerto al siguiente. Ahora, al usarlo, vuelve a ser él (`pz-lua-api/src/zombies_at_hand.rs`).
 - **Correr.** Las medias vueltas daban vuelta y media: al esqueleto de las personas le faltaban los huesos que giran el
   tronco y los que cambian de padre. Un paso dicho a la vez por dos animaciones mezcladas sonaba dos veces.
 - **El zoom** iba a su destino de golpe o no iba. Ahora la rueda pide un nivel y la cámara llega en una quinta de segundo.

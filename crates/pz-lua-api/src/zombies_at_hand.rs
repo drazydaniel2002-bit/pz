@@ -8,8 +8,9 @@
 //! and a horde that Lua does not look at costs nothing.
 //!
 //! The Lua object of a zombie stays the same for as long as the zombie is in
-//! the list. One that Lua kept after its zombie left answers as a dead body
-//! without a square.
+//! the list, and a script may keep it from one tick to the next: using it
+//! brings the zombie back ([`bring`]). One that Lua kept after its zombie
+//! left answers as a dead body without a square.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -32,6 +33,15 @@ struct Hand {
     out: Vec<(usize, i32)>,
     /// The places in `out`.
     is_out: rustc_hash::FxHashSet<usize>,
+    /// The ids in `out`, and those of kept zombies that are not in the list.
+    settled: rustc_hash::FxHashSet<i32>,
+}
+
+/// The cell of a zombie Lua knows.
+struct Known {
+    cell: LuaGameCharacterRef,
+    /// Its place in the list the last time.
+    at: usize,
 }
 
 thread_local! {
@@ -39,7 +49,7 @@ thread_local! {
     /// Cells left by the last [`tidy`]: a big horde that Lua has looked at
     /// once is not gone through at every call.
     static ALIVE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static CELLS: RefCell<HashMap<i32, LuaGameCharacterRef>> = RefCell::new(HashMap::new());
+    static CELLS: RefCell<HashMap<i32, Known>> = RefCell::new(HashMap::new());
 }
 
 fn blank(id: i32) -> LuaGameCharacter {
@@ -63,7 +73,7 @@ pub fn with<R>(zombies: &mut CharacterList<LuaItem>, f: impl FnOnce() -> R) -> R
             let hand = HAND.with(|h| std::mem::replace(&mut *h.borrow_mut(), self.outer.take()));
             let Some(mut hand) = hand else { return };
             for (at, id) in hand.out.drain(..) {
-                let cell = CELLS.with(|c| c.borrow().get(&id).cloned());
+                let cell = CELLS.with(|c| c.borrow().get(&id).map(|k| k.cell.clone()));
                 if let Some(cell) = cell {
                     if let Ok(mut body) = cell.try_borrow_mut() {
                         std::mem::swap(&mut *body, &mut *hand.list[at]);
@@ -94,7 +104,7 @@ fn tidy(zombies: &CharacterList<LuaItem>) {
     let gone: Vec<LuaGameCharacterRef> = CELLS.with(|c| {
         let mut cells = c.borrow_mut();
         let ids: Vec<i32> = cells.keys().copied().filter(|id| !alive.contains(id)).collect();
-        ids.iter().filter_map(|id| cells.remove(id)).collect()
+        ids.iter().filter_map(|id| cells.remove(id)).map(|k| k.cell).collect()
     });
     ALIVE.set(known - gone.len());
     for chr in &gone {
@@ -110,7 +120,7 @@ pub fn adopt(cell: &LuaGameCharacterRef, id: i32) -> Option<Box<LuaGameCharacter
     let mut body = blank(id);
     std::mem::swap(&mut *cell.try_borrow_mut().ok()?, &mut body);
     body.id = id;
-    CELLS.with(|c| c.borrow_mut().insert(id, cell.clone()));
+    CELLS.with(|c| c.borrow_mut().insert(id, Known { cell: cell.clone(), at: usize::MAX }));
     Some(Box::new(body))
 }
 
@@ -121,10 +131,15 @@ pub fn clear() {
 }
 
 fn take_out(at: usize, id: i32) -> Option<LuaGameCharacterRef> {
-    let known = CELLS.with(|c| c.borrow().get(&id).cloned());
+    let known = CELLS.with(|c| {
+        c.borrow_mut().get_mut(&id).map(|k| {
+            k.at = at;
+            k.cell.clone()
+        })
+    });
     let cell = known.unwrap_or_else(|| {
         let cell = Rc::new(RefCell::new(blank(id)));
-        CELLS.with(|c| c.borrow_mut().insert(id, cell.clone()));
+        CELLS.with(|c| c.borrow_mut().insert(id, Known { cell: cell.clone(), at }));
         cell
     });
     HAND.with(|h| {
@@ -137,10 +152,45 @@ fn take_out(at: usize, id: i32) -> Option<LuaGameCharacterRef> {
             hand.list[at].id = id;
             hand.out.push((at, id));
             hand.is_out.insert(at);
+            hand.settled.insert(id);
         }
         Some(())
     })?;
     Some(cell)
+}
+
+/// Where zombie `id` is in the list, if it was at `was`. Those that left
+/// since moved it a little to the front.
+fn find(list: &CharacterList<LuaItem>, id: i32, was: usize) -> Option<usize> {
+    let end = was.saturating_add(1).min(list.len());
+    let near = end.saturating_sub(64);
+    (near..end).rev().find(|&at| list[at].id == id).or_else(|| list.iter().position(|z| z.id == id))
+}
+
+/// Lua uses a zombie it may have kept from an earlier tick: if its body is
+/// in the list, it goes to its cell. Cheap when it is there already.
+pub(crate) fn bring(cell: &LuaGameCharacterRef) {
+    // Someone is using the body, so it is there.
+    let Ok(id) = cell.try_borrow().map(|z| z.id) else { return };
+    let missing = HAND.with(|h| h.try_borrow().is_ok_and(|h| h.as_ref().is_some_and(|h| !h.settled.contains(&id))));
+    if !missing {
+        return;
+    }
+    // One that Lua has just made is in its cell until the engine takes it.
+    let was = CELLS.with(|c| c.borrow().get(&id).filter(|k| Rc::ptr_eq(&k.cell, cell)).map(|k| k.at));
+    let Some(was) = was else { return };
+    let at = HAND.with(|h| {
+        let mut h = h.borrow_mut();
+        let hand = h.as_mut()?;
+        let at = find(&hand.list, id, was);
+        if at.is_none() {
+            hand.settled.insert(id);
+        }
+        at
+    });
+    if let Some(at) = at {
+        take_out(at, id);
+    }
 }
 
 /// The places of the zombies `keep` chooses. Those already in Lua's hands
@@ -156,7 +206,7 @@ fn places(keep: impl Fn(&LuaGameCharacter) -> bool) -> Vec<(usize, i32)> {
             .filter(|(at, z)| match out.get(at) {
                 None => z.is_zombie() && keep(z),
                 Some(id) => CELLS.with(|c| {
-                    c.borrow().get(id).is_some_and(|cell| cell.try_borrow().is_ok_and(|z| keep(&z)))
+                    c.borrow().get(id).is_some_and(|k| k.cell.try_borrow().is_ok_and(|z| keep(&z)))
                 }),
             })
             .map(|(at, z)| (at, z.id))
@@ -224,6 +274,31 @@ mod tests {
         let cell = crate::bind_character_sim::chr_from_value(&kept).unwrap();
         assert_eq!(cell.borrow().health, 0.0);
         assert_eq!(cell.borrow().path.current_square, None);
+    }
+
+    #[test]
+    fn a_zombie_kept_from_an_earlier_tick_is_still_that_zombie() {
+        let mut zombies = horde(&(0..200).collect::<Vec<_>>());
+        let kept = with(&mut zombies, || by_id(150).unwrap());
+        let health = |v: &Value| crate::bind_character_sim::chr_from_value(v).unwrap().borrow().health;
+        // Some leave before it, and it is hurt meanwhile.
+        for gone in [0, 3, 90] {
+            zombies.remove(gone);
+        }
+        zombies.iter_mut().find(|z| z.id == 150).unwrap().health = 0.5;
+        with(&mut zombies, || {
+            assert_eq!(health(&kept), 0.5);
+            crate::bind_character_sim::chr_from_value(&kept).unwrap().borrow_mut().health = 0.25;
+            assert_eq!(health(&kept), 0.25);
+            assert_eq!(all().len(), 197);
+        });
+        assert_eq!(zombies.iter().find(|z| z.id == 150).unwrap().health, 0.25);
+        assert_eq!(zombies.iter().filter(|z| z.health == 0.0).count(), 0);
+        // Many leave: it is looked for everywhere.
+        zombies.drain(..100);
+        with(&mut zombies, || assert_eq!(health(&kept), 0.25));
+        zombies.retain(|z| z.id != 150);
+        with(&mut zombies, || assert_eq!(health(&kept), 0.0));
     }
 
     #[test]
