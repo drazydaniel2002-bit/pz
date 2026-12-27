@@ -16,6 +16,7 @@ use pz_inventory::floor_drop::HostResult;
 use pz_inventory::lua_table::LuaValue;
 use pz_pathfind::mover::ObjectRef;
 use pz_world::objects::{IsoObject, ObjectKind};
+use pz_world::square::SquareOwnerQueries;
 use pz_world::save::lua_table::LuaKey;
 use pz_world::sprite::SpriteIdx;
 use pz_world::{IsoDirections, IsoObjectRef, ObjectSlot};
@@ -142,6 +143,49 @@ impl StatesWorldAdapter<'_> {
             (outside, mine.is_some() && (mine == Some(sq.room_id) || mine == opposite))
         };
         !outside && same_room && !self.env().obj_has_prop(&o_owner.borrow(), "forceLocked")
+    }
+
+    /// `couldBeOpen(chr)` of a closed door for a player: whether
+    /// [`Self::toggle_player_door`] would open it.
+    pub fn player_could_open(&self, r: ObjectRef, actor: &DoorActor<'_>) -> bool {
+        let Some((sq_owner, o_owner)) = self.find(r) else { return false };
+        let (sq, o) = (sq_owner.borrow(), o_owner.borrow());
+        let Some(door) = door_state(&o) else { return false };
+        if self.env().hooks().object_barricaded(&sq, &o) {
+            return false;
+        }
+        let custom_lock =
+            matches!(o.mod_data.as_ref().and_then(|t| t.rawget(&LuaKey::Str("CustomLock".into()))), Some(LuaValue::Bool(true)));
+        let locked = custom_lock || (door.locked || door.locked_by_key) && (door.built || !o.is_hoppable(self.sprites));
+        let key_id = o.key_id;
+        drop((sq, o));
+        let let_out = || {
+            if door.built {
+                !self.at(actor.square).is_some_and(|s| s.borrow().is_exterior(self.sprites))
+            } else {
+                self.can_be_open_from_inside(r, actor)
+            }
+        };
+        (!locked || (actor.have_key)(key_id) || !custom_lock && let_out()) && !self.door_obstructed(r)
+    }
+
+    /// The closed doors on the four edges of the actor's square that
+    /// [`Self::player_could_open`].
+    pub fn doors_to_open(&self, actor: &DoorActor<'_>) -> Vec<ObjectRef> {
+        let (x, y, z) = actor.square;
+        let Some(here) = self.at(actor.square) else { return Vec::new() };
+        let env = self.env();
+        let hooks = env.hooks();
+        [(x, y - 1), (x, y + 1), (x - 1, y), (x + 1, y)]
+            .into_iter()
+            .filter_map(|(nx, ny)| here.get_door_to(self.at((nx, ny, z)).as_ref(), &*self.cell, &hooks))
+            .filter_map(|(sq, o)| {
+                let (sq, o) = (sq.borrow(), o.borrow());
+                let closed = door_state(&o).is_some_and(|d| !d.open);
+                closed.then(|| ObjectRef { x: sq.x, y: sq.y, z: sq.z, id: o.id })
+            })
+            .filter(|r| self.player_could_open(*r, actor))
+            .collect()
     }
 
     /// `IsoDoor.checkKeyId()`: the door's key id, taken from the building

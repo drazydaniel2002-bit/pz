@@ -233,6 +233,10 @@ pub struct IsoWorld {
     /// The stand-ins the local players' cells hold while their characters
     /// are lent to [`Self::zombies`] (`IsoWorld::lend_players`).
     pub player_stand_ins: pz_characters::CharacterList<pz_lua_api::bind_characters::LuaItem>,
+    /// The time of a frame the zombies get.
+    pub(crate) horde: crate::zombie_turns::HordeTime,
+    /// Where the zombies are, while a row of chunks goes.
+    pub(crate) zombie_places: pz_characters::character::zombie::places::Places,
     /// The last `IsoMovingObject` id handed out (`IDMax`).
     pub next_object_id: i32,
     /// Object state the character states keep outside the objects.
@@ -427,6 +431,8 @@ impl IsoWorld {
             zombies: Vec::new(),
             reanimated_players: Vec::new(),
             player_stand_ins: Vec::new(),
+            horde: Default::default(),
+            zombie_places: Default::default(),
             next_object_id: 0,
             states_runtime: Default::default(),
             render_effects: {
@@ -745,6 +751,7 @@ impl IsoWorld {
     /// the loader (`unexpectedError`).
     pub fn init(&mut self, lua: &mut LuaManager) -> Result<(), String> {
         pz_lua_api::lua_zombies::install_dresser(crate::zombie_dress::dress_as_told);
+        self.horde = crate::zombie_turns::HordeTime::of_a_game();
         self.farm_globals = Some(lua.thread.globals().clone());
         // Server-system registration loads gos_*.bin from this actual world.
         pz_lua_api::global_objects_save::set_save_dir(Some(self.save_dir.clone()));

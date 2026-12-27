@@ -1607,6 +1607,7 @@ fn population_host_reads_the_adapter_real_zombies_hold() {
         key_spawn_chance_d100: 0.0,
         building_keys: Vec::new(),
         removed: Vec::new(),
+        places: Default::default(),
     };
     let mut rand = Seq(vec![4]);
     let mut host = population_host(&mut rand, &mut ops);
@@ -1962,6 +1963,32 @@ mod context {
         // of the neighbour finds it after `getOpenDoor` and the closed-state
         // lookup have not.
         assert_eq!(found(&mut w, &query(10, 9), IsoDirections::S), Some(d));
+    }
+
+    /// Who walks by itself opens the doors on its way, those it can.
+    #[test]
+    fn the_doors_a_walker_opens() {
+        let to_open = |w: &mut World, square, keys: &[i32]| {
+            let have_key = |id: i32| keys.contains(&id);
+            w.adapter().doors_to_open(&pz_characters::character::player::context::DoorActor { square, have_key: &have_key })
+        };
+        let mut w = World::new();
+        let d = north_door(&mut w, 10, 10, false);
+        // From both sides of its edge, and from nowhere else.
+        assert_eq!(to_open(&mut w, (10, 10, 0), &[]), vec![d]);
+        assert_eq!(to_open(&mut w, (10, 9, 0), &[]), vec![d]);
+        assert_eq!(to_open(&mut w, (11, 10, 0), &[]), vec![]);
+        lock(&w, d, 77);
+        assert_eq!(to_open(&mut w, (10, 10, 0), &[78]), vec![]);
+        assert_eq!(to_open(&mut w, (10, 10, 0), &[77]), vec![d]);
+        toggle(&mut w, d, &[77]).unwrap();
+        assert!(is_open(&w, d));
+        assert_eq!(to_open(&mut w, (10, 10, 0), &[]), vec![]);
+        // Something behind it.
+        let mut w = World::new();
+        north_door(&mut w, 10, 10, false);
+        w.add(10, 10, "solid_block", ObjectKind::Object, false);
+        assert_eq!(to_open(&mut w, (10, 9, 0), &[]), vec![]);
     }
 
     #[test]

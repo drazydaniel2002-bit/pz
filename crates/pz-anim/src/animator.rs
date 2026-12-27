@@ -13,6 +13,7 @@
 //! character (the original's `IAnimEventCallback`); `FlagWhileAlive`
 //! events are handled here as in the original.
 
+use std::collections::VecDeque;
 use std::rc::Rc;
 
 use crate::animset::{AnimCondition, AnimEvent, AnimEventKind, AnimEventTime, AnimNode, AnimState, AnimTransition, AnimationSet};
@@ -333,7 +334,12 @@ pub struct AdvancedAnimator {
     sub_layers: Vec<SubLayerSlot>,
     root_state: Option<Rc<AnimState>>,
     sub_states: Vec<Rc<AnimState>>,
-    nodes: Vec<Option<LiveAnimNode>>,
+    /// From [`Self::first_node`] on: an id is never used again, but the
+    /// released ones at the front leave the list. A character starts a node
+    /// every few seconds for as long as it lives.
+    nodes: VecDeque<Option<LiveAnimNode>>,
+    /// The id of the first in `nodes`.
+    first_node: u32,
     set_flag_counters: Vec<(VariableReferenceRc, i32)>,
     /// Events fired since the caller last drained this.
     pub events: Vec<AnimEventRecord>,
@@ -356,7 +362,8 @@ impl AdvancedAnimator {
             sub_layers: Vec::new(),
             root_state: None,
             sub_states: Vec::new(),
-            nodes: vec![None],
+            nodes: VecDeque::new(),
+            first_node: 1,
             set_flag_counters: Vec::new(),
             events: Vec::new(),
             rng: Box::new(JavaRandom::default()),
@@ -384,11 +391,15 @@ impl AdvancedAnimator {
     }
 
     pub fn node(&self, id: u32) -> Option<&LiveAnimNode> {
-        self.nodes.get(id as usize).and_then(|n| n.as_ref())
+        self.nodes.get(id.checked_sub(self.first_node)? as usize).and_then(|n| n.as_ref())
     }
 
     fn node_mut(&mut self, id: u32) -> &mut LiveAnimNode {
-        self.nodes[id as usize].as_mut().expect("released node")
+        self.live_node_mut(id).expect("released node")
+    }
+
+    fn live_node_mut(&mut self, id: u32) -> Option<&mut LiveAnimNode> {
+        self.nodes.get_mut(id.checked_sub(self.first_node)? as usize).and_then(|n| n.as_mut())
     }
 
     fn node_exists(&self, id: u32) -> bool {
@@ -441,10 +452,9 @@ impl AdvancedAnimator {
     }
 
     fn sync_track_depths(&self, player: &mut AnimationPlayer) {
-        let depths: Vec<(TrackId, i32)> = player.tracks().iter().filter_map(|t| t.anim_layer.map(|l| (t.id, self.layer_depth(l)))).collect();
-        for (id, d) in depths {
-            if let Some(t) = player.track_mut(id) {
-                t.layer_depth = d;
+        for t in player.tracks_mut() {
+            if let Some(l) = t.anim_layer {
+                t.layer_depth = self.layer_depth(l);
             }
         }
     }
@@ -719,8 +729,8 @@ impl AdvancedAnimator {
             self.node_mut(id).active = true;
             return;
         }
-        let id = self.nodes.len() as u32;
-        self.nodes.push(Some(LiveAnimNode::new(id, layer, node)));
+        let id = self.first_node + self.nodes.len() as u32;
+        self.nodes.push_back(Some(LiveAnimNode::new(id, layer, node)));
         self.start_live_node_tracks(player, vars, id);
         self.node_mut(id).active = true;
         self.layer_mut(layer).live_nodes.push(id);
@@ -941,7 +951,7 @@ impl AdvancedAnimator {
         if let Some(t) = self.node(id).unwrap().transition_in.track {
             self.destroy_track(player, t);
         }
-        if let Some(n) = self.nodes[id as usize].as_mut() {
+        if let Some(n) = self.live_node_mut(id) {
             n.transition_in = TransitionIn::default();
         }
     }
@@ -998,7 +1008,13 @@ impl AdvancedAnimator {
             self.destroy_track(player, t);
         }
         self.decrement_node_while_alive_flags(vars, id);
-        self.nodes[id as usize] = None;
+        if let Some(n) = id.checked_sub(self.first_node).and_then(|i| self.nodes.get_mut(i as usize)) {
+            *n = None;
+        }
+        while matches!(self.nodes.front(), Some(None)) {
+            self.nodes.pop_front();
+            self.first_node += 1;
+        }
     }
 
     // ---- per-layer update ----

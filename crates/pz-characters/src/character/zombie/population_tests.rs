@@ -250,6 +250,7 @@ fn population_tick_creates_a_sitting_real_zombie() {
         key_spawn_chance_d100: 0.0,
         building_keys: Vec::new(),
         removed: Vec::new(),
+        places: Default::default(),
     };
     let state = ZombieStateFlags::from_flags(&[ZombieStateFlag::Initialized]).as_int();
     m.library
@@ -388,6 +389,7 @@ fn loaded_world_zpop_zombies_become_real() {
         key_spawn_chance_d100: 0.0,
         building_keys: Vec::new(),
         removed: Vec::new(),
+        places: Default::default(),
     };
     let maps = pz_world_popman::PlayerChunkMaps {
         origins: vec![(0, 0)],

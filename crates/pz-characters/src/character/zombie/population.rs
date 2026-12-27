@@ -9,6 +9,7 @@ use pz_world::square::IsoDirections;
 
 use pz_world_popman::{ChunkZombie, RealZombieInfo, ZombieStateSource};
 
+use super::places::{chunk_of, square_of, Places};
 use super::{GameCharacter, ZombieSpawn};
 use crate::survivor::SurvivorDescRef;
 use crate::character::state::{StateCx, StateWorld};
@@ -232,24 +233,22 @@ pub struct RealZombies<'a, I: 'static, W: crate::character::state::StateWorld<I>
     pub building_keys: Vec<i32>,
     /// Zombies `removeFromWorld` took out.
     pub removed: crate::CharacterList<I>,
+    /// Where each one is, while chunks go.
+    pub places: Places,
 }
 
 impl<I: 'static, W: crate::character::state::StateWorld<I>> RealZombies<'_, I, W> {
     /// From the end: the one just created is asked for the most.
     fn find(&self, id: i32) -> Option<usize> {
-        self.zombies.iter().rposition(|z| z.id == id)
+        let is_it = |i: &usize| self.zombies.get(*i).is_some_and(|z| z.id == id);
+        self.places.slot(id).filter(is_it).or_else(|| self.zombies.iter().rposition(|z| z.id == id))
     }
 
     fn with<R>(&mut self, id: i32, f: impl FnOnce(&mut GameCharacter<I>, &mut StateCx<'_, I>) -> R) -> Option<R> {
         let i = self.find(id)?;
-        let mut z = self.zombies.remove(i);
-        let r = {
-            let chars = self.chars.borrow();
-            let mut cx = StateCx::new(self.sm, &chars, self.ctx, &mut *self.world);
-            f(&mut z, &mut cx)
-        };
-        self.zombies.insert(i, z);
-        Some(r)
+        let chars = self.chars.borrow();
+        let mut cx = StateCx::new(self.sm, &chars, self.ctx, &mut *self.world);
+        Some(f(&mut self.zombies[i], &mut cx))
     }
 }
 
@@ -264,17 +263,12 @@ impl<I: 'static, W: crate::character::state::StateWorld<I>> RealZombies<'_, I, W
     /// list order on one square). `in_room` answers `sq.getRoom() != null`
     /// for a square.
     pub fn chunk_zombies(&self, wx: i32, wy: i32, in_room: &dyn Fn((i32, i32, i32)) -> bool) -> Vec<ChunkZombie<i32>> {
-        let mut v: Vec<((i32, i32, i32), usize)> = Vec::new();
-        for (i, z) in self.zombies.iter().enumerate() {
-            let sq = z.path.current_square.unwrap_or((
-                pz_world::java::fastfloor(z.vars.x),
-                pz_world::java::fastfloor(z.vars.y),
-                pz_world::java::fastfloor(z.vars.z),
-            ));
-            if sq.0.div_euclid(8) == wx && sq.1.div_euclid(8) == wy {
-                v.push((sq, i));
-            }
-        }
+        let slots = if self.places.is_noted() { self.places.on_chunk((wx, wy)) } else { (0..self.zombies.len()).collect() };
+        let mut v: Vec<((i32, i32, i32), usize)> = slots
+            .into_iter()
+            .filter_map(|i| Some((square_of(self.zombies.get(i)?), i)))
+            .filter(|(sq, _)| chunk_of(*sq) == (wx, wy))
+            .collect();
         v.sort_by_key(|&((x, y, l), i)| (l, y.rem_euclid(8), x.rem_euclid(8), i));
         v.into_iter()
             .map(|(sq, i)| ChunkZombie {
@@ -366,6 +360,7 @@ impl<I: 'static, W: crate::character::state::StateWorld<I>> pz_world_popman::Zom
         });
         if let Some(i) = self.find(z) {
             let z = self.zombies.remove(i);
+            self.places.left(z.id);
             self.removed.push(z);
         }
     }

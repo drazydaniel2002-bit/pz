@@ -2,8 +2,6 @@
 //! to go and before anyone moves, the ones that would overlap are pushed
 //! apart. Someone running into a zombie stumbles, and may fall.
 
-use rustc_hash::FxHashMap;
-
 /// Someone about to move.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Body {
@@ -13,6 +11,9 @@ pub(crate) struct Body {
     pub radius: f32,
     /// How little it gives way.
     pub weight: f32,
+    /// How many frames it moves in this one, or 0 if it stays where it is
+    /// (`crate::zombie_turns`).
+    pub turn: f32,
 }
 
 /// Two that touch, by their place in the list, and where the second is from
@@ -27,6 +28,17 @@ pub(crate) struct Touch {
 const LEFT_OVER: f32 = 0.6;
 /// The most one is pushed in a frame, in squares.
 const FARTHEST: f32 = 0.12;
+/// The same for one that moves several frames at once.
+const FARTHEST_AT_ONCE: f32 = 0.36;
+
+/// The table of squares is this wide and tall, and starts again after that:
+/// a crowd around one player has each to itself.
+const WIDE: i32 = 128;
+
+/// A square's place in the table.
+fn slot((x, y, _): (i32, i32, i32)) -> usize {
+    ((y & (WIDE - 1)) * WIDE + (x & (WIDE - 1))) as usize
+}
 
 /// The pushes that keep `bodies` apart, `ticks` thirtieths of a second
 /// later, and who touches whom. `open` says whether nothing stands between
@@ -38,19 +50,34 @@ pub(crate) fn push_apart(
     mut touches: impl FnMut(Touch),
 ) -> Vec<(f32, f32)> {
     let mut pushes = vec![(0.0f32, 0.0f32); bodies.len()];
-    let square = |b: &Body| (b.x.floor() as i32, b.y.floor() as i32, b.level);
-    // The last one on each square, and the one before it on the same.
-    let mut last: FxHashMap<(i32, i32, i32), u32> = FxHashMap::default();
-    last.reserve(bodies.len());
+    let squares: Vec<(i32, i32, i32)> = bodies.iter().map(|b| (b.x.floor() as i32, b.y.floor() as i32, b.level)).collect();
+    // How much of an overlap each undoes. Most have the same turn.
+    let mut last_turn = (f32::NAN, 0.0);
+    let shares: Vec<f32> = bodies
+        .iter()
+        .map(|b| {
+            if b.turn != last_turn.0 {
+                last_turn = (b.turn, 1.0 - LEFT_OVER.powf((ticks * b.turn).clamp(0.0, 4.0)));
+            }
+            last_turn.1
+        })
+        .collect();
+    // The last one on each square of the table, and the one before it.
+    let mut last = vec![u32::MAX; (WIDE * WIDE) as usize];
     let mut before = vec![u32::MAX; bodies.len()];
-    let share = 1.0 - LEFT_OVER.powf(ticks.clamp(0.0, 4.0));
     for (i, b) in bodies.iter().enumerate() {
-        let at = square(b);
+        let at = squares[i];
         for (dx, dy) in [(0, 0), (-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)] {
             let there = (at.0 + dx, at.1 + dy, at.2);
-            let mut j = last.get(&there).copied().unwrap_or(u32::MAX);
+            let mut j = last[slot(there)];
             while j != u32::MAX {
-                let o = &bodies[j as usize];
+                let k = j as usize;
+                j = before[k];
+                let o = &bodies[k];
+                // Another square with the same place, or two that wait.
+                if squares[k] != there || b.turn <= 0.0 && o.turn <= 0.0 {
+                    continue;
+                }
                 let (vx, vy) = (b.x - o.x, b.y - o.y);
                 let reach = b.radius + o.radius;
                 let d2 = vx * vx + vy * vy;
@@ -63,24 +90,25 @@ pub(crate) fn push_apart(
                         let a = (i as f32) * 2.399_963;
                         (a.cos(), a.sin())
                     };
-                    let push = (reach - d) * share;
-                    let mine = push * o.weight / (b.weight + o.weight);
-                    let theirs = push - mine;
+                    let mine = (reach - d) * shares[i];
+                    let mine = mine * o.weight / (b.weight + o.weight);
+                    let theirs = (reach - d) * shares[k];
+                    let theirs = theirs - theirs * o.weight / (b.weight + o.weight);
                     pushes[i].0 += ux * mine;
                     pushes[i].1 += uy * mine;
-                    pushes[j as usize].0 -= ux * theirs;
-                    pushes[j as usize].1 -= uy * theirs;
-                    touches(Touch { a: j as usize, b: i });
+                    pushes[k].0 -= ux * theirs;
+                    pushes[k].1 -= uy * theirs;
+                    touches(Touch { a: k, b: i });
                 }
-                j = before[j as usize];
             }
         }
-        before[i] = last.insert(at, i as u32).unwrap_or(u32::MAX);
+        before[i] = std::mem::replace(&mut last[slot(at)], i as u32);
     }
-    for p in &mut pushes {
+    for (p, b) in pushes.iter_mut().zip(bodies) {
+        let farthest = (FARTHEST * b.turn).clamp(FARTHEST, FARTHEST_AT_ONCE);
         let len = (p.0 * p.0 + p.1 * p.1).sqrt();
-        if len > FARTHEST {
-            *p = (p.0 / len * FARTHEST, p.1 / len * FARTHEST);
+        if len > farthest {
+            *p = (p.0 / len * farthest, p.1 / len * farthest);
         }
     }
     pushes
@@ -91,7 +119,7 @@ mod tests {
     use super::*;
 
     fn at(x: f32, y: f32) -> Body {
-        Body { x, y, level: 0, radius: 0.3, weight: 1.0 }
+        Body { x, y, level: 0, radius: 0.3, weight: 1.0, turn: 1.0 }
     }
 
     fn settle(bodies: &mut [Body], steps: usize, open: bool) {
@@ -135,5 +163,32 @@ mod tests {
         assert_eq!(wall, [at(1.9, 1.5), at(2.1, 1.5)]);
         let floors = [at(1.5, 1.5), Body { level: 1, ..at(1.5, 1.5) }];
         assert_eq!(push_apart(&floors, 1.0, |_, _| true, |_| {}), [(0.0, 0.0); 2]);
+    }
+
+    /// One that waits stays put; the other makes room as if both moved, and
+    /// more at once if it moves several frames.
+    #[test]
+    fn those_who_wait_are_not_pushed() {
+        let wait = |b: Body| Body { turn: 0.0, ..b };
+        let push = |bodies: &[Body]| push_apart(bodies, 1.0, |_, _| true, |_| {});
+        let (a, b) = (at(1.5, 1.5), at(1.8, 1.5));
+        let both = push(&[a, b]);
+        let one = push(&[a, wait(b)]);
+        assert_eq!(one[0], both[0]);
+        assert_eq!(one[1], (0.0, 0.0));
+        assert_eq!(push(&[wait(a), wait(b)]), [(0.0, 0.0); 2]);
+        let long = push(&[Body { turn: 3.0, ..a }, wait(b)]);
+        assert!(long[0].0 < one[0].0 * 1.5, "{long:?} {one:?}");
+    }
+
+    /// Far apart they can share a place in the table, and are no neighbours.
+    #[test]
+    fn a_crowd_wider_than_the_table() {
+        let far = WIDE as f32;
+        let bodies = [at(1.5, 1.5), at(1.7 + far, 1.5), at(1.7, 1.5 + far), at(1.7, 1.5)];
+        let mut touched = Vec::new();
+        let p = push_apart(&bodies, 1.0, |_, _| true, |t| touched.push(t));
+        assert_eq!(touched, [Touch { a: 0, b: 3 }]);
+        assert_eq!((p[1], p[2]), ((0.0, 0.0), (0.0, 0.0)));
     }
 }

@@ -435,9 +435,7 @@ impl AnimationVariableReference {
 
     /// `getVariable(IAnimationVariableSource)`.
     pub fn get_variable(&self, src: &dyn AnimationVariableSource) -> Option<VariableValue> {
-        if self.name.trim().is_empty() {
-            return None;
-        }
+        // A blank name has none.
         let h = self.handle.as_ref()?;
         self.source(src)?.get_variable(h)
     }

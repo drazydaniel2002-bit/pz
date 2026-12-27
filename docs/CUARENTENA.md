@@ -133,6 +133,38 @@ Para la versión siguiente: las animaciones de las personas y de los zombis (153
 (`WorldModels::read_ahead`). En la 16 el juego se para al cerrar la guía mientras las lee, 0,7 s aquí y más con un disco
 lento.
 
+### Veinte mil zombis juntos (versión 17)
+
+La prueba de fuego: una horda entera alrededor del jugador (de 6 a 58 casillas) en Louisville, con el Lua del juego y sin
+tarjeta gráfica (dibuja el procesador, 4 núcleos). Medido con la versión 16:
+
+| Zombis | Fotograma | FPS |
+| --- | --- | --- |
+| 1 049 | 20,2 ms | 49 |
+| 5 044 | 40,8 ms | 25 |
+| 18 170 | 102 ms con el reloj a 60 FPS; 229 ms con el reloj a 5 | 10; 4 |
+
+Es una espiral: los turnos se reparten por tiempo, así que cuanto más lento va el juego, más zombis tocan en cada
+fotograma y más lento va. De los 159 ms de un fotograma medio, unos 140 son turnos (pensar, moverse y animarse, unos 11 µs
+cada uno), 7 la vista del jugador, 7 quitar trozos de mapa y 3 separar a los que se pisan. Dibujarlos casi no cuenta: en
+pantalla caben unos cien.
+
+Lo que cambia (**escrito y sin compilar ni medir todavía**; las cifras de después van aquí cuando las haya):
+
+- `zombie_turns.rs`: la horda tiene un tiempo por fotograma (4 ms; `PZ_HORDE_MS` pone otro y 0 lo quita). Si no cabe, esperan
+  más, por este orden, los que nadie ve (sobre todo los que están quietos) y luego los que se ven de lejos. Los que
+  están a menos de 6 casillas no esperan nunca. Nadie pierde tiempo: en su turno avanzan todo lo esperado.
+- `world_ragdolls.rs`, `world_models.rs`, `state/vars.rs`: el turno de un zombi que no hace nada especial es más corto
+  (sin pasar por la física de muñecos, sin comparar su ropa cada vez, sin buscar cada variable por su nombre).
+- `player/los.rs`: la vista del jugador solo mira a los que están en casillas que ve o podría ver.
+- `zombie/places.rs`: cuando una fila de mapa queda atrás, sus zombis se buscan de una vez. Antes era la lista entera por
+  cada trozo y otra vez por cada zombi: con la horda, un parón de hasta 0,9 s.
+- Memoria que no se devolvía: cada turno de cada zombi apuntaba una petición de chat que nadie leía (con 3 000 zombis, 11 MB
+  por segundo), y las animaciones acabadas se quedaban en una lista.
+
+De paso, al repasar las peticiones del que camina solo (`path_mover.rs`): abre las puertas cerradas de su camino si no
+están con llave, y se gira hacia la ventana o el coche; antes se pedía y nadie lo hacía.
+
 ### Equipos con poca memoria
 
 - **Texturas**: van comprimidas (DXT5, como en el juego original): 5,3 MB por hoja en vez de 21,3. Se preparan en otros

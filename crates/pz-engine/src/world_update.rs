@@ -1531,6 +1531,13 @@ impl IsoWorld {
         let Some(sprites) = sprites.as_mut() else { return };
         let id = chr.id;
         let done = with_states_for_player(sprites, states_runtime, models.as_mut(), sim, floor_world.as_ref(), Some(zombies), pathfind.as_mut(), me, |w| {
+            // The doors that open to let it through.
+            if let Some(square) = chr.path.current_square {
+                use pz_characters::character::player::context::{have_this_key_id, DoorActor};
+                let have_key = |key_id: i32| have_this_key_id(&chr.items.inventory, key_id);
+                let doors = w.doors_to_open(&DoorActor { square, have_key: &have_key });
+                chr.path.door_hook = Some(pz_characters::character::path_mover::DoorHook(Rc::new(move |d| doors.contains(&d))));
+            }
             w.with_walk::<LuaItem, _>(&mut *chr, &*seats, |walk, chr, cx| {
                 let mut result = BehaviorResult::Working;
                 for ask in asked {
@@ -1559,6 +1566,7 @@ impl IsoWorld {
                 (result, walk.goal_sit_on_furniture_object())
             })
         });
+        chr.path.door_hook = None;
         // Without the path finder there is no way there.
         let (result, seat) = done.flatten().unwrap_or((BehaviorResult::Failed, None));
         lua_paths::answer(id, result, seat);
@@ -1758,6 +1766,7 @@ impl IsoWorld {
             regions,
             heat_sources,
             hearths,
+            horde,
             ..
         } = self;
         let mut dying = Vec::new();
@@ -1774,6 +1783,7 @@ impl IsoWorld {
                 pz_lua_api::bind_states::with_state_registry(|reg| {
                     let chars = chars.borrow();
                     let mut errors = Vec::new();
+                    let started = std::time::Instant::now();
                     for &(id, share) in &turns {
                         let Some(mut z) = StateWorld::<LuaItem>::take_character(w, id) else { continue };
                         sim.set_share(share);
@@ -1806,6 +1816,7 @@ impl IsoWorld {
                             errors.push(format!("IsoZombie.update: {e}"));
                         }
                     }
+                    horde.took(started.elapsed());
                     Ok::<_, pz_characters::character::state::StateFailure>(errors)
                 })
             },
@@ -1845,7 +1856,7 @@ impl IsoWorld {
             if p.is_dead() || p.path.vehicle.is_some() || !p.path.collidable || p.vars.on_floor || p.is_ghost_mode(sim) || p.vars.no_clip {
                 continue;
             }
-            bodies.push(Body { x: p.vars.next_x, y: p.vars.next_y, level: p.vars.z.floor() as i32, radius: 0.3, weight: 3.0 });
+            bodies.push(Body { x: p.vars.next_x, y: p.vars.next_y, level: p.vars.z.floor() as i32, radius: 0.3, weight: 3.0, turn: 1.0 });
             who.push(-1 - n as i32);
         }
         let standing = bodies.len();
@@ -1864,7 +1875,9 @@ impl IsoWorld {
             {
                 continue;
             }
-            bodies.push(Body { x: v.next_x, y: v.next_y, level: v.z.floor() as i32, radius: z.zombie.width, weight: 1.0 });
+            // One that waits is in the way, but it moves when its turn comes.
+            let (x, y) = if z.zombie.turn.share > 0.0 { (v.next_x, v.next_y) } else { (v.x, v.y) };
+            bodies.push(Body { x, y, level: v.z.floor() as i32, radius: z.zombie.width, weight: 1.0, turn: z.zombie.turn.share });
             who.push(i as i32);
         }
         if bodies.len() < 2 {
@@ -1939,7 +1952,7 @@ impl IsoWorld {
         let turns = zombie_turns(&self.zombies);
         let players: Vec<LuaGameCharacterRef> = local_players().into_iter().flatten().collect();
         let lent = self.lend_players(&players);
-        let IsoWorld { sprites, states_runtime, zombies, models, floor_world, .. } = self;
+        let IsoWorld { sprites, states_runtime, zombies, models, floor_world, horde, .. } = self;
         let result = sprites.as_mut().and_then(|sprites| with_states_and_characters(
             sprites,
             states_runtime,
@@ -1949,6 +1962,7 @@ impl IsoWorld {
             Some(zombies),
             |w| {
                 let chars = chars.borrow();
+                let started = std::time::Instant::now();
                 for &(id, share) in &turns {
                     let Some(mut z) = StateWorld::<LuaItem>::take_character(w, id) else { continue };
                     sim.set_share(share);
@@ -1958,6 +1972,9 @@ impl IsoWorld {
                         z.postupdate_zombie(&mut cx);
                         cx.state_result()
                     });
+                    z.zombie.turn.still = z.vars.target.is_none()
+                        && z.zombie.bonus_spot_time <= 0.0
+                        && z.is_current_state_id(pz_characters::character::states::ids::ZOMBIE_IDLE);
                     let zombie_id = z.id;
                     StateWorld::<LuaItem>::put_character(w, z);
                     state.transpose()?;
@@ -1965,6 +1982,7 @@ impl IsoWorld {
                         dying.push(zombie_id);
                     }
                 }
+                horde.took(started.elapsed());
                 Ok::<_, pz_characters::character::state::StateFailure>(())
             },
         ));
@@ -3240,7 +3258,7 @@ impl IsoWorld {
         // One view of the world for the whole horde: it finds a character by
         // its id, and making it costs a walk over all of them.
         let shared_models = RefCell::new(models);
-        let IsoWorld { sprites, states_runtime, zombies, floor_world, ragdolls, .. } = self;
+        let IsoWorld { sprites, states_runtime, zombies, floor_world, ragdolls, horde, .. } = self;
         let ran = sprites.as_ref().and_then(|sprites| {
             with_states_characters_and_path(
                 sprites,
@@ -3252,6 +3270,9 @@ impl IsoWorld {
                 None,
                 None,
                 |w| {
+                    // The new ones' models are made once: no part of what a
+                    // turn costs.
+                    let (all, new_before) = (std::time::Instant::now(), new_time);
                     for &(id, share) in &turns {
                         let Some(mut chr) = StateWorld::<LuaItem>::take_character(w, id) else { continue };
                         sim.set_share(share);
@@ -3297,6 +3318,7 @@ impl IsoWorld {
                         StateWorld::<LuaItem>::put_character(w, chr);
                         state.transpose()?;
                     }
+                    horde.took(all.elapsed().saturating_sub(new_time.saturating_sub(new_before)));
                     Ok::<_, pz_characters::character::state::StateFailure>(())
                 },
             )
@@ -3362,6 +3384,7 @@ impl IsoWorld {
             states_runtime,
             models,
             floor_world,
+            zombie_places,
             ..
         } = self;
         let (Some(pop), Some(streamer), Some(sprites)) =
@@ -3422,6 +3445,7 @@ impl IsoWorld {
                 key_spawn_chance_d100: *key_spawn_chance_d100,
                 building_keys: Vec::new(),
                 removed: Vec::new(),
+                places: std::mem::take(zombie_places),
             };
             let infos = pop.wants_real_zombies().then(|| ops.infos());
             let frame = PopulationFrame {
@@ -3436,6 +3460,7 @@ impl IsoWorld {
             };
             // `VirtualZombieManager.checkAndSpawnZombieForBuildingKey`.
             let building_keys = std::mem::take(&mut ops.building_keys);
+            *zombie_places = std::mem::take(&mut ops.places);
             drop(ops);
             spawn_building_keys_for_zombies(cell, meta, zombies, &building_keys, rand);
             Some(r)
@@ -3852,6 +3877,9 @@ impl IsoWorld {
             return;
         };
         for e in events {
+            if !matches!(e, StreamEvent::Unloaded { .. } | StreamEvent::Removed { .. }) {
+                self.zombie_places.forget();
+            }
             match e {
                 StreamEvent::Served { wx, wy, source } => {
                     if let Some(wv) = self.vehicles_runtime.as_mut() {
@@ -3866,6 +3894,9 @@ impl IsoWorld {
                     }
                 }
                 StreamEvent::Unloaded { wx, wy } | StreamEvent::Removed { wx, wy } => {
+                    if !self.zombie_places.is_noted() {
+                        self.zombie_places.note(&self.zombies);
+                    }
                     self.chunk_removed(wx, wy)
                 }
                 StreamEvent::SaveFailed { wx, wy, error } => {
@@ -3878,6 +3909,7 @@ impl IsoWorld {
                 _ => {}
             }
         }
+        self.zombie_places.forget();
     }
 
     /// `ChunkSaveWorker.HotsaveAncilliarySystems` for `StreamEvent::HotSave`:
@@ -4020,6 +4052,10 @@ impl IsoWorld {
     /// reanimated players in an unloading chunk `(wx, wy)` back to
     /// [`Self::reanimated_players`] before population unload runs.
     pub(crate) fn remove_reanimated_players_from_chunk(&mut self, wx: i32, wy: i32) {
+        if self.zombie_places.is_noted() && !self.zombie_places.reanimated_player {
+            return;
+        }
+        self.zombie_places.forget();
         let size = pz_world::chunk::CHUNK_WIDTH;
         let mut keep = Vec::with_capacity(self.zombies.len());
         for z in self.zombies.drain(..) {

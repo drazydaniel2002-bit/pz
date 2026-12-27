@@ -155,8 +155,9 @@ pub fn update_player_los<I: 'static>(id: i32, cx: &mut StateCx<'_, I>) -> Script
     // (id, is a zombie) in spottedList order.
     let mut spotted: Vec<(i32, bool)> = Vec::new();
     // getCell().getObjectList(): the characters (physics objects and
-    // vehicles are skipped).
-    for oid in cx.world.characters_near(px, py, pz, f32::MAX) {
+    // vehicles are skipped), without those on a square the player neither
+    // sees nor could see: nothing below is for them.
+    for oid in cx.world.characters_in_sight(index) {
         if oid == id {
             spotted.push((id, false));
             continue;

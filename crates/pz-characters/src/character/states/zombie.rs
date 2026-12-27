@@ -874,7 +874,7 @@ pub fn thump_flag_for_sound(sound: &str) -> i32 {
 }
 
 /// `faceThisObject(object)` for a thump target: its facing position.
-fn face_object<I: 'static>(owner: &mut GameCharacter<I>, i: &crate::character::state::ThumpInfo) {
+pub(crate) fn face_object<I: 'static>(owner: &mut GameCharacter<I>, i: &crate::character::state::ThumpInfo) {
     use crate::character::state::ThumpKind as K;
     use pz_world::square::IsoDirections as D;
     // `BarricadeAble` (doors, windows, window frames, thumpables): face

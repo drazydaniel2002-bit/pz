@@ -124,6 +124,16 @@ pub trait StateWorld<I> {
         Vec::new()
     }
 
+    /// The players and at least every character on a square that
+    /// `player_index` sees or could see ([`Self::square_sees`]), in the
+    /// order of [`Self::characters_near`].
+    fn characters_in_sight(&mut self, _player_index: i32) -> Vec<i32>
+    where
+        I: 'static,
+    {
+        self.characters_near(0.0, 0.0, 0.0, f32::MAX)
+    }
+
     /// The ids of the players among the world's characters (the ones out
     /// with [`Self::take_character`] can be among them).
     fn players(&mut self) -> Vec<i32>

@@ -763,7 +763,9 @@ char_vars! {
 /// Per handle index: the slot for (non-living characters, living
 /// non-players, players). Later registrations replace earlier ones, as
 /// `setVariable(slot)` does.
-type SlotTable = rustc_hash::FxHashMap<i32, [Option<CharVar>; 3]>;
+/// By handle index: the action states ask for dozens of variables of every
+/// zombie of a horde.
+type SlotTable = Vec<[Option<CharVar>; 3]>;
 
 thread_local! {
     static TABLE: RefCell<Option<SlotTable>> = const { RefCell::new(None) };
@@ -786,7 +788,11 @@ impl CharVar {
                 let mut m = SlotTable::default();
                 for &(name, var, scope, _) in DEFS {
                     let h = AnimationVariableHandle::alloc(name).expect("named");
-                    let e = m.entry(h.index()).or_default();
+                    let i = h.index() as usize;
+                    if m.len() <= i {
+                        m.resize(i + 1, [None; 3]);
+                    }
+                    let e = &mut m[i];
                     match scope {
                         Scope::Character => {
                             e[0] = Some(var);
@@ -803,7 +809,7 @@ impl CharVar {
                 }
                 m
             });
-            table.get(&handle.index()).and_then(|e| e[slot_index(kind)])
+            table.get(handle.index() as usize).and_then(|e| e[slot_index(kind)])
         })
     }
 

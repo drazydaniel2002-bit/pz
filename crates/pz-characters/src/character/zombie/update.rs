@@ -484,6 +484,9 @@ impl<I: 'static> GameCharacter<I> {
         if cx.has_host_error() { return Ok(()); }
         self.update_fire(cx);
         self.update_text_objects(cx.ctx);
+        // Only the players' chat is run (`flush_chat`). Kept for a zombie,
+        // what it was asked piled up on every turn of its life.
+        self.chat.requests.clear();
         if [ids::CLIMB_THROUGH_WINDOW, ids::CLIMB_OVER_FENCE, ids::CRAWLING_ZOMBIE_TURN].iter().any(|s| self.is_current_state_id(*s)) {
             return Ok(());
         }

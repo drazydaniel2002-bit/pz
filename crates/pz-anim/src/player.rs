@@ -558,6 +558,10 @@ impl AnimationPlayer {
         &self.tracks
     }
 
+    pub(crate) fn tracks_mut(&mut self) -> &mut [AnimationTrack] {
+        &mut self.tracks
+    }
+
     pub fn track_count(&self) -> usize {
         self.tracks.len()
     }

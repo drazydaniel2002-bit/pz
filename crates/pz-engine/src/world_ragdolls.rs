@@ -164,6 +164,20 @@ impl WorldRagdolls {
             .get_max_active_ragdolls();
         chr.update_ragdoll_variables(cx.ctx);
 
+        // No ragdoll and no animation that starts one, as almost every
+        // character almost always: there is nothing to release and nobody
+        // for a vehicle to push, only the animation is left.
+        let reads_a_variable = |t: &pz_anim::AnimationTrack| t.track_time_to_variable.as_deref().is_some_and(|s| !s.is_empty());
+        if controller.is_none()
+            && !player.is_ragdolling()
+            && !player.contains_any_ragdoll_tracks()
+            && !player.tracks().iter().any(reads_a_variable)
+        {
+            player.update(dt, Some(&*chr));
+            CharacterRagdoll::track(chr, player, None);
+            return true;
+        }
+
         let bullet_frame_no = self.bullet_frame_no();
         let vars = ChrVarProxy::snapshot(chr, player);
         let vehicle_contact = chr.is_zombie().then(|| zombie_vehicle_contact(chr)).flatten();

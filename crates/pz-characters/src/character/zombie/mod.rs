@@ -20,6 +20,7 @@
 pub mod math;
 pub mod mover;
 pub mod dress;
+pub mod places;
 pub mod population;
 pub mod senses;
 pub mod update;
@@ -179,11 +180,15 @@ pub struct ZombieTurn {
     pub owed: f32,
     /// How long it still waits.
     pub left: f32,
+    /// At its last turn it was standing there, after nobody.
+    pub still: bool,
+    /// The last time somebody looked, a player could see its square.
+    pub seen: bool,
 }
 
 impl Default for ZombieTurn {
     fn default() -> Self {
-        ZombieTurn { share: 1.0, owed: 0.0, left: 0.0 }
+        ZombieTurn { share: 1.0, owed: 0.0, left: 0.0, still: false, seen: false }
     }
 }
 

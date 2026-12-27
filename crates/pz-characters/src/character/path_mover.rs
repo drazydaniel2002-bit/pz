@@ -4,9 +4,8 @@
 //!
 //! The obstacle calls (`climbOverFence`, `climbThroughWindow`,
 //! `ToggleDoor`, ...) need the world's objects; they are queued in
-//! [`PathMoverState::requests`]. The climbs run right after the path
-//! update that asked for them ([`GameCharacter::run_path_requests`]); the
-//! rest is for the owner of the world.
+//! [`PathMoverState::requests`] and run right after the path update that
+//! asked for them ([`GameCharacter::run_path_requests`]).
 
 use pz_pathfind::mover::{
     AnimalMover, CharacterState, CharacterView, FaceTarget, MoverId, ObjectRef, PathFindProgress, PathMover, PlayerMover,
@@ -66,7 +65,8 @@ pub struct PathMoverState {
     pub npc: bool,
     /// Obstacle calls for the world's owner, oldest first.
     pub requests: Vec<PathMoverRequest>,
-    /// Toggles a door and answers whether it is open afterwards.
+    /// Whether a closed door on the way opens for the character
+    /// (`couldBeOpen(chr)`).
     pub door_hook: Option<DoorHook>,
     /// A world hook for `IsoWindow.canClimbThrough(chr)`
     /// (`checkDoorHoppableWindow`).
@@ -83,7 +83,7 @@ impl std::fmt::Debug for WindowHook {
     }
 }
 
-/// A world hook for `IsoDoor`/`IsoThumpable.ToggleDoor(chr)` + `isOpen()`.
+/// A world hook for `couldBeOpen(chr)` of an `IsoDoor` or `IsoThumpable`.
 #[derive(Clone)]
 pub struct DoorHook(pub std::rc::Rc<dyn Fn(ObjectRef) -> bool>);
 
@@ -94,29 +94,34 @@ impl std::fmt::Debug for DoorHook {
 }
 
 impl<I: 'static> GameCharacter<I> {
-    /// Performs the climbs `PathFindBehavior2.update()` asked for
-    /// (`climbOverFence`, `climbThroughWindow`, `climbThroughWindowFrame`,
-    /// `IsoPlayer.climbOverWall`),
-    /// oldest first; the other requests stay queued. Call it after each
-    /// `StateWorld::path_update` of the character.
-    pub fn run_path_requests(&mut self, cx: &mut super::state::StateCx<'_, I>) {
-        if !self.path.requests.iter().any(|r| {
-            matches!(
-                r,
-                PathMoverRequest::ClimbOverFence(_)
-                    | PathMoverRequest::ClimbThroughWindow(_)
-                    | PathMoverRequest::ClimbThroughWindowAtFrame(_)
-                    | PathMoverRequest::ClimbThroughWindowFrame(_)
-                    | PathMoverRequest::ClimbOverWall(_)
-                    | PathMoverRequest::ClimbSheetRope
-                    | PathMoverRequest::ClimbDownSheetRope
-            )
-        }) {
+    /// `ToggleDoor(chr)` of a closed door on a player's way.
+    fn open_door(&mut self, door: ObjectRef, cx: &mut super::state::StateCx<'_, I>) {
+        use super::player::context::{have_this_key_id, DoorActor};
+        use super::player::{ContextualAction, ContextualActionKind};
+        let Some(square) = self.path.current_square.filter(|_| self.is_player()) else { return };
+        let closed = cx.world.thump_info(super::state::ThumpTarget::Object(door), self.id).is_some_and(|i| !i.open);
+        if !closed {
             return;
         }
-        if cx.has_host_error() { return; }
+        let inventory = self.items.inventory.clone();
+        let have_key = move |key_id: i32| have_this_key_id(&inventory, key_id);
+        let action = ContextualAction::new(ContextualActionKind::ToggleDoor, None, Some((door.x, door.y, door.z)), Some(door.id as i64));
+        if let Err(error) = cx.world.context_toggle_door(self.id, &action, &DoorActor { square, have_key: &have_key }) {
+            cx.record_host_error(error);
+        }
+    }
+
+    /// Performs what `PathFindBehavior2.update()` asked for, oldest first:
+    /// the climbs (`climbOverFence`, `climbThroughWindow`,
+    /// `climbThroughWindowFrame`, `IsoPlayer.climbOverWall`) and
+    /// `faceThisObject`. Call it after each `StateWorld::path_update` of the
+    /// character.
+    pub fn run_path_requests(&mut self, cx: &mut super::state::StateCx<'_, I>) {
+        use super::state::ThumpTarget;
+        if self.path.requests.is_empty() || cx.has_host_error() {
+            return;
+        }
         let mut all = std::mem::take(&mut self.path.requests).into_iter();
-        let mut rest = Vec::new();
         while let Some(r) = all.next() {
             match r {
                 PathMoverRequest::ClimbOverFence(d) => self.do_climb_over_fence(d, cx),
@@ -128,17 +133,24 @@ impl<I: 'static> GameCharacter<I> {
                 }
                 PathMoverRequest::ClimbSheetRope => self.climb_sheet_rope(cx),
                 PathMoverRequest::ClimbDownSheetRope => self.climb_down_sheet_rope(cx),
-                other => rest.push(other),
+                PathMoverRequest::ToggleDoor(d) => self.open_door(d, cx),
+                PathMoverRequest::FaceObject(t) => {
+                    let t = match t {
+                        FaceTarget::Object(o) => ThumpTarget::Object(o),
+                        FaceTarget::Vehicle(v) => ThumpTarget::Vehicle(v),
+                    };
+                    if let Some(i) = cx.world.thump_info(t, self.id) {
+                        super::states::zombie::face_object(self, &i);
+                    }
+                }
             }
             if cx.has_host_error() {
-                rest.extend(all);
+                let mut rest: Vec<_> = all.collect();
                 rest.append(&mut self.path.requests);
                 self.path.requests = rest;
                 return;
             }
         }
-        rest.append(&mut self.path.requests);
-        self.path.requests = rest;
     }
 }
 
@@ -400,19 +412,15 @@ impl<I: 'static> PathMover for GameCharacter<I> {
     fn can_climb_through_window(&self, window: ObjectRef) -> bool {
         self.path.window_hook.as_ref().is_some_and(|h| (h.0)(window))
     }
-    /// TODO(world objects): `couldBeOpen(chr)`.
-    fn could_open_door(&self, _door: ObjectRef) -> bool {
-        false
+    /// `couldBeOpen(chr)`; without a hook none does.
+    fn could_open_door(&self, door: ObjectRef) -> bool {
+        self.path.door_hook.as_ref().is_some_and(|h| (h.0)(door))
     }
-    /// `ToggleDoor(chr)` then `isOpen()`, through the world's door hook
-    /// (TODO(pz-world doors): call the door objects directly). Without a
-    /// hook the door stays shut.
+    /// `ToggleDoor(chr)` then `isOpen()`: the request turns the door before
+    /// this frame's move, and the hook knows that it will open.
     fn toggle_door(&mut self, door: ObjectRef) -> bool {
         self.path.requests.push(PathMoverRequest::ToggleDoor(door));
-        match self.path.door_hook.clone() {
-            Some(h) => (h.0)(door),
-            None => false,
-        }
+        self.could_open_door(door)
     }
 
     fn get_variable_boolean(&self, name: &str) -> bool {

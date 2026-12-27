@@ -120,6 +120,7 @@ impl WorldModels {
             set_name: set_name.into(),
             look,
             look_again: 0,
+            glance: Default::default(),
             player,
             animator,
             appearance: None,

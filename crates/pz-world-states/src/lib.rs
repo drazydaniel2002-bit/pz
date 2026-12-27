@@ -1186,6 +1186,21 @@ impl<I: 'static> StateWorld<I> for StatesWorldAdapter<'_> {
     fn players(&mut self) -> Vec<i32> {
         self.character_index::<I>().map_or(Vec::new(), |(_, index)| index.players().to_vec())
     }
+    /// One look at each: most of a horde is on squares nobody sees, and has
+    /// no more to do with it.
+    fn characters_in_sight(&mut self, player_index: i32) -> Vec<i32> {
+        let Some(list) = self.characters.as_deref().and_then(|c| c.downcast_ref::<CharacterList<I>>()) else {
+            return Vec::new();
+        };
+        let seen = |sq| {
+            let (can, could) = StateWorld::<I>::square_sees(&*self, sq, player_index);
+            can || could
+        };
+        list.iter()
+            .filter(|c| c.is_player() || c.current_square_xyz().is_some_and(seen))
+            .map(|c| c.id)
+            .collect()
+    }
     fn characters_near(&self, x: f32, y: f32, _z: f32, radius: f32) -> Vec<i32> {
         let Some(list) = self.characters.as_deref().and_then(|c| c.downcast_ref::<CharacterList<I>>()) else {
             return Vec::new();

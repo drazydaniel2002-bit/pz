@@ -87,6 +87,8 @@ struct CharacterModel {
     look: String,
     /// Frames until the clothes are compared again ([`dressed_the_same`]).
     look_again: u8,
+    /// It at the last comparison.
+    glance: Glance,
     player: AnimationPlayer,
     animator: AdvancedAnimator,
     appearance: Option<Appearance>,
@@ -221,18 +223,15 @@ impl WorldModels {
             .characters
             .get_mut(&chr.id)
             .expect("model inserted above");
-        let state = chr.state.action_context.current_state_name();
-        let children: Vec<String> = chr
-            .state
-            .action_context
-            .child_states()
-            .iter()
-            .map(|s| s.name().to_string())
-            .collect();
-        let children: Vec<&str> = children.iter().map(String::as_str).collect();
+        let actions = &chr.state.action_context;
+        let root = actions.container().current.clone();
+        let unnamed = if root.is_none() { actions.current_state_name() } else { String::new() };
+        let state = root.as_ref().map_or(unnamed.as_str(), |s| s.name());
+        let children = actions.child_states().to_vec();
+        let children: Vec<&str> = children.iter().map(|s| s.name()).collect();
         model
             .animator
-            .set_state(&mut model.player, chr, &state, &children);
+            .set_state(&mut model.player, chr, state, &children);
         update_direction_and_turning(model, chr);
         publish_animation_variables(model, chr);
         model.animator.update(&mut model.player, chr, dt);
@@ -280,6 +279,7 @@ impl WorldModels {
                 set_name: set_name.into(),
                 look: String::new(),
                 look_again: 0,
+                glance: Glance::default(),
                 player,
                 animator,
                 appearance: None,
@@ -738,6 +738,7 @@ impl WorldModels {
                 set_name: "synthetic".into(),
                 look: String::new(),
                 look_again: 0,
+                glance: Glance::default(),
                 player,
                 animator,
                 appearance: None,
@@ -1053,14 +1054,52 @@ fn equipment_key(
     ))
 }
 
-/// Frames an unchanged zombie goes without its clothes being compared.
-const LOOK_AGAIN: u8 = 2;
+/// Turns an unchanged zombie goes without its clothes being compared.
+const LOOK_AGAIN: u8 = 5;
+
+/// What shows at a glance that something happened to a zombie's look: it
+/// lost a garment, took something in its hands, was hit.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Glance {
+    garments: usize,
+    attached: usize,
+    hands: (Option<i32>, Option<i32>),
+    weapon_hidden: bool,
+    acting: bool,
+    health: f32,
+}
+
+impl Glance {
+    fn at(chr: &LuaGameCharacter) -> Glance {
+        Glance {
+            garments: chr.zombie.item_visuals.len(),
+            attached: chr.zombie.attached_items.len(),
+            hands: (chr.items.primary_hand_item, chr.items.secondary_hand_item),
+            weapon_hidden: chr.vars.hide_weapon_model,
+            acting: !chr.character_actions.borrow().is_empty(),
+            health: chr.health,
+        }
+    }
+}
 
 /// Whether an empty-handed zombie still looks like its model, without
 /// copying its clothes to find out: with a horde this is asked thousands of
 /// times a frame and the answer is nearly always yes. `false` only means
 /// that [`rebuild_if_changed`] has to compare everything.
 fn dressed_the_same(a: &mut Assets, model: &mut CharacterModel, chr: &LuaGameCharacter) -> bool {
+    // Garment by garment is half of what animating a zombie costs. Known to
+    // be the same, it is not looked at for a few turns, unless something
+    // that shows happened to it: a hit does at once, and the blood of
+    // another one that splashed it a tenth of a second later at most.
+    if model.zombie && model.appearance.is_some() {
+        let now = Glance::at(chr);
+        if model.look_again > 0 && model.glance == now {
+            model.look_again -= 1;
+            return true;
+        }
+        model.glance = now;
+        model.look_again = 0;
+    }
     let (Some(old), Some(human)) = (&model.appearance, &chr.human_visual) else {
         return false;
     };
@@ -1082,13 +1121,6 @@ fn dressed_the_same(a: &mut Assets, model: &mut CharacterModel, chr: &LuaGameCha
         || old.worn.len() != chr.zombie.item_visuals.len()
     {
         return false;
-    }
-    // Garment by garment is half of what animating a zombie costs. Known to
-    // be the same, it is not looked at for a few frames: blood shows up on
-    // the clothes 50 ms later at most.
-    if model.look_again > 0 {
-        model.look_again -= 1;
-        return true;
     }
     let same = old.human == *human
         && old.worn.iter().zip(&chr.zombie.item_visuals).all(|(was, now)| {
@@ -1298,6 +1330,9 @@ fn rebuild_if_changed(
                 refresh_equipped_textures(slot, &model.equipped_textures, &textures, simple_weapon);
             }
             model.equipped_textures = textures;
+        }
+        if model.zombie {
+            model.look_again = LOOK_AGAIN;
         }
         return Ok(());
     }
