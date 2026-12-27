@@ -122,3 +122,24 @@ elevation and gain smoothing are approximated (see `src/dsp/pan.rs`).
 * Compressor, limiter, multiband EQ and reverb are not implemented in this
   tree yet; they pass the signal through, so levels through the master bus
   differ from FMOD's.
+
+## Timelines, commands and playlists (bank version 146)
+
+Field names and order as FModBankParser 1.2.0 (Apache-2.0) has them; no code of it is used.
+
+* `TLNB`: the first list of placements are the asynchronous instruments (triggered as the timeline enters
+  them, they play whole), the second those locked to the timeline (heard only within their place in it). Then
+  the sustain points {u32 position, conditions}, the markers {GUID, u32 position, name, u32 length} and the
+  tempo changes {GUID, u32 beats, u32 beat unit, u32 position, f32 beats per minute}.
+* `TRNB` (transition region): GUID, GUID of the marker it goes to, u32 start, u32 end, conditions,
+  quantization {u32 unit (1 a bar, 2 an eighth note), u32 multiplier when the unit is 2 or less}, f32 chance %.
+  The end of a loop is one whose start and end are the same.
+* `CMDB` (command instrument): GUID, u32 kind, GUID of the parameter or event it is for, f32 value. What each
+  kind does is told from what the commands of the banks point at (`Studio::obey`): the lowest that is for
+  parameters sets them, a higher one adds; for events, one below it stops every instance and one above starts.
+* Conditions: u32 bytes, then u32 type each (0 parameter range: GUID, f32 min, f32 max, u32 flags).
+* `INST` after its output: i32 how it steals voices, u32 frames cut at the start, f32 random start %, f32 auto
+  pitch at the minimum, conditions.
+* `PLST`: u32 play mode (0 and 4 in order for each instance, 1 random, 2 shuffled, 3 in order for all), u32
+  selection mode, entries {GUID, f32 weight}.
+* `MODB` (modulators) and `SNAB` (snapshots) are listed in the log and not applied.

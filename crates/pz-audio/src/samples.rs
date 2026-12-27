@@ -345,7 +345,7 @@ impl Feeding {
 
 enum Job {
     Clip { bank: Arc<BankFile>, index: usize, clip: Arc<Clip> },
-    Stream { bank: Arc<BankFile>, index: usize, stream: Arc<Stream>, loops: i32 },
+    Stream { bank: Arc<BankFile>, index: usize, stream: Arc<Stream>, loops: i32, from: usize },
 }
 
 fn decode_clip(bank: Arc<BankFile>, index: usize, clip: &Clip, setups: &SetupHeaders) -> Result<(), Fault> {
@@ -369,7 +369,7 @@ fn decode_clip(bank: Arc<BankFile>, index: usize, clip: &Clip, setups: &SetupHea
     fault.map_or(Ok(()), Err)
 }
 
-fn feeding(bank: Arc<BankFile>, index: usize, stream: Arc<Stream>, loops: i32, setups: &SetupHeaders) -> Option<Feeding> {
+fn feeding(bank: Arc<BankFile>, index: usize, stream: Arc<Stream>, loops: i32, from: usize, setups: &SetupHeaders) -> Option<Feeding> {
     let (rate, points, frames) = {
         let s = bank.fsb.as_ref()?.samples.get(index)?;
         (s.frequency, s.loop_points, s.frames as usize)
@@ -384,7 +384,7 @@ fn feeding(bank: Arc<BankFile>, index: usize, stream: Arc<Stream>, loops: i32, s
         resampler: Resampler::new(rate),
         loops_left: loops,
         loop_points,
-        skip_out: HEAD,
+        skip_out: HEAD.max(from),
         skip_in: 0,
         scratch: Vec::new(),
     })
@@ -409,7 +409,7 @@ fn work(jobs: Receiver<Job>, setups: Arc<SetupHeaders>, faults: Arc<Faults>) {
                         faults.tell(e);
                     }
                 }
-                Ok(Job::Stream { bank, index, stream, loops }) => match feeding(bank, index, stream.clone(), loops, &setups) {
+                Ok(Job::Stream { bank, index, stream, loops, from }) => match feeding(bank, index, stream.clone(), loops, from, &setups) {
                     Some(f) => streams.push(f),
                     None => {
                         if let Ok(mut a) = stream.ahead.lock() {
@@ -534,10 +534,11 @@ impl Decoding {
         }
     }
 
-    /// What follows a long clip's start, for one voice.
-    pub fn stream(&self, file: &Arc<BankFile>, index: u32, clip: &Clip, loops: i32) -> Option<Arc<Stream>> {
+    /// What follows a long clip's start, for one voice that starts `from`
+    /// frames into it.
+    pub fn stream(&self, file: &Arc<BankFile>, index: u32, clip: &Clip, loops: i32, from: usize) -> Option<Arc<Stream>> {
         let stream = Arc::new(Stream { channels: clip.channels, ahead: Mutex::default() });
-        let job = Job::Stream { bank: file.clone(), index: index as usize, stream: stream.clone(), loops };
+        let job = Job::Stream { bank: file.clone(), index: index as usize, stream: stream.clone(), loops, from };
         self.worker.as_ref()?.send(job).ok()?;
         Some(stream)
     }
@@ -637,7 +638,7 @@ pub(crate) mod tests {
         d.start().unwrap();
         let clip = d.clip(0, &b, 0).unwrap();
         assert!(clip.long);
-        let stream = d.stream(&b, 0, &clip, 1).unwrap();
+        let stream = d.stream(&b, 0, &clip, 1, 0).unwrap();
         let start = std::time::Instant::now();
         while clip.audio().is_none() {
             assert!(start.elapsed().as_secs() < 20);

@@ -223,14 +223,59 @@ pub struct Marker {
     pub length: u32,
 }
 
+/// Where the timeline waits until it is told to go on, or while its
+/// conditions hold.
+#[derive(Debug, Clone)]
+pub struct SustainPoint {
+    pub position: u32,
+    pub conditions: Vec<ParameterRange>,
+    pub conditions_known: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Tempo {
+    pub position: u32,
+    /// Beats of a bar, and what a beat is (4 is a quarter note).
+    pub signature: (u32, u32),
+    pub beats_per_minute: f32,
+}
+
+/// `TRNB`: from any point of a stretch of the timeline (a single one for the
+/// end of a loop) to a marker, while the conditions hold.
+#[derive(Debug, Clone)]
+pub struct Transition {
+    pub id: Guid,
+    pub destination: Guid,
+    pub start: u32,
+    pub end: u32,
+    pub conditions: Vec<ParameterRange>,
+    pub conditions_known: bool,
+    /// 0 at once, 1 on a bar, 2 on an eighth note; every so many of them.
+    pub quantization: (u32, u32),
+    pub chance: f32,
+}
+
+impl Transition {
+    pub fn parse(b: &[u8]) -> Result<Transition> {
+        let mut r = Reader::new(b);
+        let (id, destination, start, end) = (r.guid()?, r.guid()?, r.u32()?, r.u32()?);
+        let (conditions, conditions_known) = ParameterRange::read_all(&mut r);
+        let unit = r.u32()?;
+        let quantization = (unit, if unit <= 2 { r.u32()? } else { 0 });
+        Ok(Transition { id, destination, start, end, conditions, conditions_known, quantization, chance: r.f32().unwrap_or(100.0) })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Timeline {
     pub id: Guid,
+    /// Triggered as the timeline enters them; what they start plays whole.
     pub instruments: Vec<Placement>,
+    /// Locked to the timeline: heard only within their place in it.
     pub instruments_2: Vec<Placement>,
-    pub unknown_c: Vec<Vec<u8>>,
+    pub sustain: Vec<SustainPoint>,
     pub markers: Vec<Marker>,
-    pub unknown_e: Vec<Vec<u8>>,
+    pub tempos: Vec<Tempo>,
 }
 
 impl Timeline {
@@ -243,12 +288,15 @@ impl Timeline {
                 length: r.u32()?,
             })
         };
-        let raw = |r: &mut Reader| Ok(r.bytes(r.remaining())?.to_vec());
         Ok(Timeline {
             id: r.guid()?,
             instruments: r.read_structs(placement)?,
             instruments_2: r.read_structs(placement)?,
-            unknown_c: r.read_structs(raw)?,
+            sustain: r.read_structs(|r| {
+                let position = r.u32()?;
+                let (conditions, conditions_known) = ParameterRange::read_all(r);
+                Ok(SustainPoint { position, conditions, conditions_known })
+            })?,
             markers: r.read_structs(|r| {
                 Ok(Marker {
                     id: r.guid()?,
@@ -257,7 +305,11 @@ impl Timeline {
                     length: r.u32()?,
                 })
             })?,
-            unknown_e: r.read_structs(raw)?,
+            tempos: r.read_structs(|r| {
+                r.guid()?;
+                let signature = (r.u32()?, r.u32()?);
+                Ok(Tempo { position: r.u32()?, signature, beats_per_minute: r.f32()? })
+            })?,
         })
     }
 
@@ -272,11 +324,7 @@ impl Timeline {
             .markers
             .iter()
             .map(|m| m.position.saturating_add(m.length));
-        // Entries of `unknown_c` start with a position that also counts.
-        let c = self
-            .unknown_c
-            .iter()
-            .filter_map(|b| Some(u32::from_le_bytes(b.get(0..4)?.try_into().ok()?)));
+        let c = self.sustain.iter().map(|p| p.position);
         inst.chain(regions).chain(c).max().unwrap_or(0)
     }
 }
@@ -325,10 +373,9 @@ impl ParameterRange {
     /// on a parameter sheet and the trigger conditions added to it. The flag
     /// says whether they were all understood.
     fn read_all(tail: &mut Reader<'_>) -> (Vec<Self>, bool) {
-        // Following the instrument output are four words and a byte-counted
-        // condition expression. One parameter-range condition occupies 32 bytes.
+        // A byte-counted expression. One parameter range occupies 32 bytes.
         let mut all = Vec::new();
-        let Some(bytes) = tail.bytes(16).ok().and_then(|_| tail.u32().ok()).and_then(|n| tail.bytes(n as usize).ok()) else {
+        let Some(bytes) = tail.u32().ok().and_then(|n| tail.bytes(n as usize).ok()) else {
             return (all, true);
         };
         let mut r = Reader::new(bytes);
@@ -372,6 +419,8 @@ pub struct InstrumentBase {
     pub conditions: Vec<ParameterRange>,
     pub conditions_known: bool,
     pub output: Option<Output>,
+    /// Frames of its sound left out at the start.
+    pub left_trim: u32,
     pub raw: Vec<u8>,
 }
 
@@ -391,6 +440,9 @@ impl InstrumentBase {
         tail.pos = 0x50;
         let max_voices = tail.u32()?;
         let output = read_output(&mut tail).ok();
+        // How it steals voices, the trim, a random start and the auto pitch.
+        let left_trim = tail.u32().and_then(|_| tail.u32()).unwrap_or(0);
+        let _ = tail.bytes(8);
         let (conditions, conditions_known) = ParameterRange::read_all(&mut tail);
         Ok(InstrumentBase {
             owner,
@@ -406,8 +458,26 @@ impl InstrumentBase {
             conditions,
             conditions_known,
             output,
+            left_trim,
             raw: b.to_vec(),
         })
+    }
+}
+
+/// What a command instrument (`CMDB`) does.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Command {
+    pub kind: u32,
+    /// The event or the parameter it is for.
+    pub target: Guid,
+    pub value: f32,
+}
+
+impl Command {
+    pub fn parse(raw: &[u8]) -> Result<Command> {
+        let mut r = Reader::new(raw);
+        r.guid()?;
+        Ok(Command { kind: r.u32()?, target: r.guid()?, value: r.f32().unwrap_or(0.0) })
     }
 }
 
@@ -723,6 +793,12 @@ pub struct BankModel {
     pub timeline_controllers: HashMap<Guid, Vec<Guid>>,
     /// How many objects of the kinds that are not read the bank has.
     pub unread: Vec<(String, usize)>,
+    /// The transitions of each timeline, with where they go.
+    pub transitions: HashMap<Guid, Vec<(Transition, u32)>>,
+    /// Timelines whose automation counts in seconds, not in frames.
+    pub timed_in_seconds: std::collections::HashSet<Guid>,
+    /// Some modulators, for the log.
+    pub modulators: Vec<Vec<u8>>,
 }
 
 impl BankModel {
@@ -732,11 +808,25 @@ impl BankModel {
         let objects = |g: &[u8; 4]| raw_objects(file, proj, g);
         const READ: [&[u8; 4]; 22] = [
             b"EVTS", b"PRMS", b"PMLS", b"TLNS", b"CTRS", b"CRVS", b"MPGS", b"WAVS", b"WAIS", b"MUIS", b"SPIS",
-            b"EVIS", b"SLNS", b"CMDS", b"BEFX", b"SEFX", b"GBSS", b"MBSS", b"IBSS", b"RBSS", b"VCAS", b"PROJ",
+            b"EVIS", b"SLNS", b"CMDS", b"BEFX", b"SEFX", b"GBSS", b"MBSS", b"IBSS", b"RBSS", b"VCAS", b"TRNS",
         ];
         m.unread = proj.children.iter().filter_map(|c| Some((c.list_type?, c.children.iter().filter(|c| &c.id != b"LCNT").count())))
             .filter(|(kind, n)| *n > 0 && !READ.contains(&kind))
             .map(|(kind, n)| (String::from_utf8_lossy(&kind).into_owned(), n)).collect();
+
+        // They may hang from their timeline or have a list of their own.
+        fn all<'a>(file: &'a [u8], c: &Chunk, id: &[u8; 4], out: &mut Vec<&'a [u8]>) {
+            for c in &c.children {
+                if c.list_type.is_none() && &c.id == id { out.extend(file.get(c.body.clone())); }
+                all(file, c, id, out);
+            }
+        }
+        let mut bodies = Vec::new();
+        all(file, proj, b"TRNB", &mut bodies);
+        let transitions: Vec<Transition> = bodies.iter().filter_map(|b| Transition::parse(b).ok()).collect();
+        let mut bodies = Vec::new();
+        all(file, proj, b"MODB", &mut bodies);
+        m.modulators = bodies.iter().map(|b| b.to_vec()).collect();
 
         for o in objects(b"EVTS") {
             let e = Event::parse(o.get(b"EVTB").ok_or(Truncated)?)?;
@@ -762,6 +852,10 @@ impl BankModel {
             m.timeline_controllers
                 .insert(t.id, guid_list(o.get(b"CTRO"))?);
             m.timelines.insert(t.id, t);
+        }
+        let markers: HashMap<Guid, (Guid, u32)> = m.timelines.values().flat_map(|t| t.markers.iter().map(|k| (k.id, (t.id, k.position)))).collect();
+        for t in transitions {
+            if let Some(&(timeline, to)) = markers.get(&t.destination) { m.transitions.entry(timeline).or_default().push((t, to)); }
         }
         for b in raw_leaves(file, proj, b"CTRS", b"CTRL") {
             let mut r = Reader::new(b);
@@ -793,6 +887,17 @@ impl BankModel {
                     points,
                 },
             );
+        }
+        // A curve that goes past the end of its timeline in seconds is not in them.
+        let mut last: HashMap<Guid, f32> = HashMap::new();
+        for c in m.curves.values() {
+            let x = last.entry(c.controller).or_default();
+            *x = c.points.last().map_or(0.0, |p| p.x).max(*x);
+        }
+        for (id, controllers) in m.timeline_controllers.iter().filter(|(_, c)| !c.is_empty()) {
+            let end = m.timelines.get(id).map_or(0, Timeline::end) as f32 / 48000.0;
+            let last = controllers.iter().filter_map(|c| last.get(c)).copied().fold(0.0, f32::max);
+            if last <= end.max(1.0) * 1.5 { m.timed_in_seconds.insert(*id); }
         }
         for b in raw_leaves(file, proj, b"MPGS", b"MAP ") {
             let mut r = Reader::new(b);

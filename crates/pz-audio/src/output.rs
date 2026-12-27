@@ -5,10 +5,11 @@
 
 use crate::dsp::dynamics::Limiter;
 use crate::dsp::Dsp;
-use crate::studio::{Studio, SAMPLE_RATE};
+use crate::studio::{hold, Studio, SAMPLE_RATE};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::panic::AssertUnwindSafe;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Frames the studio mixes per call.
@@ -81,6 +82,7 @@ fn mix_ahead(studio: &Mutex<Studio>, ring: &Ring) {
     let mut block = vec![0f32; BLOCK * 2];
     // Sounds of every kind add up: too many at once are turned down, not cut.
     let mut limiter = Limiter::new(80.0, -0.3, 0.0);
+    let mut faults = 0;
     while !ring.stop.load(Ordering::Acquire) {
         if ring.ready() + BLOCK > ring.ahead.load(Ordering::Relaxed).max(BLOCK) {
             // The device's thread wakes it as it takes frames.
@@ -89,8 +91,17 @@ fn mix_ahead(studio: &Mutex<Studio>, ring: &Ring) {
         }
         block.fill(0.0);
         let begun = Instant::now();
-        // A fault while the game held it leaves the sounds as they were.
-        studio.lock().unwrap_or_else(PoisonError::into_inner).mix(&mut block);
+        // A fault while the game held it leaves the sounds as they were, and
+        // one here costs what was playing: this thread never ends, nor
+        // leaves the studio locked for the game.
+        let mixed = std::panic::catch_unwind(AssertUnwindSafe(|| hold(studio).mix(&mut block)));
+        if mixed.is_err() {
+            hold(studio).recover();
+            block.fill(0.0);
+            faults += 1;
+            // A second fault right after the first would never stop.
+            if faults > 200 { return; }
+        }
         limiter.process(&mut block, 2);
         ring.busy.fetch_add(begun.elapsed().as_micros() as u32, Ordering::Relaxed);
         // One bad sample would stay in the limiter for good.

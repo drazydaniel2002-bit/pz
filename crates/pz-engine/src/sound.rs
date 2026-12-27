@@ -138,7 +138,11 @@ impl Sound {
         self.said = Instant::now();
         self.times += 1;
         let health = self.output.health();
-        let (events, voices) = self.studio.lock().map(|s| s.playing()).unwrap_or_default();
+        let (events, voices, now) = {
+            let studio = pz_audio::studio::hold(&self.studio);
+            let (events, voices) = studio.playing();
+            (events, voices, studio.now_playing())
+        };
         println!(
             "audio: {events} events, {voices} voices, peak {:.1} dB, mixing {:.1} %, {} gaps, {} ms ahead",
             20.0 * health.peak.max(1e-6).log10(),
@@ -146,6 +150,7 @@ impl Sound {
             health.gaps,
             health.ahead,
         );
+        for line in now.iter().take(24) { println!("audio:   {line}"); }
     }
 }
 
