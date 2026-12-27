@@ -178,9 +178,9 @@ el procesador en hacer de tarjeta gráfica (en un equipo de verdad lo hace la gr
 
 | Caso | Versión 17 | Versión 18 |
 | --- | --- | --- |
-| 18 180 persiguiendo | 33,2 ms | @CAZA@ |
-| 18 180 quietos | unos 30 ms | @QUIETOS@ |
-| Cruzar mapa nuevo sin parar, sin horda | sin medir | @MAPA@ |
+| 18 180 persiguiendo | 33,2 ms | 13,8 ms |
+| 18 180 quietos | unos 30 ms | 9,4 ms |
+| Cruzar mapa nuevo sin parar, sin horda | 13,4 ms | 7,5 ms |
 | Memoria del proceso, con la horda | 7,9 GB | 3,0 GB |
 
 **Procesador**
@@ -218,6 +218,17 @@ Cruzando mapa nuevo, un fotograma con todo (dibujado por el procesador) pasa de 
   se quedaba sin ella.
 - Cuatro listas de la parte de Lua crecían sin fin (los mensajes del chat, los marcadores del mundo, los ejes del editor y
   los golpes).
+- Comprobado con dos partidas de unos diez minutos, una yendo y viniendo por el mapa y otra con 34 oleadas de 1500 zombis:
+  la memoria, los archivos abiertos y los hilos se quedan donde estaban.
+
+**Auditoría**
+
+- La [sonda](SONDA.md) llama a todos los métodos de lectura (`get…`, `is…`, `has…`, `can…`) de un objeto de cada clase que
+  hay en una partida, y de lo que esos devuelven: 264 clases. Encuentra los métodos que no aceptan a su propio objeto.
+- Así salieron: `getOwner` de los recipientes (barriles, fregaderos, botellas), roto desde la 16 por los bancos de trabajo; las
+  listas de habitaciones, zonas y edificios del mapa, que no se podían ni contar; y las posiciones de los asientos de los
+  coches leídas desde su guion. Cuando una clase tiene dos clases de objeto, el segundo registro va con `method_unless`.
+- Los charcos en calidad baja leían los píxeles de una textura que ya solo estaba en la tarjeta.
 
 ### Equipos con poca memoria
 
