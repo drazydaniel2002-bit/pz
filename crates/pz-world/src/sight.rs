@@ -44,7 +44,7 @@ impl Sight {
     fn index(&self, wx: i32, wy: i32, z: i32) -> Option<usize> {
         let (x, y, z) = (wx.wrapping_sub(self.from.0), wy.wrapping_sub(self.from.1), z.wrapping_sub(self.from.2));
         let (w, h, d) = self.size;
-        ((0..w).contains(&x) && (0..h).contains(&y) && (0..d).contains(&z)).then_some(((z * h + y) * w + x) as usize)
+        ((0..w).contains(&x) && (0..h).contains(&y) && (0..d).contains(&z)).then(|| ((z * h + y) * w + x) as usize)
     }
 
     /// `(isCanSee, isCouldSee)` of a square.

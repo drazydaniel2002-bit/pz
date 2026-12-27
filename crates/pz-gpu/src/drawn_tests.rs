@@ -136,7 +136,9 @@ fn a_chunk_without_its_empty_parts_looks_the_same() {
         let all = look(&mut gpu);
         let worst = some.iter().zip(&all).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
         let other = some.iter().zip(&all).filter(|(a, b)| a != b).count();
-        assert!(worst <= 1 && other <= some.len() / 10_000, "{zoom}: {other} of {}, by {worst}", some.len());
+        // Each card rounds in its own way where a quad is cut: Windows' own
+        // has some hundred values off by one.
+        assert!(worst <= 1 && other <= some.len() / 2_000, "{zoom}: {other} of {}, by {worst}", some.len());
         assert!(some.chunks(4).any(|p| p != &some[..4]), "{zoom}");
     }
 }
