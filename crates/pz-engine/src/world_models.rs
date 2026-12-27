@@ -185,6 +185,20 @@ impl WorldModels {
         self.finish_character_update(chr, dt, None)
     }
 
+    /// Reads what the first person and the first zombies will ask for, so
+    /// that nothing stops for it once playing. What cannot be read now is
+    /// asked for again, and told, when its character appears.
+    pub fn read_ahead(&mut self, female: bool) {
+        if self.assets.is_none() {
+            self.assets = Assets::load(&self.game_dir, &self.fs, &self.tm);
+        }
+        let Some(assets) = self.assets.as_mut() else { return };
+        for (set, female) in [("player", female), ("zombie", true), ("zombie", false)] {
+            let set = assets.anim_set(set);
+            assets.skeleton(female, &set);
+        }
+    }
+
     /// Stop before the Lua timed-action movement modifier callback.
     pub fn update_character_before_action_modifiers(
         &mut self,

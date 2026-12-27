@@ -325,6 +325,10 @@ impl GameLoadingState {
                 eprintln!("world renderer: {e:?}");
             }
         }
+        if let (Some(world), Some(player)) = (cx.world.as_mut(), pz_lua_api::bind_players::player_instance()) {
+            let female = pz_inventory::visual::human::HumanVisualOwner::is_female(&*player.borrow());
+            world.read_characters_ahead(cx.lua, female);
+        }
         println!("bWaitForAssetLoadingToFinish2 start");
         self.wait_for_asset_loading_to_finish2 = true;
         Ok(())

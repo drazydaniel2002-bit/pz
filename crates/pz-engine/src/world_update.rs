@@ -3168,6 +3168,15 @@ impl IsoWorld {
         Ok(())
     }
 
+    /// The characters' files, read behind the loading screen
+    /// ([`WorldModels::read_ahead`]).
+    pub fn read_characters_ahead(&mut self, lua: &LuaManager, female: bool) {
+        let (game_dir, fs) = (&self.game_dir, &lua.fs);
+        self.models
+            .get_or_insert_with(|| WorldModels::new(game_dir, fs.clone(), pz_lua_api::bind_render::textures()))
+            .read_ahead(female);
+    }
+
     /// `ModelManager.update`: advance the live models after simulation,
     /// delivering animation events to the same character and state world.
     /// Asset resolution runs before borrowing the character registry.

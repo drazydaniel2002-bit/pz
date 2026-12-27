@@ -129,6 +129,10 @@ alrededor) salió un gasto que ahí no se veía, y casi la mitad del fotograma e
 
 De 21,4 a 12,4 ms por fotograma en la máquina de prueba (4 hilos, con la gráfica hecha por el procesador).
 
+Para la versión siguiente: las animaciones de las personas y de los zombis (1538) se leen detrás de la pantalla de carga
+(`WorldModels::read_ahead`). En la 16 el juego se para al cerrar la guía mientras las lee, 0,7 s aquí y más con un disco
+lento.
+
 ### Equipos con poca memoria
 
 - **Texturas**: van comprimidas (DXT5, como en el juego original): 5,3 MB por hoja en vez de 21,3. Se preparan en otros
