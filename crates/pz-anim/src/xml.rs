@@ -3,9 +3,11 @@
 //! (merges this file over a parent file, matching child elements by tag
 //! and `x_name`, or by position among same-tag siblings).
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Node {
@@ -296,37 +298,117 @@ fn decode_entities(s: &str) -> String {
 
 // ---- PZXmlUtil ----
 
+/// Files read and parsed while an [`AtHand`] lives: as they are, and with
+/// their `x_include` and `x_extends` resolved.
+#[derive(Default)]
+struct Files {
+    holders: u32,
+    plain: HashMap<PathBuf, Rc<Element>>,
+    whole: HashMap<PathBuf, Rc<Element>>,
+}
+
+thread_local! {
+    static FILES: RefCell<Files> = RefCell::new(Files::default());
+}
+
+/// See [`at_hand`].
+pub struct AtHand(());
+
+impl Drop for AtHand {
+    fn drop(&mut self) {
+        FILES.with(|f| {
+            let mut f = f.borrow_mut();
+            f.holders -= 1;
+            if f.holders == 0 { *f = Files::default(); }
+        });
+    }
+}
+
+/// Reads and parses every XML file under `dir`, on every core, and keeps them
+/// for [`parse_xml_file`] while the result lives. The game's animations are
+/// thousands of small files, and hundreds of them extend the same one:
+/// opened one by one, each time, they are seconds where an antivirus looks at
+/// every file.
+pub fn at_hand(dir: &Path) -> AtHand {
+    let mut paths = Vec::new();
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = e.path();
+            // The kind comes with the listing, except for links.
+            if e.file_type().is_ok_and(|t| t.is_dir()) || e.file_type().is_ok_and(|t| t.is_symlink()) && path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("xml")) {
+                paths.push((path, None));
+            }
+        }
+    }
+    FILES.with(|f| {
+        let f = f.borrow();
+        paths.retain(|(path, _)| !f.plain.contains_key(path));
+    });
+    pz_jobs::for_each(&mut paths, 4, |(path, root)| {
+        // One that cannot be read says so when it is asked for.
+        *root = std::fs::read_to_string(&path).ok().and_then(|text| parse(&text).ok());
+    });
+    FILES.with(|f| {
+        let mut f = f.borrow_mut();
+        f.holders += 1;
+        f.plain.extend(paths.into_iter().filter_map(|(path, root)| Some((path, Rc::new(root?)))));
+    });
+    AtHand(())
+}
+
 /// `PZXmlUtil.parseXml(file)`: the file with its `x_include` and
 /// `x_extends` resolved.
 pub fn parse_xml_file(path: &Path) -> Result<Element, XmlError> {
-    let real = resolve_case_insensitive(path).unwrap_or_else(|| path.to_path_buf());
-    let text = std::fs::read_to_string(&real).map_err(|e| XmlError(format!("{}: {e}", real.display())))?;
-    let mut root = parse(&text).map_err(|e| XmlError(format!("{}: {e}", real.display())))?;
-    root = include_another_file(root, &real)?;
-    let ext = root.attr_or_empty("x_extends").to_string();
-    if ext.trim().is_empty() {
-        return Ok(root);
-    }
-    let ext_path = real.parent().unwrap_or(Path::new("")).join(&ext);
-    let extended = parse_xml_file(&ext_path)?;
-    Ok(resolve(&root, &extended))
+    parse_whole(path).map(Rc::unwrap_or_clone)
 }
 
-fn include_another_file(root: Element, file: &Path) -> Result<Element, XmlError> {
+fn parse_whole(path: &Path) -> Result<Rc<Element>, XmlError> {
+    if let Some(root) = FILES.with(|f| f.borrow().whole.get(path).cloned()) {
+        return Ok(root);
+    }
+    let at_hand = FILES.with(|f| f.borrow().plain.get(path).cloned());
+    let (real, root) = match at_hand {
+        Some(root) => (path.to_path_buf(), root),
+        None => {
+            let real = resolve_case_insensitive(path).unwrap_or_else(|| path.to_path_buf());
+            let text = std::fs::read_to_string(&real).map_err(|e| XmlError(format!("{}: {e}", real.display())))?;
+            (real.clone(), Rc::new(parse(&text).map_err(|e| XmlError(format!("{}: {e}", real.display())))?))
+        }
+    };
+    let root = include_another_file(root, &real)?;
+    let ext = root.attr_or_empty("x_extends").to_string();
+    let root = if ext.trim().is_empty() {
+        root
+    } else {
+        let ext_path = real.parent().unwrap_or(Path::new("")).join(&ext);
+        let extended = parse_whole(&ext_path)?;
+        Rc::new(resolve(&root, &extended))
+    };
+    FILES.with(|f| {
+        let mut f = f.borrow_mut();
+        if f.holders > 0 { f.whole.insert(path.to_path_buf(), root.clone()); }
+    });
+    Ok(root)
+}
+
+fn include_another_file(root: Rc<Element>, file: &Path) -> Result<Rc<Element>, XmlError> {
     let inc = root.attr_or_empty("x_include").to_string();
     if inc.trim().is_empty() {
         return Ok(root);
     }
     let inc_path = file.parent().unwrap_or(Path::new("")).join(&inc);
-    let inc_root = parse_xml_file(&inc_path)?;
+    let inc_root = parse_whole(&inc_path)?;
     if inc_root.tag != root.tag {
         return Ok(root);
     }
-    let mut copy = root;
-    let spliced: Vec<Node> = inc_root.children.into_iter().filter(|n| matches!(n, Node::Element(_))).collect();
+    let mut copy = Rc::unwrap_or_clone(root);
+    let spliced: Vec<Node> = inc_root.children.iter().filter(|n| matches!(n, Node::Element(_))).cloned().collect();
     copy.children.splice(0..0, spliced);
     copy.normalize();
-    Ok(copy)
+    Ok(Rc::new(copy))
 }
 
 /// `PZXmlUtil.resolve(root, parent)`.
@@ -439,4 +521,37 @@ pub fn resolve_case_insensitive(path: &Path) -> Option<PathBuf> {
         cur = cur.join(found.file_name());
     }
     Some(cur)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_files_at_hand_say_the_same_and_are_read_once() {
+        let dir = std::env::temp_dir().join(format!("pz-anim-xml-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("in")).unwrap();
+        let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
+        write("Base.xml", "<n><a>1</a><b x_name=\"k\"><c>2</c></b></n>");
+        write("in/child.xml", "<n x_extends=\"../Base.xml\"><b x_name=\"k\"><d>3</d></b></n>");
+        // The case of a name is not always that of its file.
+        write("grandchild.xml", "<n x_extends=\"in/CHILD.xml\"><a>4</a></n>");
+        write("with.xml", "<n x_include=\"Base.xml\"><e>5</e></n>");
+        write("broken.xml", "<n><a></n>");
+        let all = ["Base.xml", "in/child.xml", "grandchild.xml", "with.xml", "broken.xml", "none.xml"];
+        let read = || all.map(|f| parse_xml_file(&dir.join(f)).map(|e| format!("{e:?}")).ok());
+        let apart = read();
+        assert!(apart[..4].iter().all(Option::is_some) && apart[4..].iter().all(Option::is_none));
+        assert!(apart[2].as_ref().unwrap().contains('3') && apart[2].as_ref().unwrap().contains('4'));
+        {
+            let _outer = at_hand(&dir);
+            let _inner = at_hand(&dir.join("in"));
+            assert_eq!(read(), apart);
+            drop(_inner);
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(read(), apart);
+        }
+        assert!(read().iter().all(Option::is_none));
+    }
 }

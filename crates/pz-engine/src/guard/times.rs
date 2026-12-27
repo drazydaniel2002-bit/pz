@@ -8,12 +8,21 @@ struct Spent {
     ms: f64,
     /// The dearest single time.
     worst: f64,
+    /// Since the last [`end_of_frame`].
+    now: f64,
 }
+
+/// A frame that takes this long is seen: the log says what it was.
+const LONG: f64 = 200.0;
+/// How many of them are told.
+const TOLD: u32 = 200;
 
 thread_local! {
     static ON: Cell<bool> = const { Cell::new(false) };
     /// What the parts inside the running one have taken.
     static INSIDE: Cell<f64> = const { Cell::new(0.0) };
+    static LONG_ONES: Cell<u32> = const { Cell::new(0) };
+    static BEGUN: Cell<Option<Instant>> = const { Cell::new(None) };
     static SPENT: RefCell<(u32, Vec<Spent>)> = const { RefCell::new((0, Vec::new())) };
 }
 
@@ -21,7 +30,31 @@ thread_local! {
 pub fn start() {
     ON.set(true);
     INSIDE.set(0.0);
+    LONG_ONES.set(0);
+    BEGUN.set(Some(Instant::now()));
     SPENT.with(|s| *s.borrow_mut() = (0, Vec::new()));
+}
+
+/// The frame ended. One that kept the player waiting is told, with the parts
+/// that took the time.
+pub fn end_of_frame() {
+    if !ON.get() { return; }
+    let line = SPENT.with(|s| {
+        let parts = &mut s.borrow_mut().1;
+        let total: f64 = parts.iter().map(|p| p.now).sum();
+        let mut line = None;
+        if total >= LONG && LONG_ONES.get() < TOLD {
+            LONG_ONES.set(LONG_ONES.get() + 1);
+            let mut dear: Vec<(&str, f64)> = parts.iter().filter(|p| p.now >= 10.0).map(|p| (p.name, p.now)).collect();
+            dear.sort_by(|a, b| b.1.total_cmp(&a.1));
+            let list: Vec<String> = dear.iter().map(|(name, ms)| format!("{name} {ms:.0}")).collect();
+            let at = BEGUN.get().map_or(0.0, |b| b.elapsed().as_secs_f64());
+            line = Some(format!("a frame took {total:.0} ms, {at:.1} s into the game: {}", list.join(", ")));
+        }
+        parts.iter_mut().for_each(|p| p.now = 0.0);
+        line
+    });
+    if let Some(line) = line { println!("{line}"); }
 }
 
 /// A frame of play went by.
@@ -47,9 +80,10 @@ pub fn of<R>(name: &'static str, f: impl FnOnce() -> R) -> R {
         match parts.iter_mut().find(|p| p.name == name) {
             Some(p) => {
                 p.ms += own;
+                p.now += own;
                 p.worst = p.worst.max(own);
             }
-            None => parts.push(Spent { name, ms: own, worst: own }),
+            None => parts.push(Spent { name, ms: own, worst: own, now: own }),
         }
     });
     result

@@ -9,6 +9,7 @@
 //! identity.
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -555,6 +556,7 @@ impl ActionGroup {
         let mut g = ActionGroup::new(name);
         let dir = media.join("actiongroups").join(g.name.clone());
         let dir = xml::resolve_case_insensitive(&dir).unwrap_or(dir);
+        let _files = xml::at_hand(&dir);
         let group_file = dir.join("actionGroup.xml");
         if let Ok(root) = xml::parse_xml_file(&group_file) {
             let mut root = root;
@@ -604,6 +606,12 @@ impl ActionGroup {
     }
 }
 
+thread_local! {
+    /// The groups read from each media folder: the menus and the world ask
+    /// for the same ones.
+    static READ: RefCell<HashMap<PathBuf, Rc<ActionGroup>>> = RefCell::new(HashMap::new());
+}
+
 /// The loaded groups (`ActionGroup.s_actionGroupMap`), by lowercase name.
 #[derive(Clone, Default)]
 pub struct ActionGroups {
@@ -632,7 +640,13 @@ impl ActionGroups {
             return g.clone();
         }
         let g = match &self.media {
-            Some(m) => ActionGroup::load_from_media(m, &key),
+            Some(m) => {
+                let file = m.join(&key);
+                let g = READ.with(|r| r.borrow().get(&file).cloned()).unwrap_or_else(|| Rc::new(ActionGroup::load_from_media(m, &key)));
+                READ.with(|r| r.borrow_mut().insert(file, g.clone()));
+                self.groups.insert(key, g.clone());
+                return g;
+            }
             None => ActionGroup::new(&key),
         };
         self.insert(g)

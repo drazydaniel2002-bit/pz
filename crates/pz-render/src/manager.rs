@@ -505,7 +505,7 @@ impl TextureManager {
 
     /// [`Self::data_from_image`] of a PNG that another thread decodes from
     /// what `open` gives. Its size is read now.
-    fn load_page(&mut self, path: &str, open: impl Fn() -> std::io::Result<BufReader<File>>, mask: bool, flags: i32) -> u32 {
+    fn load_page<R: std::io::Read + std::io::Seek + Send + 'static>(&mut self, path: &str, open: impl Fn() -> std::io::Result<BufReader<R>>, mask: bool, flags: i32) -> u32 {
         let opened = open().and_then(png_size).and_then(|size| Ok((size, open()?)));
         let ((width, height), input) = match opened {
             Ok(opened) => opened,

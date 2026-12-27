@@ -467,6 +467,7 @@ impl App {
     fn advance_frame(&mut self) -> bool {
         if !self.desktop_exit_requested() {
             crate::guard::times::of("lo demas", || self.frame());
+            crate::guard::times::end_of_frame();
         }
         if self.desktop_exit_requested() {
             self.close();

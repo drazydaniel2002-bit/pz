@@ -115,6 +115,14 @@ fn the_pipelines_of_the_last_time_are_there_before_the_first_frame() {
     let _ = std::fs::remove_file(&file);
     let (dl, _) = board();
     first.remember_pipelines(file.clone());
+    // The first image goes without what a thread is still building.
+    let started = std::time::Instant::now();
+    loop {
+        first.render_frame(&[(FrameParams::ui(SIDE, SIDE), &dl)], &mut TextureManager::new());
+        if !first.warm.busy() { break; }
+        assert!(started.elapsed().as_secs() < 60);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     first.render_frame(&[(FrameParams::ui(SIDE, SIDE), &dl)], &mut TextureManager::new());
     let mut cars = Vec::new();
     for shader in [VehicleShader::Vehicle, VehicleShader::MultiUv, VehicleShader::NoRandomMultiUv, VehicleShader::Wheel] {
@@ -148,6 +156,46 @@ fn the_pipelines_of_the_last_time_are_there_before_the_first_frame() {
     second.sharpen(-1.0);
     assert!(second.warm.busy() && !second.vehicles.pipelines.contains_key(&cars[0]));
     assert_eq!(second.pipelines.len(), others);
+    let _ = std::fs::remove_file(&file);
+}
+
+/// With DLSS, whoever appears first finds its pipeline there: the world's
+/// sharpness is known from the start, and people and cars are drawn marking
+/// their pixels.
+#[test]
+fn with_an_enlarged_world_the_people_are_ready_too() {
+    use crate::state::TargetKind;
+    use crate::warm::Key;
+    let Ok(mut g) = Gpu::new_headless(SIDE, SIDE) else { return eprintln!("skipping: no GPU") };
+    g.rehearse(Some(1.5), 1);
+    let file = std::env::temp_dir().join(format!("pz-gpu-marked-{}.txt", std::process::id()));
+    let _ = std::fs::remove_file(&file);
+    g.remember_pipelines(file.clone());
+    let bias = g.mip_bias;
+    assert!(bias < -1.0, "{bias}");
+    // One asked for now goes before the rest.
+    let key = crate::model::ModelKey { kind: MeshKind::Skinned, pass: ModelPass::Item { cull: true }, target: TargetKind::Offscreen, mark: true };
+    assert!(g.warm.is_patient(&Key::Model(key)));
+    g.hurry(vec![Key::Model(key), Key::Model(key)]);
+    let started = std::time::Instant::now();
+    while g.warm.busy() {
+        assert!(started.elapsed().as_secs() < 60);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        g.take_warmed();
+    }
+    assert!(g.models.pipelines.contains_key(&key));
+    for k in g.warm.seen().to_vec() {
+        assert!(g.has_pipeline(&k) && (k.target() != TargetKind::Offscreen || g.has_pipeline(&k.marked())), "{k:?}");
+    }
+    assert_eq!(g.mip_bias, bias);
+    // Later ones too, with the thread already gone.
+    let key = crate::model::ModelKey { kind: MeshKind::Static, ..key };
+    g.hurry(vec![Key::Model(key)]);
+    while g.warm.busy() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        g.take_warmed();
+    }
+    assert!(g.models.pipelines.contains_key(&key));
     let _ = std::fs::remove_file(&file);
 }
 

@@ -2172,6 +2172,7 @@ version = "0.1.0"
 dependencies = [
  "pz-classfile",
  "pz-entity",
+ "pz-jobs",
  "pz-kahlua",
  "pz-render",
  "pz-scripts",

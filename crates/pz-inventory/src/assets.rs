@@ -153,6 +153,8 @@ impl ClothingItems {
             std::io::Error::new(std::io::ErrorKind::InvalidData, "fileGuidTable.xml")
         })?;
         let mut items = ClothingItems::default();
+        let clothes = pairs.iter().filter(|(path, _)| path.starts_with(CLOTHING_ITEMS_FOLDER));
+        let mut files = pz_jobs::files::read_all(clothes.map(|(path, _)| game_dir.join(path))).into_iter();
         for (path, guid) in pairs {
             // FileGuidTable.setModID("game").
             let guid = format!("game-{guid}");
@@ -161,8 +163,9 @@ impl ClothingItems {
                     .trim_start_matches(CLOTHING_ITEMS_FOLDER)
                     .trim_end_matches(".xml")
                     .to_string();
-                let asset = std::fs::read(game_dir.join(&path))
-                    .ok()
+                let asset = files
+                    .next()
+                    .and_then(|b| b.ok())
                     .and_then(|b| String::from_utf8(b).ok())
                     .and_then(|x| ClothingItem::parse(&name, &guid, &x));
                 items.by_guid.entry(guid.clone()).or_insert(asset);

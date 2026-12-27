@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
+use std::sync::Arc;
 
 /// `TexturePackPage.SubTextureInfo`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,6 +56,38 @@ pub struct TexturePackDevice {
     /// Sub-texture name -> (page index, entry index); later pages win.
     sub_map: HashMap<String, (usize, usize)>,
     pub texture_flags: i32,
+    /// Open while the game has the pack: hundreds of pages are read from
+    /// it, and opening a file this big again can take a while.
+    file: Arc<File>,
+}
+
+/// A place in a file that others are reading too.
+pub struct At {
+    file: Arc<File>,
+    pos: u64,
+}
+
+impl Read for At {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        #[cfg(windows)]
+        let n = std::os::windows::fs::FileExt::seek_read(&*self.file, buf, self.pos)?;
+        #[cfg(unix)]
+        let n = std::os::unix::fs::FileExt::read_at(&*self.file, buf, self.pos)?;
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for At {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let (from, by) = match to {
+            SeekFrom::Start(pos) => (pos, 0),
+            SeekFrom::Current(by) => (self.pos, by),
+            SeekFrom::End(by) => (self.file.metadata()?.len(), by),
+        };
+        self.pos = from.checked_add_signed(by).ok_or(io::ErrorKind::InvalidInput)?;
+        Ok(self.pos)
+    }
 }
 
 /// Reader state for `TexturePackPage.readInt`/`readIntByte`: the last four
@@ -127,6 +160,7 @@ impl TexturePackDevice {
     /// `new TexturePackDevice(name, flags)` + `initMetaData()`. `filename`
     /// is `getString("media/texturepacks/<name>.pack")`.
     pub fn open(name: &str, filename: &str, flags: i32) -> io::Result<Self> {
+        let file = Arc::new(File::open(filename)?);
         let mut dev = TexturePackDevice {
             name: name.to_string(),
             filename: filename.to_string(),
@@ -135,9 +169,9 @@ impl TexturePackDevice {
             page_map: HashMap::new(),
             sub_map: HashMap::new(),
             texture_flags: flags,
+            file: file.clone(),
         };
-        let file = File::open(filename)?;
-        let mut r = PackReader { input: BufReader::new(file), pos: 0, chl: [0; 4] };
+        let mut r = PackReader { input: BufReader::new(At { file, pos: 0 }), pos: 0, chl: [0; 4] };
         let mut magic = [0u8; 4];
         let n = read_up_to(&mut r.input, &mut magic)?;
         if n == 4 && &magic == b"PZPK" {
@@ -206,11 +240,9 @@ impl TexturePackDevice {
 
     /// `createStream(page)`: the file positioned at the page's PNG. The
     /// decoder reads only as much as the PNG needs.
-    pub fn open_page(&self, page: &str) -> io::Result<BufReader<File>> {
+    pub fn open_page(&self, page: &str) -> io::Result<BufReader<At>> {
         let p = self.page(page).ok_or(io::ErrorKind::NotFound)?;
-        let mut f = File::open(&self.filename)?;
-        f.seek(SeekFrom::Start(p.png_start))?;
-        let mut r = BufReader::new(f);
+        let mut r = BufReader::new(At { file: self.file.clone(), pos: p.png_start });
         if self.version >= 1 {
             let mut len = [0u8; 4];
             r.read_exact(&mut len)?;

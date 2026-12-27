@@ -9,4 +9,5 @@ pz-scripts.workspace = true
 pz-entity.workspace = true
 pz-classfile.workspace = true
 pz-kahlua.workspace = true
+pz-jobs.workspace = true
 pz-render.workspace = true

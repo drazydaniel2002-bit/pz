@@ -932,34 +932,31 @@ impl Gpu {
             self.temporal = Some(t);
             return None;
         }
-        let sampler = self.sampler((true, true, false, true));
-        let (device, queue) = (self.device.clone(), self.queue.clone());
-        let bind = |view: &wgpu::TextureView| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("upscaled"),
-                layout: &self.texture_layout,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) },
-                ],
-            })
-        };
-        match t.begin(&device, &queue, size, bind) {
+        match t.begin(&self.device.clone(), &self.queue.clone(), size, |view| self.bind_upscaled(view)) {
             Ok(plan) => {
-                // As NVIDIA asks: the detail of the enlarged image, and one
-                // level more for what the images before add.
-                self.sharpen(plan.scale()[0].log2() - 1.0);
+                self.sharpen(sharpness(&plan));
                 self.temporal = Some(t);
                 self.upscaled = true;
                 Some(plan)
             }
             Err(e) => {
-                eprintln!("DLSS stopped: {e}");
-                self.no_dlss = Some(e);
-                self.sharpen(0.0);
+                self.stop_dlss(e);
                 None
             }
         }
+    }
+
+    /// What the screen pass reads the enlarged image with.
+    fn bind_upscaled(&mut self, view: &wgpu::TextureView) -> wgpu::BindGroup {
+        let sampler = self.sampler((true, true, false, true));
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("upscaled"),
+            layout: &self.texture_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) },
+            ],
+        })
     }
 
     /// Makes the world's textures `bias` mip levels less sharp than their
@@ -1257,6 +1254,8 @@ impl Gpu {
         if let Some(id) = textures.next_arrived() {
             self.ensure_texture(id, textures);
         }
+        // What this frame would need and is not built.
+        let mut late = Vec::new();
         for i in 0..f.batches.len() {
             if let Some(id) = f.batches[i].texture {
                 self.ensure_texture(id, textures);
@@ -1299,7 +1298,9 @@ impl Gpu {
                 for id in ids.into_iter().filter(|&id| id != NO_TEXTURE) {
                     self.ensure_texture(id, textures);
                 }
-                if self.vehicles.ensure(&self.device, self.format, key, self.mip_bias) {
+                if !self.vehicles.pipelines.contains_key(&key) && self.warm.is_patient(&Key::Vehicle(key)) {
+                    late.push(Key::Vehicle(key));
+                } else if self.vehicles.ensure(&self.device, self.format, key, self.mip_bias) {
                     self.warm.saw(Key::Vehicle(key));
                 }
                 self.ensure_vehicle_textures(ids);
@@ -1319,7 +1320,9 @@ impl Gpu {
                         };
                         if let Some(slot) = slot {
                             let key = (key.pass, key.target, key.mark);
-                            if c.ensure(&self.device, self.format, key, self.mip_bias) {
+                            if !c.pipelines.contains_key(&key) && self.warm.is_patient(&Key::Crowd(key)) {
+                                late.push(Key::Crowd(key));
+                            } else if c.ensure(&self.device, self.format, key, self.mip_bias) {
                                 self.warm.saw(Key::Crowd(key));
                             }
                             f.model_blocks.uniforms[block.uniform as usize].ids = [slot, shown.map_or(0, |(.., filter)| crowd::sampler_number(filter)), block.palette, 0];
@@ -1327,13 +1330,23 @@ impl Gpu {
                         }
                         f.batches[i].crowd = None;
                     }
-                    if self.models.ensure(&self.device, self.format, key, self.mip_bias) {
+                    if !self.models.pipelines.contains_key(&key) && self.warm.is_patient(&Key::Model(key)) {
+                        late.push(Key::Model(key));
+                    } else if self.models.ensure(&self.device, self.format, key, self.mip_bias) {
                         self.warm.saw(Key::Model(key));
                     }
                 }
-                None => self.ensure_pipeline(f.batches[i].key),
+                None => {
+                    let key = f.batches[i].key;
+                    if !self.pipelines.contains_key(&key) && self.warm.is_patient(&Key::Sprite(key)) {
+                        late.push(Key::Sprite(key));
+                    } else {
+                        self.ensure_pipeline(key);
+                    }
+                }
             }
         }
+        self.hurry(late);
         let world = f.world_end.zip(f.world_view);
         let world_view = f.world_view;
         let FrameBuilder { mut vertices, mut indices, mut globals, mut batches, passes, freed, mut model_blocks, vehicle_uniforms, outline_uniforms, sky, mut vis_vertices, vis_uniforms, mut w3d_vertices, w3d_uniforms, movers, .. } = f;
@@ -1837,12 +1850,13 @@ impl Gpu {
                     let Some(t3) = self.textures.get(&id) else { continue };
                     pass.set_bind_group(3, t3, &[]);
                 }
+                let Some(pipeline) = self.pipelines.get(&b.key) else { continue };
                 let same = |f: &dyn Fn(&Batch, &wgpu::BindGroup) -> bool| prev.is_some_and(|(p, t, _)| p.model.is_none() && f(p, t));
                 if !same_viewport {
                     set_viewport(&mut pass, b, tw, th, px, pass_desc.target != PassTarget::Main);
                 }
                 if !same(&|p, _| p.key == b.key) {
-                    pass.set_pipeline(&self.pipelines[&b.key]);
+                    pass.set_pipeline(pipeline);
                 }
                 if !same(&|p, _| p.globals == b.globals) {
                     pass.set_bind_group(0, &gbind, &[b.globals * GLOBALS_STRIDE as u32]);
@@ -2791,22 +2805,54 @@ impl Gpu {
     }
 
     /// Keeps in `file` which pipelines the game uses, and builds in a thread
-    /// those of the other times, so that the first car or the first fire
+    /// those of the other times, so that the first person or the first fire
     /// does not stop the game while its own is built.
     pub fn remember_pipelines(&mut self, file: std::path::PathBuf) {
         self.warm = warm::Warm::open(file);
+        // How sharp the enlarged world is, and with it its pipelines, is
+        // known before there is a world.
+        if let Some(mut t) = self.temporal.take() {
+            match t.begin(&self.device.clone(), &self.queue.clone(), [self.width, self.height], |view| self.bind_upscaled(view)) {
+                Ok(plan) => {
+                    self.temporal = Some(t);
+                    self.sharpen(sharpness(&plan));
+                }
+                Err(e) => self.stop_dlss(e),
+            }
+        }
         self.warm_up();
+    }
+
+    fn stop_dlss(&mut self, why: String) {
+        eprintln!("DLSS stopped: {why}");
+        self.no_dlss = Some(why);
+        self.sharpen(0.0);
     }
 
     /// Builds in a thread the pipelines known and not there.
     fn warm_up(&mut self) {
         self.take_warmed();
-        let there = |key: &Key| match key {
+        let mut keys = Vec::new();
+        for &key in self.warm.seen() {
+            // People and cars mark their pixels for the images to come.
+            if self.temporal.is_some() && key.target() == TargetKind::Offscreen { keys.push(key.marked()); }
+            keys.push(key);
+        }
+        let mut known = rustc_hash::FxHashSet::default();
+        keys.retain(|key| known.insert(*key) && !self.has_pipeline(key));
+        self.build_apart(keys);
+    }
+
+    fn has_pipeline(&self, key: &Key) -> bool {
+        match key {
             Key::Sprite(k) => self.pipelines.contains_key(k),
             Key::Model(k) => self.models.pipelines.contains_key(k),
             Key::Vehicle(k) => self.vehicles.pipelines.contains_key(k),
             Key::Crowd(k) => self.crowd.as_ref().is_none_or(|c| c.pipelines.contains_key(k)),
-        };
+        }
+    }
+
+    fn build_apart(&mut self, keys: Vec<Key>) {
         let (device, format, bias) = (self.device.clone(), self.format, self.mip_bias);
         let (programs, model, crowd) = (self.programs.clone(), self.models.builder(), self.crowd.as_ref().map(|c| c.builder()));
         let (mut modules, layout) = (self.vehicles.modules.clone(), self.vehicles.layout.clone());
@@ -2816,7 +2862,20 @@ impl Gpu {
             Key::Vehicle(k) => Some(vehicle::build(&device, &mut modules, &layout, format, k, bias)),
             Key::Crowd(k) => crowd.as_ref().map(|c| c(&device, format, k, bias)),
         };
-        self.warm.start(&self.device, |key| !there(key), Box::new(build));
+        self.warm.start(&self.device, keys, Box::new(build));
+    }
+
+    /// This frame goes without these, which a thread builds before any other.
+    fn hurry(&mut self, late: Vec<Key>) {
+        let mut rest = Vec::new();
+        for key in late {
+            self.warm.saw(key);
+            if !rest.contains(&key) && !self.warm.hurry(key) { rest.push(key); }
+        }
+        if !rest.is_empty() {
+            self.take_warmed();
+            self.build_apart(rest);
+        }
     }
 
     /// Puts in their place the pipelines the thread has finished.
@@ -3534,6 +3593,12 @@ fn depth_stencil_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu::T
 }
 
 /// GL scissor boxes are clamped to the framebuffer.
+/// The mip bias of a world drawn as `plan` says. As NVIDIA asks: the detail
+/// of the enlarged image, and one level more for what the images before add.
+fn sharpness(plan: &temporal::Plan) -> f32 {
+    plan.scale()[0].log2() - 1.0
+}
+
 fn clip_scissor(s: [u32; 4], w: u32, h: u32) -> [u32; 4] {
     let x0 = s[0].min(w);
     let y0 = s[1].min(h);

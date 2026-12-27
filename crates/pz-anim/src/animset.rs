@@ -1150,6 +1150,7 @@ impl AnimationSet {
     pub fn load(name: &str, dir: &Path) -> AnimationSet {
         let mut set = AnimationSet { name: name.to_string(), states: FxHashMap::default() };
         let Ok(rd) = std::fs::read_dir(dir) else { return set };
+        let _files = xml::at_hand(dir);
         let mut dirs: Vec<_> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
         dirs.sort();
         for d in dirs {

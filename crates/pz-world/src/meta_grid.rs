@@ -919,15 +919,24 @@ impl IsoMetaGrid {
         rand: &mut dyn GameRand,
         voronois: &mut [Box<dyn ZombieVoronoi + '_>],
     ) {
+        let mut cells = Vec::new();
         for thread in 0..8 {
             let mut w_y = self.min_y + thread;
             while w_y <= self.max_y {
                 for w_x in self.min_x..=self.max_x {
-                    for mf in 0..self.map_files.len() {
-                        self.load_cell(mf, w_x, w_y, rand, voronois);
-                    }
+                    cells.extend((0..self.map_files.len()).map(|mf| (mf, w_x, w_y)));
                 }
                 w_y += 8;
+            }
+        }
+        // Thousands of small files: those of a stretch are read together,
+        // and what they say is taken in order.
+        cells.retain(|&(mf, w_x, w_y)| self.map_files[mf].info_file_names.contains_key(&header_name(w_x, w_y)));
+        for cells in cells.chunks(512) {
+            let paths = cells.iter().map(|&(mf, w_x, w_y)| self.map_files[mf].info_file_names[&header_name(w_x, w_y)].clone());
+            let files = pz_jobs::files::read_all(paths);
+            for (&(mf, w_x, w_y), file) in cells.iter().zip(files) {
+                self.load_cell(mf, w_x, w_y, file, rand, voronois);
             }
         }
     }
@@ -938,6 +947,7 @@ impl IsoMetaGrid {
         mf: usize,
         w_x: i32,
         w_y: i32,
+        file: io::Result<Vec<u8>>,
         rand: &mut dyn GameRand,
         voronois: &mut [Box<dyn ZombieVoronoi + '_>],
     ) {
@@ -945,7 +955,7 @@ impl IsoMetaGrid {
         let Some(path) = self.map_files[mf].info_file_names.get(&name).cloned() else {
             return;
         };
-        if !self.map_files[mf].info_headers.contains_key(&name) || !path.exists() {
+        if !self.map_files[mf].info_headers.contains_key(&name) || file.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
             return;
         }
         let (gx, gy) = (w_x - self.min_x, w_y - self.min_y);
@@ -954,7 +964,7 @@ impl IsoMetaGrid {
             cell.info = Some((mf, name.clone()));
             *self.cell_slot(gx, gy) = Some(cell);
         }
-        if let Err(e) = self.read_header(mf, &name, &path, w_x, w_y, rand, voronois) {
+        if let Err(e) = self.read_header(mf, &name, &path, file, w_x, w_y, rand, voronois) {
             // `DebugLog.log("ERROR loading " + fo.getAbsolutePath())` then
             // `ExceptionLogger.logException(e)`.
             let abs = std::path::absolute(&path).unwrap_or_else(|_| path.clone());
@@ -969,12 +979,13 @@ impl IsoMetaGrid {
         mf: usize,
         name: &str,
         path: &std::path::Path,
+        file: io::Result<Vec<u8>>,
         w_x: i32,
         w_y: i32,
         rand: &mut dyn GameRand,
         voronois: &mut [Box<dyn ZombieVoronoi + '_>],
     ) -> io::Result<()> {
-        let mut f = BufferedRandomAccessFile::open(path, 4096)?;
+        let mut f = BufferedRandomAccessFile::new(io::Cursor::new(file?), 4096)?;
         let mut magic = [0u8; 4];
         f.read_into(&mut magic)?;
         if magic != LOTHEADER_MAGIC {

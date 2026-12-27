@@ -7,7 +7,9 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::collections::VecDeque;
 use std::sync::mpsc::{channel, Receiver};
+use std::sync::{Arc, Mutex};
 
 use pz_render::model::{MeshKind, ModelPass, VehicleShader};
 use pz_render::{ParticleProgram, SurfaceProgram};
@@ -36,8 +38,25 @@ pub enum Key {
     Crowd(CrowdKey),
 }
 
-#[cfg(test)]
 impl Key {
+    /// The same for a person or a car that marks its pixels, for the
+    /// images made from the ones before.
+    pub fn marked(mut self) -> Self {
+        match &mut self {
+            Key::Sprite(_) => {}
+            Key::Model(k) => k.mark = true,
+            Key::Vehicle(k) => k.mark = true,
+            Key::Crowd((.., mark)) => *mark = true,
+        }
+        self
+    }
+
+    /// Whether a frame can go without it until it is built: people, cars,
+    /// water, fire and fog. Without the rest there is no world.
+    pub fn can_wait(&self) -> bool {
+        !matches!(self, Key::Sprite(k) if !matches!(k.program, Program::Surface(_) | Program::Particles(_) | Program::Fog | Program::FogCircle))
+    }
+
     /// What it draws into.
     pub fn target(&self) -> TargetKind {
         match self {
@@ -233,13 +252,24 @@ fn read(path: &Path) -> Option<Vec<Key>> {
 pub type Builder = Box<dyn FnMut(Key) -> Option<wgpu::RenderPipeline> + Send>;
 
 /// The pipelines seen and those on their way.
+/// The thread that builds, and what is left for it: `None` once it ended.
+struct Building {
+    queue: Arc<Mutex<Option<VecDeque<Key>>>>,
+    /// What it could not build comes without a pipeline.
+    done: Receiver<(Key, Option<wgpu::RenderPipeline>)>,
+    /// All it was given, but what came back.
+    given: FxHashSet<Key>,
+}
+
 #[derive(Default)]
 pub struct Warm {
     file: Option<PathBuf>,
     /// In the order they were first needed.
     seen: Vec<Key>,
     known: FxHashSet<Key>,
-    coming: Option<Receiver<(Key, wgpu::RenderPipeline)>>,
+    building: Option<Building>,
+    /// Those the card refused: whoever needs one builds it, and hears why.
+    refused: FxHashSet<Key>,
 }
 
 impl Warm {
@@ -251,10 +281,10 @@ impl Warm {
             USUAL.lines().filter_map(parse).collect()
         });
         let seen = keys.into_iter().filter(|k| known.insert(*k)).collect();
-        Warm { file: Some(file), seen, known, coming: None }
+        Warm { file: Some(file), seen, known, building: None, refused: FxHashSet::default() }
     }
 
-    /// `key` was built in the middle of a frame: next time it will not be.
+    /// `key` was not there for a frame: next time it will be.
     pub fn saw(&mut self, key: Key) {
         let Some(file) = &self.file else { return };
         if self.seen.len() < MOST && self.known.insert(key) {
@@ -264,41 +294,83 @@ impl Warm {
         }
     }
 
-    /// Builds in a thread the pipelines seen that `wanted` picks.
-    pub fn start(&mut self, device: &wgpu::Device, wanted: impl Fn(&Key) -> bool, mut build: Builder) {
-        let keys: Vec<Key> = self.seen.iter().copied().filter(wanted).collect();
+    /// Whether a frame does without `key` until a thread has built it: in
+    /// a game, where the wait would be seen, and not in a run without a
+    /// window, whose images have all.
+    pub fn is_patient(&self, key: &Key) -> bool {
+        self.file.is_some() && key.can_wait() && !self.refused.contains(key)
+    }
+
+    pub fn seen(&self) -> &[Key] {
+        &self.seen
+    }
+
+    /// Puts `key` before the others, if the thread has it to do. If not, or
+    /// if it has ended, it has to be given to another.
+    pub fn hurry(&mut self, key: Key) -> bool {
+        let Some(b) = &mut self.building else { return false };
+        let mut queue = b.queue.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(queue) = queue.as_mut() else { return b.given.contains(&key) };
+        if let Some(at) = queue.iter().position(|k| *k == key) {
+            if at > 0 {
+                queue.remove(at);
+                queue.push_front(key);
+            }
+        } else if b.given.insert(key) {
+            queue.push_front(key);
+        }
+        true
+    }
+
+    /// Builds `keys` in a thread, instead of what it had to do before.
+    pub fn start(&mut self, device: &wgpu::Device, keys: Vec<Key>, mut build: Builder) {
         if keys.is_empty() {
             return;
         }
-        let (send, receive) = channel();
+        let given = keys.iter().copied().collect();
+        let queue = Arc::new(Mutex::new(Some(VecDeque::from(keys))));
+        let left = queue.clone();
+        let (send, done) = channel();
         let device = device.clone();
-        let thread = std::thread::Builder::new().name("pipelines".into()).spawn(move || {
-            for key in keys {
-                // One the card refuses (a file from another one) is left for
-                // the frame that needs it, if there is any.
-                let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-                let pipeline = build(key);
-                let refused = pollster::block_on(scope.pop()).is_some();
-                if let Some(pipeline) = pipeline.filter(|_| !refused) {
-                    if send.send((key, pipeline)).is_err() {
-                        return; // The game closed, or wants others.
+        let thread = std::thread::Builder::new().name("pipelines".into()).spawn(move || loop {
+            let key = {
+                let mut left = left.lock().unwrap_or_else(|p| p.into_inner());
+                match left.as_mut().and_then(VecDeque::pop_front) {
+                    Some(key) => key,
+                    None => {
+                        *left = None;
+                        return;
                     }
                 }
+            };
+            // One the card refuses (a file from another one) is left for
+            // the frame that needs it, if there is any.
+            let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let pipeline = build(key);
+            let refused = pollster::block_on(scope.pop()).is_some();
+            if send.send((key, pipeline.filter(|_| !refused))).is_err() {
+                return; // The game closed, or wants others.
             }
         });
-        self.coming = thread.ok().map(|_| receive);
+        self.building = thread.ok().map(|_| Building { queue, done, given });
     }
 
     /// Those finished since the last time.
     pub fn arrived(&mut self) -> Vec<(Key, wgpu::RenderPipeline)> {
-        let Some(coming) = &self.coming else { return Vec::new() };
+        let Some(b) = &mut self.building else { return Vec::new() };
         let mut all = Vec::new();
         loop {
-            match coming.try_recv() {
-                Ok(one) => all.push(one),
+            match b.done.try_recv() {
+                Ok((key, one)) => {
+                    b.given.remove(&key);
+                    match one {
+                        Some(one) => all.push((key, one)),
+                        None => drop(self.refused.insert(key)),
+                    }
+                }
                 Err(std::sync::mpsc::TryRecvError::Empty) => return all,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    self.coming = None;
+                    self.building = None;
                     return all;
                 }
             }
@@ -308,7 +380,7 @@ impl Warm {
     /// Whether the thread still has some to build.
     #[cfg(test)]
     pub fn busy(&self) -> bool {
-        self.coming.is_some()
+        self.building.is_some()
     }
 }
 

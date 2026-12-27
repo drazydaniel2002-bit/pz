@@ -132,9 +132,11 @@ pub fn arrancar(motor: &Path, juego: &Path, ajustes: &Ajustes, inicio: &Inicio) 
     ];
     std::thread::spawn(move || {
         let mut registro = std::fs::File::create(registros.join("ultimo.log")).ok();
+        // Los segundos que lleva abierto: así se ve dónde se quedó esperando.
+        let abierto = std::time::Instant::now();
         for aviso in lineas {
             if let (Aviso::Linea(l), Some(r)) = (&aviso, registro.as_mut()) {
-                let _ = writeln!(r, "{l}");
+                let _ = writeln!(r, "{:7.2} {l}", abierto.elapsed().as_secs_f32());
             }
             let _ = a.send(aviso);
         }

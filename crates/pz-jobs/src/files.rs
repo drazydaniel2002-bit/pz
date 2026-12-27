@@ -130,6 +130,15 @@ impl Drop for Files {
     }
 }
 
+/// What is in each of `paths`, in the same order, reading several at once:
+/// opening one can take milliseconds (a hard disk, an antivirus that looks
+/// at it first), and most of it is waiting.
+pub fn read_all(paths: impl IntoIterator<Item = PathBuf>) -> Vec<io::Result<Vec<u8>>> {
+    let mut files: Vec<_> = paths.into_iter().map(|path| (path, Ok(Vec::new()))).collect();
+    crate::for_each(&mut files, 8, |(path, read)| *read = std::fs::read(path));
+    files.into_iter().map(|(_, read)| read).collect()
+}
+
 /// Reads files before the game asks for them, in a thread of its own, so
 /// that the system has them in memory by then: in a hard disk each file is
 /// a wait of several milliseconds.

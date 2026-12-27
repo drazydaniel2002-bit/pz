@@ -3189,6 +3189,9 @@ impl IsoWorld {
     /// The characters' files, read behind the loading screen
     /// ([`WorldModels::read_ahead`]).
     pub fn read_characters_ahead(&mut self, lua: &LuaManager, female: bool) {
+        for group in ["player", "player-vehicle", "zombie", "zombie-crawler"] {
+            self.action_groups.get(group);
+        }
         let (game_dir, fs) = (&self.game_dir, &lua.fs);
         self.models
             .get_or_insert_with(|| WorldModels::new(game_dir, fs.clone(), pz_lua_api::bind_render::textures()))
