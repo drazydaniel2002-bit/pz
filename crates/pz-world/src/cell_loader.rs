@@ -471,32 +471,11 @@ pub fn do_tile_object_creation(
         let sw = new_light_switch(env, meta, sq, spr, room_id)?;
         let obj = IsoObject::new(id, ObjectKind::LightSwitch(sw), Some(spr));
         let i = add_object(sq, env, obj, false);
-        let m = &*env.sprites;
-        let sp = &m.sprites[spr];
-        if m.has_prop(sp, "lightR") {
-            let r = float(m.prop(sp, "lightR"))? / 255.0;
-            let g = float(m.prop(sp, "lightG"))? / 255.0;
-            let b = float(m.prop(sp, "lightB"))? / 255.0;
-            let mut radius = 10;
-            if m.has_prop(sp, "LightRadius") && int(m.prop(sp, "LightRadius"))? > 0 {
-                radius = int(m.prop(sp, "LightRadius"))?;
-            }
-            let light = IsoLightSource {
-                x: sq.borrow().x,
-                y: sq.borrow().y,
-                z: sq.borrow().z,
-                r,
-                g,
-                b,
-                radius,
-                active: true,
-                hydro_powered: true,
-            };
-            if let ObjectKind::LightSwitch(sw) = &mut sq.borrow().objects[i].borrow_mut().kind {
-                sw.lights.push(light);
-            }
-        } else if let ObjectKind::LightSwitch(sw) = &mut sq.borrow().objects[i].borrow_mut().kind {
-            sw.light_room = true;
+        let pos = (sq.borrow().x, sq.borrow().y, sq.borrow().z);
+        let light = light_from_sprite(env.sprites, spr, pos)?;
+        if let ObjectKind::LightSwitch(sw) = &mut sq.borrow().objects[i].borrow_mut().kind {
+            sw.light_room = light.is_none();
+            sw.lights.extend(light);
         }
         obj_index = Some(i);
     } else if ty == t.curtainN || ty == t.curtainS || ty == t.curtainE || ty == t.curtainW {
@@ -567,7 +546,7 @@ pub fn do_tile_object_creation(
         }
     } else if container_is(m, spr, "barbecue")? || container_is(m, spr, "barbecuepropane")? {
         let mut obj = IsoObject::new(id, ObjectKind::Object, Some(spr));
-        let b = new_barbecue(env, spr, &mut obj)?;
+        let b = barbecue_from_sprite(env.sprites, env.rand, spr, &mut obj)?;
         obj.kind = ObjectKind::Barbecue(b);
         obj_index = Some(add_object(sq, env, obj, false));
     } else if container_is(m, spr, "fireplace")?
@@ -767,8 +746,13 @@ fn add_fireplace(
     spr: SpriteIdx,
 ) -> JavaResult<usize> {
     let mut obj = IsoObject::new(id, ObjectKind::Fireplace(Default::default()), Some(spr));
-    ctor_container(env.sprites, spr, &mut obj, "fireplace")?;
+    fireplace_from_sprite(env.sprites, spr, &mut obj)?;
     Ok(add_object(sq, env, obj, false))
+}
+
+/// What `new IsoFireplace(cell, sq, spr)` gives `obj` besides its class.
+pub fn fireplace_from_sprite(m: &IsoSpriteManager, spr: SpriteIdx, obj: &mut IsoObject) -> JavaResult<()> {
+    ctor_container(m, spr, obj, "fireplace")
 }
 
 /// The container `IsoBarbecue` / `IsoFireplace` constructors create when
@@ -794,12 +778,13 @@ fn ctor_container(
 }
 
 /// `new IsoBarbecue(cell, sq, spr)`.
-fn new_barbecue(
-    env: &mut ObjectEnv<'_>,
+pub fn barbecue_from_sprite(
+    sprites: &mut IsoSpriteManager,
+    rand: &mut dyn GameRand,
     spr: SpriteIdx,
     obj: &mut IsoObject,
 ) -> JavaResult<IsoBarbecue> {
-    ctor_container(env.sprites, spr, obj, "barbecue")?;
+    ctor_container(sprites, spr, obj, "barbecue")?;
     let mut b = IsoBarbecue {
         has_propane_tank: false,
         fuel_amount_minutes: 0,
@@ -807,13 +792,13 @@ fn new_barbecue(
         no_tank_sprite: None,
         ..Default::default()
     };
-    let m = &*env.sprites;
+    let m = &*sprites;
     let tank = |s: Option<SpriteIdx>| s.is_some_and(|s| m.has_prop(&m.sprites[s], "propaneTank"));
     if tank(Some(spr)) && tank(m.sprite_with_offset(spr, 8)?) {
         b.has_propane_tank = true;
-        b.fuel_amount_minutes = env.rand.next(1201);
+        b.fuel_amount_minutes = rand.next(1201);
         b.normal_sprite = Some(spr);
-        b.no_tank_sprite = env.sprites.sprite_with_offset(spr, 8)?;
+        b.no_tank_sprite = sprites.sprite_with_offset(spr, 8)?;
     } else if tank(Some(spr)) && tank(m.sprite_with_offset(spr, -8)?) {
         b.normal_sprite = m.sprite_with_offset(spr, -8)?;
         b.no_tank_sprite = Some(spr);
@@ -964,6 +949,46 @@ pub fn window_from_sprite(m: &mut IsoSpriteManager, spr: SpriteIdx, north: bool)
         glass_removed_sprite,
     })
 }
+/// A light switch or lamp of sprite `spr` as its constructor makes it, before
+/// its room says whether it is on. A sprite with a light of its own is a lamp;
+/// any other switches its room's lights.
+pub fn light_switch_from_sprite(m: &IsoSpriteManager, spr: SpriteIdx, room_id: i64) -> JavaResult<IsoLightSwitch> {
+    let sp = &m.sprites[spr];
+    let mut sw = IsoLightSwitch { room_id, ..Default::default() };
+    if m.has_prop(sp, "lightR") {
+        sw.can_be_modified = m.has_prop(sp, "IsMoveAble");
+        sw.primary_r = float(m.prop(sp, "lightR"))? / 255.0;
+        sw.primary_g = float(m.prop(sp, "lightG"))? / 255.0;
+        sw.primary_b = float(m.prop(sp, "lightB"))? / 255.0;
+    } else {
+        sw.light_room = true;
+    }
+    sw.street_light = m.has_prop(sp, "streetlight");
+    Ok(sw)
+}
+
+/// `addLightSourceFromSprite()`: the light of a lamp's sprite, at `pos`.
+pub fn light_from_sprite(m: &IsoSpriteManager, spr: SpriteIdx, pos: (i32, i32, i32)) -> JavaResult<Option<IsoLightSource>> {
+    let sp = &m.sprites[spr];
+    if !m.has_prop(sp, "lightR") {
+        return Ok(None);
+    }
+    let radius = match m.prop(sp, "LightRadius") {
+        Some(v) => Some(int(Some(v))?).filter(|&v| v > 0),
+        None => None,
+    };
+    Ok(Some(IsoLightSource {
+        x: pos.0,
+        y: pos.1,
+        z: pos.2,
+        r: float(m.prop(sp, "lightR"))? / 255.0,
+        g: float(m.prop(sp, "lightG"))? / 255.0,
+        b: float(m.prop(sp, "lightB"))? / 255.0,
+        radius: radius.unwrap_or(10),
+        active: true,
+        hydro_powered: true,
+    }))
+}
 
 /// `new IsoLightSwitch(cell, sq, spr, roomId)`.
 fn new_light_switch(
@@ -973,31 +998,7 @@ fn new_light_switch(
     spr: SpriteIdx,
     room_id: i64,
 ) -> JavaResult<IsoLightSwitch> {
-    let m = &*env.sprites;
-    let sp = &m.sprites[spr];
-    let mut sw = IsoLightSwitch {
-        activated: false,
-        light_room: false,
-        room_id,
-        street_light: false,
-        can_be_modified: false,
-        primary_r: 1.0,
-        primary_g: 1.0,
-        primary_b: 1.0,
-        lights: Vec::new(),
-        ..Default::default()
-    };
-    if m.has_prop(sp, "lightR") {
-        if m.has_prop(sp, "IsMoveAble") {
-            sw.can_be_modified = true;
-        }
-        sw.primary_r = float(m.prop(sp, "lightR"))? / 255.0;
-        sw.primary_g = float(m.prop(sp, "lightG"))? / 255.0;
-        sw.primary_b = float(m.prop(sp, "lightB"))? / 255.0;
-    } else {
-        sw.light_room = true;
-    }
-    sw.street_light = m.has_prop(sp, "streetlight");
+    let mut sw = light_switch_from_sprite(env.sprites, spr, room_id)?;
     let room = sq.borrow().room_def(meta);
     match room {
         Some(room) if sw.light_room => {

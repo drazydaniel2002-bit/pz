@@ -4,6 +4,9 @@ use crate::bind_scripts::{handle_arg, ScriptHandle};
 use pz_entity::factory::{create_from_script, EntityKind, FactoryInput, FactoryRng};
 use pz_entity::{ComponentType, RuntimeEntryView};
 use pz_scripts::objects::entity::GameEntityScript;
+use pz_kahlua::NativeCall;
+use pz_scripts::ScriptType;
+use pz_world::objects::ObjectSprite;
 
 struct StandardRandom;
 impl FactoryRng for StandardRandom {
@@ -20,6 +23,124 @@ fn create(obj: &IsoObjectRef, handle: ScriptHandle) -> LuaResult<()> {
         .root
         .downcast::<GameEntityScript>()
         .ok_or_else(|| unsupported("non-map entity script"))?;
+    create_with(obj, script)
+}
+
+/// `CreateIsoEntityFromCellLoading(object)`: what the map's own furniture
+/// carries by its sprite's entity script (the water of a well or a dispenser,
+/// what a workbench can do). Nothing when it already has it.
+pub fn create_from_sprite(obj: &IsoObjectRef) -> LuaResult<()> {
+    let Some(script) = script_of_sprite(obj)? else { return Ok(()) };
+    create_with(obj, script)
+}
+
+/// The same for a piece of the map as it loads, only when it holds or does
+/// something: thousands of gravel floors and walls only say how to build one.
+pub fn furnish_map_object(obj: &IsoObjectRef) -> LuaResult<()> {
+    let Some(script) = script_of_sprite(obj)? else { return Ok(()) };
+    let does_something = script
+        .try_borrow()
+        .map_err(|_| borrowed("GameEntityScript"))?
+        .component_scripts()
+        .iter()
+        .any(|part| {
+            !matches!(
+                part.component_type(),
+                ComponentType::SpriteConfig
+                    | ComponentType::CraftRecipe
+                    | ComponentType::UiConfig
+                    | ComponentType::SpriteOverlayConfig
+                    | ComponentType::WallCoveringConfig
+                    | ComponentType::Script
+            )
+        });
+    if does_something { create_with(obj, script) } else { Ok(()) }
+}
+
+/// The entity script of an object's sprite, while it has no components.
+fn script_of_sprite(obj: &IsoObjectRef) -> LuaResult<Option<Rc<RefCell<GameEntityScript>>>> {
+    let name = {
+        let body = obj.try_borrow().map_err(|_| borrowed("map entity"))?;
+        if !body.components.is_empty() {
+            return Ok(None);
+        }
+        let manager = crate::bind_sprites::manager()?;
+        let sprites = manager.try_borrow().map_err(|_| borrowed("map sprites"))?;
+        let ObjectSprite::Tile(tile) = &body.sprite else { return Ok(None) };
+        let sprite = &sprites.sprites[*tile];
+        if !sprite.properties.has(sprites.tables.flag.EntityScript) {
+            return Ok(None);
+        }
+        sprites.prop(sprite, "EntityScriptName").map(str::to_string)
+    };
+    let scripts = crate::bind_registry::shared_script_manager();
+    Ok(name.and_then(|name| scripts.get::<GameEntityScript>(ScriptType::Entity, &name)))
+}
+
+/// Whose components `TransferComponents` moves.
+enum Holder {
+    Object(IsoObjectRef),
+    Item(crate::bind_items::ItemRef),
+}
+impl Holder {
+    fn of(c: &NativeCall<'_>, i: usize) -> LuaResult<Option<Holder>> {
+        let v = c.arg(i);
+        if v.is_nil() {
+            return Ok(None);
+        }
+        Ok(Some(match object_from_value(&v) {
+            Some(o) => Holder::Object(o.object.clone()),
+            None => Holder::Item(crate::bind_items::item_arg(c, i)?),
+        }))
+    }
+    fn owner(&self) -> EntityOwner {
+        match self {
+            Holder::Object(o) => EntityOwner::from_ref(o),
+            Holder::Item(i) => EntityOwner::from_ref(i),
+        }
+    }
+    fn with<R>(&self, f: impl FnOnce(&mut pz_inventory::item_components::ItemComponents) -> R) -> LuaResult<R> {
+        Ok(match self {
+            Holder::Object(o) => {
+                let mut body = o.try_borrow_mut().map_err(|_| borrowed("IsoObject"))?;
+                let r = f(&mut body.components);
+                body.has_components = !body.components.is_empty();
+                r
+            }
+            Holder::Item(i) => f(&mut i.try_borrow_mut().map_err(|_| borrowed("InventoryItem"))?.components),
+        })
+    }
+}
+
+/// `TransferComponents(from, to)`: what a piece of furniture holds goes with
+/// it when it is picked up, and back when it is put down. An item only takes
+/// the liquid; the rest of the furniture is made again from its sprite.
+fn transfer(from: &Holder, to: &Holder) -> LuaResult<()> {
+    let liquid = ComponentType::FluidContainer;
+    let moved = from.with(|own| own.runtime_mut().remove_type_unordered(liquid))?.map_err(runtime_error)?;
+    let Some(moved) = moved else { return Ok(()) };
+    if let Holder::Object(object) = to {
+        create_from_sprite(object)?;
+    }
+    let mut retired = pz_entity::RetiredComponents::new();
+    let old = to.with(|own| own.runtime_mut().remove_type_unordered(liquid))?.map_err(runtime_error)?;
+    if let Some(old) = old {
+        retired.push_component(old);
+    }
+    {
+        let mut body = moved.try_borrow_mut().map_err(|_| borrowed("FluidContainer"))?;
+        drop(body.replace_owner(Some(&to.owner())));
+    }
+    to.with(|own| {
+        own.mark_bound();
+        own.runtime_mut().push_ref_if_absent(moved)
+    })?
+    .map_err(|e| runtime_error(e.error))?;
+    pz_inventory::component_host::retire_components(retired);
+    Ok(())
+}
+
+fn create_with(obj: &IsoObjectRef, script: Rc<RefCell<GameEntityScript>>) -> LuaResult<()> {
     let entity = script
         .try_borrow()
         .map_err(|_| borrowed("GameEntityScript"))?;
@@ -56,6 +177,12 @@ fn create(obj: &IsoObjectRef, handle: ScriptHandle) -> LuaResult<()> {
                 | ComponentType::ContextMenuConfig
                 | ComponentType::CraftRecipe
                 | ComponentType::UiConfig
+                | ComponentType::CraftBench
+                | ComponentType::CraftBenchSounds
+                | ComponentType::SpriteOverlayConfig
+                | ComponentType::WallCoveringConfig
+                | ComponentType::Resources
+                | ComponentType::DryingCraftLogic
         ) {
             return Err(unsupported(format!(
                 "map factory lifecycle for {:?}",
@@ -132,6 +259,29 @@ pub(super) fn register(thread: &mut Thread) {
         create(&object.object, script)?;
         Ok(0)
     });
+    class.static_fn("CreateIsoEntityFromCellLoading", |c| {
+        let target = c.arg(0);
+        let object = object_from_value(&target).ok_or_else(|| unsupported("expected IsoObject"))?;
+        create_from_sprite(&object.object)?;
+        Ok(0)
+    });
+    class.static_fn("TransferComponents", |c| {
+        if let (Some(from), Some(to)) = (Holder::of(c, 0)?, Holder::of(c, 1)?) {
+            transfer(&from, &to)?;
+        }
+        Ok(0)
+    });
+    let item = crate::expose::expose_class(thread, "zombie.inventory.InventoryItem", None);
+    item.method("hasComponents", |c| {
+        let item = crate::bind_items::item_arg(c, 0)?;
+        let any = !item.try_borrow().map_err(|_| borrowed("InventoryItem"))?.components.is_empty();
+        Ok(c.push(any))
+    });
+    let object = crate::expose::expose_class(thread, ISO_OBJECT, None);
+    object.method("hasComponents", |c| {
+        let any = !receiver_object(c)?.try_borrow().map_err(|_| borrowed("IsoObject"))?.components.is_empty();
+        Ok(c.push(any))
+    });
 }
 
 /// The chunk archive retains component blocks until their object has a
@@ -158,6 +308,10 @@ pub fn restore_components(
                         | ComponentType::ContextMenuConfig
                         | ComponentType::CraftRecipe
                         | ComponentType::UiConfig
+                        | ComponentType::CraftBench
+                        | ComponentType::CraftBenchSounds
+                        | ComponentType::SpriteOverlayConfig
+                        | ComponentType::WallCoveringConfig
                         | ComponentType::Script
                 )
                 .then_some(kind)

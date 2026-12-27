@@ -45,13 +45,11 @@ fn the_constructor_reads_the_view_settings_from_the_player_mod_data() {
 }
 
 #[test]
-fn the_constructor_needs_a_player_and_no_craft_bench() {
+fn the_constructor_needs_a_player() {
     let _collection = pz_kahlua::gc::defer_collection();
     let mut t = thread_with_player();
     let err = run(&mut t, "return HandcraftLogic.new(nil, nil, nil)").unwrap_err();
     assert!(err.contains("NullPointerException"), "{err}");
-    let err = run(&mut t, "return HandcraftLogic.new(player, {}, nil)").unwrap_err();
-    assert!(err.contains("CraftBench"), "{err}");
     let err = run(&mut t, "return HandcraftLogic.new(player, nil, nil):getSourceResources()").unwrap_err();
     assert!(err.contains("HandcraftLogic.getSourceResources"), "{err}");
 }

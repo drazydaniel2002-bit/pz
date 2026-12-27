@@ -205,6 +205,8 @@ struct State {
     player: Value,
     character: LuaGameCharacterRef,
     iso_object: Value,
+    /// The work bench whose window this is, or nil.
+    craft_bench: Value,
     /// `events`: the registered names, each with its listeners.
     events: Vec<(&'static str, Vec<Handler>)>,
     manual_select_inputs: bool,
@@ -794,7 +796,7 @@ fn set_initial_expanded_states(st: &State, cheat: bool, parent: Option<&Rc<Node>
 }
 
 /// `new HandcraftLogic(player, craftBench, isoObject)` and `new
-/// BuildLogic(…)`. What a craft bench holds of its own is not looked at.
+/// BuildLogic(…)`.
 fn construct(
     c: &mut NativeCall<'_>,
     sm: &Rc<ScriptManager>,
@@ -816,6 +818,7 @@ fn construct(
         player: player.clone(),
         character,
         iso_object: c.arg(2),
+        craft_bench: c.arg(1),
         events: EVENTS.iter().map(|&name| (name, Vec::new())).collect(),
         manual_select_inputs: false,
         show_manual_select_inputs: false,
@@ -940,7 +943,8 @@ fn methods(b: &ClassBuilder) {
     b.method("hasRequiredWorkstation", |c| {
         let Some(recipe) = state(&logic(c)?).borrow().recipe.clone() else { return Ok(c.push(true)) };
         let recipe = recipe.downcast::<CraftRecipe>().ok_or_else(class_cast)?;
-        let v = !recipe.borrow().requires_specific_workstation();
+        let bench = state(&logic(c)?).borrow().craft_bench.clone();
+        let v = !recipe.borrow().requires_specific_workstation() || crate::bind_loose_ends::bench_makes(&bench, &recipe.borrow())?;
         Ok(c.push(v))
     });
 
@@ -948,10 +952,9 @@ fn methods(b: &ClassBuilder) {
         let v = state(&logic(c)?).borrow().player.clone();
         Ok(c.push(v))
     });
-    // `craftBench` is always null here (see `construct`).
     b.method("getCraftBench", |c| {
-        logic(c)?;
-        Ok(c.push(Value::Nil))
+        let v = state(&logic(c)?).borrow().craft_bench.clone();
+        Ok(c.push(v))
     });
     b.method("getIsoObject", |c| {
         let v = state(&logic(c)?).borrow().iso_object.clone();

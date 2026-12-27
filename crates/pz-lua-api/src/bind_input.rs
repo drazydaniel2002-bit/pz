@@ -369,6 +369,7 @@ pub fn mouse_last_activity() -> i64 {
 }
 
 fn game_keyboard_update(mgr: &mut LuaManager) {
+    let held = with_input(|i| i.take_keys());
     let c = KEYBOARD_SIZE;
     GK.with(|g| {
         let mut g = g.borrow_mut();
@@ -381,7 +382,7 @@ fn game_keyboard_update(mgr: &mut LuaManager) {
     let text_entry = doing_text_entry();
     let no_events = GK.with(|g| g.borrow().no_events_while_loading);
     for n in 1..c {
-        let now = keyboard_is_key_down(n as i32);
+        let now = held[n] && keys::class(n as i32) != KeyClass::Unmapped;
         let (down, last) = GK.with(|g| {
             let mut g = g.borrow_mut();
             let prev = g.down.as_ref().unwrap()[n];
@@ -430,7 +431,7 @@ fn game_keyboard_update(mgr: &mut LuaManager) {
 
 fn mouse_update(seconds: f32) {
     let (mut cx, mut cy, wheel, mut buttons, look) =
-        with_input(|i| (i.cursor_x, i.cursor_y, i.take_wheel(), i.buttons_down, i.mouse_look));
+        with_input(|i| (i.cursor_x, i.cursor_y, i.take_wheel(), i.take_buttons(), i.mouse_look));
     // Port extension: while the 3D view's mouse-look holds the cursor, the
     // mouse is where the view's crosshair meets the world, in isometric
     // screen pixels, so world picking and context menus act on it. UI

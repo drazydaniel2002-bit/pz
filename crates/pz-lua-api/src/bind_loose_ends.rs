@@ -20,6 +20,10 @@ use std::any::Any;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+mod benches;
+mod map_things;
+pub(crate) use benches::{bench_makes, part_value};
+
 const OBJECT: &str = "zombie.iso.IsoObject";
 const SQUARE: &str = "zombie.iso.IsoGridSquare";
 
@@ -446,8 +450,8 @@ fn entities(t: &mut Thread) {
         Ok(c.push(v))
     });
     b.method("getEntityUiStyle", |c| {
-        let v = on(c, |u| u.style.as_deref().map_or(Value::Nil, Value::str))?;
-        Ok(c.push(v))
+        let (skin, style) = on(c, |u| (u.skin.clone(), u.style.clone()))?;
+        Ok(c.push(crate::bind_xui::entity_style_named(skin.as_deref(), style.as_deref())))
     });
     b.method("getSkinOrDefault", |c| {
         let name = on(c, |u| u.skin.clone())?;
@@ -577,5 +581,7 @@ pub(crate) fn register(t: &mut Thread) {
     water(t);
     carried(t);
     entities(t);
+    benches::register(t);
+    map_things::register(t);
     others(t);
 }

@@ -772,6 +772,16 @@ pub fn register_zone(thread: &mut Thread) {
     field(&b, "getWidth", |z| z.w.into());
     field(&b, "getHeight", |z| z.h.into());
     field(&b, "getTotalArea", |z| f64::from(z.total_area()).into());
+    b.method("setHaveConstruction", |c| {
+        let id = zone_of(c)?;
+        let v = crate::expose::bool_arg(c, 1);
+        with_world_state_cell(|w| {
+            if let Some(g) = w.borrow_mut().meta_grid.as_mut() {
+                g.zone_mut(id).have_construction = v;
+            }
+        });
+        Ok(0)
+    });
     // `pickRandomLocation(location)`: that location, moved to some square of
     // the zone; nil if the zone has none.
     get(&b, "pickRandomLocation", |c| {

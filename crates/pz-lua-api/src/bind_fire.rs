@@ -44,7 +44,7 @@ pub fn install_fire_manager(mgr: Option<Rc<RefCell<IsoFireManager>>>) {
     });
 }
 
-struct LuaFireRand;
+pub(crate) struct LuaFireRand;
 impl GameRand for LuaFireRand {
     fn next(&mut self, max: i32) -> i32 {
         pz_core::random::next(max)

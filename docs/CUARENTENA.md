@@ -313,6 +313,55 @@ Y lo que se añadió en la misma versión:
 - **Más de 300 funciones de Lua que faltaban**, de objetos, casillas, personaje, cadáveres, sprites y vehículos. De cada una
   se sabe la forma por las listas públicas de la API; lo que hacen por dentro lo hemos escrito nosotros.
 
+## El mapa, la cámara, el sonido y las cosas del mundo (versión 16)
+
+Con la 15 se entraba al mapa, pero no se podía jugar. Lo que había detrás de cada queja:
+
+- **Se cerraba al entrar en un mundo normal**: la población del mapa pedía el mundo mientras otro lo tenía (`population.rs`).
+  También se cerraba al soltar un objeto con el mundo prestado y cuando un coche pasaba de un trozo del mapa a otro.
+- **El mapa era un bosque**: el tutorial cargaba los mapas normales y rellenaba lo demás con terreno generado. Ahora carga
+  los suyos (`doTutorial`). Los árboles salían de otoño en julio porque la partida no empezaba en la fecha de las opciones
+  (`iso_world.rs::apply_start`).
+- **Todo se movía al girar la cámara**: los modelos y los árboles se dibujaban alrededor del personaje y las casillas
+  desde la cámara desplazada. Ahora salen del mismo sitio (`pz-iso-render`, `ModelCamera`), y las marcas de movimiento que
+  usan DLSS y las imágenes generadas también.
+- **Al personaje le faltaban trozos**: su dibujo se comparaba en profundidad con el de antes (`ui_model.rs` la limpia).
+- **Andaba a saltos o no llegaba**: a quien sigue un camino, jugador o zombi, nadie le decía cuánto avanza su animación
+  (`do_deferred_movement`), y varios estados del jugador no existían (`states/everyday.rs`: tropezar, saltar una valla,
+  abrir una ventana, sentarse…).
+- **Solo sonaba distorsión**: la mezcla se cortaba a tope de volumen. Ahora hay compresor, limitador y ecualizador
+  (`pz-audio/src/dsp`, hechos por nosotros a partir de los parámetros públicos) y la mezcla va en su propio hilo con un
+  colchón, para que un tirón del juego no la corte. El registro dice qué música suena (`music:`) y cada tanto cuántas
+  voces hay y a qué volumen (`audio:`).
+- **La pantalla de carga se quedaba quieta**: quitar los comentarios de un guion costaba el cuadrado de su tamaño, y
+  `tileGeometry.txt` tiene 22 080. De 43 segundos a unos 10 desde que se abre el programa hasta estar en el mundo, con la
+  barra y las frases moviéndose (`pz-script-parser`, `pz-gpu/src/loading.rs`, `IsoWorld::prepare_renderer`).
+
+Y lo que antes no hacía nada:
+
+- **Menús del mundo** (`world_menu_logic/`), clic izquierdo sobre puertas, ventanas, luces y cajas, y los menús de los
+  objetos.
+- **Fabricar** (`bind_craft_recipe_manager/`) y **construir**: la ventana, el cursor con la pieza transparente
+  (`ghost_tiles.rs`), las piezas de varias casillas (`master_object.rs`) y los bancos de trabajo
+  (`bind_loose_ends/benches.rs`).
+- **Forrajear, el mapa con notas y calles** (las notas se guardan en `cuarentena_mapa.txt`, dentro de la partida),
+  cargadores de batería, lámparas, barriles y generadores.
+- **Más nombres de Lua**. A lo que sigue sin estar, `stand_ins.rs` contesta algo neutro y lo apunta una vez en el registro
+  (`Cuarentena: Lua ha llamado a X.y, que aun no esta hecho`): esa lista dice qué falta por hacer.
+
+### Probarlo sin el juego
+
+El servidor dedicado oficial de Project Zomboid se baja gratis y trae los mapas, los guiones y el Lua, pero no el arte ni
+el sonido. Con él en `local/` (que git no mira), `tools/arte_de_prueba.py` inventa el arte que falta: cuadros de color con
+el tamaño correcto. No es bonito, pero se juega entero.
+
+- `pz-client --headless-frames N --png x.png --new-game a1 --game-mode Apocalypse` juega sin ventana. `PZ_HEADLESS_MS` es
+  lo que dura cada fotograma, `PZ_HEADLESS_LUA` un guion que hace de jugador, `PZ_HEADLESS_INPUT` teclas y ratón, y
+  `PZ_HEADLESS_TRACE` apunta la posición. `PZ_HEADLESS_UPSCALE` y `PZ_HEADLESS_IMAGES` dibujan como con DLSS y con imágenes
+  generadas.
+- Con `Xvfb` y `xdotool` se prueba la ventana de verdad, desde el menú hasta el mundo.
+- El sonido real no se puede oír así: faltan los bancos.
+
 ## El launcher
 
 Vive en `launcher/`, con su propio `Cargo.toml`, y usa GPUI. No comparte código con el motor: lo arranca como otro
@@ -330,8 +379,12 @@ usa otro motor y `CUARENTENA_PAGINA` abre en otra página.
 
 ## Lo siguiente
 
-1. **Jugarlo en Windows con el juego instalado** y mandar `registros\ultimo.log` entero. Es lo que más falta: dirá qué se
-   rompe de verdad, cuántos fotogramas da y si DLSS se enciende.
-2. Arreglar lo que salga ahí, empezando por lo que impida jugar.
-3. El multijugador, las escaleras de mano de la 42.23 y las funciones de Lua que siguen sin estar (historias al azar,
-   refugios, el editor de escenas y las herramientas de depuración).
+1. **Jugarlo en Windows con el juego instalado** y mandar `registros\ultimo.log` entero: el arte y el sonido de verdad solo
+   están ahí.
+2. Arreglar lo que salga, empezando por lo que impida jugar.
+3. Arrastrar cadáveres, trampas y bombas, los secaderos (se construyen, pero no secan), los maniquíes vestidos y las
+   funciones que apunte `stand_ins.rs`.
+4. El multijugador, las escaleras de mano de la 42.23, las historias al azar, los refugios, el editor de escenas y las
+   herramientas de depuración.
+
+El equipo de referencia es uno de 4 núcleos y 4 hilos, 16 GB de DDR3 y gráficos integrados: ahí tiene que ir fluido.

@@ -125,6 +125,19 @@ pub fn query_recipes(sm: &ScriptManager, query: &str) -> LuaResult<Vec<ScriptRef
     Ok(out)
 }
 
+/// Whether the recipe is one that `query` finds.
+pub(crate) fn recipe_has_tag_of(recipe: &CraftRecipe, query: &str) -> LuaResult<bool> {
+    if query == "*" {
+        return Ok(true);
+    }
+    let (white, black) = read_tag_lists(query)?;
+    let (white, black) = (white.filter(|w| !w.is_empty()), black.filter(|b| !b.is_empty()));
+    let tags = recipe_tags(recipe);
+    Ok((white.is_some() || black.is_some())
+        && white.is_none_or(|w| !w.is_disjoint(&tags))
+        && black.is_none_or(|b| b.is_disjoint(&tags)))
+}
+
 /// `CraftRecipeManager.queryRecipes(CraftRecipeTag...)`: each tag's id
 /// followed by `;`.
 pub fn query_recipes_for_tags(sm: &ScriptManager, tags: &[&str]) -> LuaResult<Vec<ScriptRef>> {

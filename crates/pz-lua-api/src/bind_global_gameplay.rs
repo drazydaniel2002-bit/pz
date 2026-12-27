@@ -108,6 +108,41 @@ pub fn register(thread: &mut Thread) {
     // ---- World / character / item helpers ----------------------------------
 
     // `addXpNoMultiplier(player, perk, amount)` -> `player:getXp():AddXPNoMultiplier(perk, amount)`.
+    // `addXpMultiplier(player, perk, multiplier, minLevel, maxLevel)`: what
+    // a skill book leaves behind.
+    global(thread, "addXpMultiplier", |c| {
+        let player = c.arg(0);
+        let xp = crate::item_tooltip::chr::call_or(c.thread, &player, "getXp", &[], Value::Nil)?;
+        let args: Vec<Value> = (1..5).map(|i| c.arg(i)).collect();
+        crate::item_tooltip::chr::call_or(c.thread, &xp, "addXpMultiplier", &args, Value::Nil)?;
+        Ok(0)
+    });
+    // `Math`: Java's, for the few places where the game's Lua asks for it.
+    let math = crate::expose::expose_class(thread, "java.lang.Math", None);
+    type One = fn(f64) -> f64;
+    for (name, f) in [
+        ("ceil", f64::ceil as One),
+        ("floor", f64::floor),
+        ("round", |v| (v + 0.5).floor()),
+        ("abs", f64::abs),
+        ("sqrt", f64::sqrt),
+        ("sin", f64::sin),
+        ("cos", f64::cos),
+        ("toRadians", f64::to_radians),
+        ("toDegrees", f64::to_degrees),
+    ] {
+        math.static_fn(name, move |c| {
+            let v = f(c.arg(0).as_num().unwrap_or(0.0));
+            Ok(c.push(v))
+        });
+    }
+    type Two = fn(f64, f64) -> f64;
+    for (name, f) in [("min", f64::min as Two), ("max", f64::max), ("pow", f64::powf), ("atan2", f64::atan2)] {
+        math.static_fn(name, move |c| {
+            let v = f(c.arg(0).as_num().unwrap_or(0.0), c.arg(1).as_num().unwrap_or(0.0));
+            Ok(c.push(v))
+        });
+    }
     global(thread, "addXpNoMultiplier", |c| {
         let player = c.arg(0);
         let perk = c.arg(1);

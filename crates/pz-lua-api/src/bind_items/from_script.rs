@@ -70,7 +70,7 @@ pub(super) fn register(t: &mut Thread) {
         }
         let item = this(c)?;
         let mut item = item.borrow_mut();
-        (item.col.r, item.col.g, item.col.b, item.col.a) = (v[0], v[1], v[2], v[3]);
+        item.col = v;
         Ok(0)
     });
     // `getMediaType()`: of the tape or disc it holds; the others none.
@@ -109,13 +109,9 @@ pub(super) fn register(t: &mut Thread) {
     }
     k.method("setDirt", |c| {
         let (part, v) = (part_arg(c, 1), num_arg(c, 2) as f32);
-        let this = c.arg(0);
-        let kinds = c.thread.globals().get_str("BloodBodyPartType");
-        let visual = call_or(c.thread, &this, "getVisual", &[], Value::Nil)?;
-        let Value::Table(kinds) = kinds else { return Ok(0) };
-        let from = kinds.get_str("FromIndex");
-        let kind = c.thread.call1(&from, &[Value::from(part as i32)])?;
-        call_or(c.thread, &visual, "setDirt", &[kind, Value::from(f64::from(v))], Value::Nil)?;
+        if let Some(looks) = &mut this(c)?.borrow_mut().visual {
+            looks.set_dirt(part, v, super::deeds::PARTS);
+        }
         Ok(0)
     });
     // `removePatch(part)`: the hole it covered shows again.

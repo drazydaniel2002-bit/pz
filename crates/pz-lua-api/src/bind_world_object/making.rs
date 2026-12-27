@@ -51,6 +51,105 @@ fn tile_of(sprite: &ObjectSprite) -> LuaResult<usize> {
     }
 }
 
+/// A sprite argument that is a tile of the map.
+fn tile_arg(c: &NativeCall<'_>, i: usize) -> LuaResult<(ObjectSprite, Option<usize>)> {
+    let sprite = sprite_arg(c, i)?;
+    let tile = tile_of(&sprite).ok();
+    Ok((sprite, tile))
+}
+
+/// `new(cell, square, sprite)` of cookers, laundry, jukeboxes, hearths and
+/// lamps, and `IsoTree.new(square, sprite)`: what players put down again.
+fn appliances(t: &mut Thread) {
+    type Make = fn() -> ObjectKind;
+    let plain: [(&'static str, Make); 6] = [
+        ("zombie.iso.objects.IsoStove", || ObjectKind::Stove(Default::default())),
+        ("zombie.iso.objects.IsoClothingWasher", || ObjectKind::ClothingWasher(Default::default())),
+        ("zombie.iso.objects.IsoClothingDryer", || ObjectKind::ClothingDryer(Default::default())),
+        ("zombie.iso.objects.IsoCombinationWasherDryer", || ObjectKind::CombinationWasherDryer(Default::default())),
+        ("zombie.iso.objects.IsoStackedWasherDryer", || ObjectKind::StackedWasherDryer(Default::default())),
+        ("zombie.iso.objects.IsoJukebox", || ObjectKind::Jukebox),
+    ];
+    for (class, make) in plain {
+        let b = expose_class(t, class, Some(ISO_OBJECT));
+        b.static_fn("new", move |c| {
+            let sprite = sprite_arg(c, 2)?;
+            made(c, 1, make(), sprite)
+        });
+    }
+    let made_with = |c: &mut NativeCall<'_>, mut body: IsoObject, sprite: ObjectSprite| -> LuaResult<usize> {
+        let square = c.arg(1);
+        body.sprite = sprite;
+        if !square.is_nil() {
+            body.replace_square(Some(&get_square(&square)?.1), &mut pz_entity::RetiredComponents::new());
+        }
+        Ok(c.push(object_value(ObjectSlot::new(body).owner_slot())?))
+    };
+    let fault = |class: &'static str| move |e| LuaError::runtime(format!("{class}: {e}"));
+    let fireplace = expose_class(t, "zombie.iso.objects.IsoFireplace", Some(ISO_OBJECT));
+    fireplace.static_fn("new", move |c| {
+        let (sprite, tile) = tile_arg(c, 2)?;
+        let mut body = IsoObject::new(0, ObjectKind::Fireplace(Default::default()), None);
+        if let Some(tile) = tile {
+            let manager = crate::bind_sprites::manager()?;
+            let m = manager.try_borrow().map_err(|_| borrowed("IsoSpriteManager"))?;
+            pz_world::cell_loader::fireplace_from_sprite(&m, tile, &mut body).map_err(fault("IsoFireplace"))?;
+        }
+        made_with(c, body, sprite)
+    });
+    let barbecue = expose_class(t, "zombie.iso.objects.IsoBarbecue", Some(ISO_OBJECT));
+    barbecue.static_fn("new", move |c| {
+        let (sprite, tile) = tile_arg(c, 2)?;
+        let mut body = IsoObject::new(0, ObjectKind::Barbecue(Default::default()), None);
+        if let Some(tile) = tile {
+            let manager = crate::bind_sprites::manager()?;
+            let mut m = manager.try_borrow_mut().map_err(|_| borrowed("IsoSpriteManager"))?;
+            let made = pz_world::cell_loader::barbecue_from_sprite(&mut m, &mut crate::bind_fire::LuaFireRand, tile, &mut body);
+            body.kind = ObjectKind::Barbecue(made.map_err(fault("IsoBarbecue"))?);
+        }
+        made_with(c, body, sprite)
+    });
+    let lamp = expose_class(t, "zombie.iso.objects.IsoLightSwitch", Some(ISO_OBJECT));
+    lamp.static_fn("new", move |c| {
+        let (sprite, tile) = tile_arg(c, 2)?;
+        let room = c.arg(3).as_num().map_or(-1, |n| n as i64);
+        let mut switch = pz_world::objects::IsoLightSwitch::default();
+        if let Some(tile) = tile {
+            let manager = crate::bind_sprites::manager()?;
+            let m = manager.try_borrow().map_err(|_| borrowed("IsoSpriteManager"))?;
+            switch = pz_world::cell_loader::light_switch_from_sprite(&m, tile, room).map_err(fault("IsoLightSwitch"))?;
+        }
+        made(c, 1, ObjectKind::LightSwitch(switch), sprite)
+    });
+    lamp.method("addLightSourceFromSprite", move |c| {
+        let object = receiver_object(c)?;
+        let mut body = object.try_borrow_mut().map_err(|_| borrowed("IsoLightSwitch"))?;
+        let Some(pos) = body.square_slot().map(|sq| { let sq = sq.borrow(); (sq.x, sq.y, sq.z) }) else { return Ok(0) };
+        let Ok(tile) = tile_of(&body.sprite) else { return Ok(0) };
+        let manager = crate::bind_sprites::manager()?;
+        let m = manager.try_borrow().map_err(|_| borrowed("IsoSpriteManager"))?;
+        let light = pz_world::cell_loader::light_from_sprite(&m, tile, pos).map_err(fault("IsoLightSwitch"))?;
+        if let ObjectKind::LightSwitch(switch) = &mut body.kind {
+            switch.lights.extend(light);
+        }
+        Ok(0)
+    });
+    let tree = expose_class(t, "zombie.iso.objects.IsoTree", Some(ISO_OBJECT));
+    tree.static_fn("new", |c| {
+        let (sprite, tile) = tile_arg(c, 1)?;
+        let mut size = 4;
+        if let Some(tile) = tile {
+            let manager = crate::bind_sprites::manager()?;
+            let m = manager.try_borrow().map_err(|_| borrowed("IsoSpriteManager"))?;
+            size = m.prop(&m.sprites[tile], "tree").and_then(|v| v.parse().ok()).unwrap_or(size).clamp(1, 8);
+        }
+        // The table of logs per size belongs to the world; this is near it.
+        let log_yield = (size * 3 / 4).max(1);
+        let kind = pz_world::objects::IsoTree { size, log_yield, damage: ((log_yield - 1) * 80).max(40) };
+        made(c, 0, ObjectKind::Tree(kind), sprite)
+    });
+}
+
 fn constructors(t: &mut Thread) {
     let door = expose_class(t, DOOR, Some(ISO_OBJECT));
     // `IsoDoor.new(cell, square, sprite, north[, table])`.
@@ -109,6 +208,7 @@ fn constructors(t: &mut Thread) {
             made(c, 1, if tv { ObjectKind::Television(data) } else { ObjectKind::Radio(data) }, sprite)
         });
     }
+    appliances(t);
     let mannequin = expose_class(t, "zombie.iso.objects.IsoMannequin", Some(ISO_OBJECT));
     mannequin.static_fn("new", |c| {
         let sprite = sprite_arg(c, 2)?;

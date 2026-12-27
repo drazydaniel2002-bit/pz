@@ -129,6 +129,9 @@ pub struct WorldRender {
     cutaways: [Cutaways; MAX_PLAYERS],
     /// What each player's chunk textures were cut away as.
     drawn: [Drawn; MAX_PLAYERS],
+    /// The furniture between each player and the camera, see-through while
+    /// it hides them.
+    obscuring: [pz_iso_render::obscuring::Obscuring; MAX_PLAYERS],
     start: Instant,
     /// Tests: the time since `start`, not measured.
     #[cfg(test)]
@@ -318,6 +321,7 @@ impl WorldRender {
             fire_lights: pz_world_render::FireLightLinks::new(),
             caches: Default::default(),
             infos: RenderInfos::new(),
+            obscuring: Default::default(),
             cutaways: std::array::from_fn(|_| Cutaways::new()),
             drawn: Default::default(),
             start: Instant::now(),
@@ -1330,7 +1334,9 @@ impl WorldRender {
                 v.height as i32,
             )),
         };
-        let state = self.cutaways[p].update(&self.world, &player);
+        let mut state = self.cutaways[p].update(&self.world, &player);
+        let hiding = self.obscuring[p].update(&self.world, v.x, v.y, v.z);
+        state.obscuring = self.obscuring[p].clone();
         let cv = pz_iso_render::alpha::CutawayView {
             state: &state,
             world: &self.world,
@@ -1375,6 +1381,9 @@ impl WorldRender {
         self.winter[p] = winter;
         for (wx, wy, z) in self.drawn[p].outdated(&state) {
             self.caches[p].invalidate(wx, wy, z, dirty::CUTAWAYS);
+        }
+        for (x, y, z) in hiding {
+            self.caches[p].invalidate(x.div_euclid(8), y.div_euclid(8), z, dirty::OBSCURING);
         }
         let chunks = plan_chunks(&mut self.caches[p], &cam, size, &inputs, &mut cmds);
         for c in chunks.iter().filter(|c| c.dirty) {

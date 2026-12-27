@@ -64,6 +64,23 @@ fn restore_map_sprite(
     result
 }
 
+/// What furniture of the map carries by its sprite: the water of wells and
+/// dispensers, the work a bench can do. A piece that cannot have it stays
+/// plain furniture; it never stops the map from loading.
+fn furnish(object: &pz_world::IsoObjectRef, ctx: Option<&dyn pz_entity::EntityContext>) {
+    use pz_lua_api::bind_world_object::map_entity;
+    thread_local! {
+        static TOLD: std::cell::RefCell<std::collections::BTreeSet<String>> = const { std::cell::RefCell::new(std::collections::BTreeSet::new()) };
+    }
+    let done = map_entity::restore_components(object, ctx).and_then(|()| map_entity::furnish_map_object(object));
+    if let Err(e) = done {
+        let what = e.to_string();
+        if TOLD.with(|told| told.borrow_mut().insert(what.clone())) {
+            eprintln!("Cuarentena: mueble del mapa sin lo suyo: {what}");
+        }
+    }
+}
+
 impl IsoWorld {
     /// Drain prepared chunks before subsequent world observers. No arbitrary
     /// callback is invoked inside with_stream or the WORLD/sprite guards.
@@ -112,6 +129,7 @@ impl IsoWorld {
                             }
                             restore_map_sprite(&object, sprites, self.items.as_ref().map(|items| &items.dictionary.sprite_names))
                                 .map_err(|e| format!("restoring object sprite at {pos:?}: {e:?}"))?;
+                            furnish(&object, self.items.as_ref().and_then(|items| items.components.entity_context()));
                             {
                                 let mut regions = regions.borrow_mut();
                                 let mut sprites = sprites.borrow_mut();

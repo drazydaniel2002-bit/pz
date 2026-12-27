@@ -622,6 +622,11 @@ pub(crate) fn skin_named(name: Option<&str>) -> Value {
     skin_value(get_skin(name))
 }
 
+/// How the window of an entity looks, `style` of the skin `skin`.
+pub(crate) fn entity_style_named(skin: Option<&str>, style: Option<&str>) -> Value {
+    get_skin(skin).map_or(Value::Nil, |s| Value::Object(Rc::new(EntityStyleObj(s.entity_style(style)))))
+}
+
 fn skin_value(s: Option<Rc<Skin>>) -> Value {
     s.map_or(Value::Nil, |s| Value::Object(s))
 }

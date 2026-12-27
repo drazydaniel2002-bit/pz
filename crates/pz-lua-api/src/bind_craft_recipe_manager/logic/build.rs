@@ -114,6 +114,13 @@ pub(super) fn register(thread: &mut Thread, sm: &Rc<ScriptManager>, chars: &Rc<R
         Ok(c.push(v))
     });
     // The window's own logic is the one that builds.
+    // `getAllConsumedItems()`: what the thing to build is being made of.
+    b.method("getAllConsumedItems", |c| {
+        let this = c.arg(0);
+        let data = crate::item_tooltip::chr::call_or(c.thread, &this, "getRecipeData", &[], Value::Nil)?;
+        let v = crate::item_tooltip::chr::call_or(c.thread, &data, "getAllConsumedItems", &[], Value::Nil)?;
+        Ok(c.push(v))
+    });
     b.method("getRecipeDataInProgress", |c| {
         let o = logic(c)?;
         Ok(c.push(Value::Object(Rc::new(RecipeDataObject(o)))))

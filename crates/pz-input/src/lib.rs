@@ -164,6 +164,33 @@ pub enum WindowRequest {
     SetMouseLook(bool),
 }
 
+/// What the game was last told about a set of keys or buttons.
+#[derive(Debug)]
+struct Told<const N: usize> {
+    state: [bool; N],
+    /// Pressed or released since then.
+    changed: [bool; N],
+}
+
+impl<const N: usize> Default for Told<N> {
+    fn default() -> Self {
+        Told { state: [false; N], changed: [false; N] }
+    }
+}
+
+impl<const N: usize> Told<N> {
+    /// The state to tell for this frame. One that changed and is back where
+    /// it was (a click shorter than a frame) is told as changed for one
+    /// frame, so that a slow frame doesn't lose it.
+    fn take(&mut self, down: &[bool; N]) -> [bool; N] {
+        for i in 0..N {
+            let missed = std::mem::take(&mut self.changed[i]) && down[i] == self.state[i];
+            self.state[i] = down[i] != missed;
+        }
+        self.state
+    }
+}
+
 /// Everything GLFW would report.
 #[derive(Debug)]
 pub struct InputState {
@@ -179,6 +206,10 @@ pub struct InputState {
     pub cursor_y: f64,
     /// `glfwGetMouseButton`.
     pub buttons_down: [bool; MOUSE_BUTTONS],
+    /// What the game was last told about each key and button, and whether it
+    /// changed since: see [`InputState::take_keys`].
+    keys_told: Told<KEYBOARD_SIZE>,
+    buttons_told: Told<MOUSE_BUTTONS>,
     /// `Mouse.scrollypos`: accumulated vertical scroll in lines.
     pub scroll_y: f64,
     pub focused: bool,
@@ -205,6 +236,8 @@ impl Default for InputState {
             cursor_x: 0.0,
             cursor_y: 0.0,
             buttons_down: [false; MOUSE_BUTTONS],
+            keys_told: Told::default(),
+            buttons_told: Told::default(),
             scroll_y: 0.0,
             focused: true,
             mouse_motion: (0.0, 0.0),
@@ -226,6 +259,7 @@ impl InputState {
     /// A GLFW key callback: press = 1, release = 0, repeat = 2.
     pub fn key(&mut self, lwjgl: i32, status: i32) {
         if let Some(d) = usize::try_from(lwjgl).ok().and_then(|k| self.keys_down.get_mut(k)) {
+            self.keys_told.changed[lwjgl as usize] |= *d != (status != 0);
             *d = status != 0;
         }
         let (repeat, nanos) = (self.repeat_events, self.nanos());
@@ -245,8 +279,20 @@ impl InputState {
 
     pub fn mouse_button(&mut self, button: usize, pressed: bool) {
         if let Some(b) = self.buttons_down.get_mut(button) {
+            self.buttons_told.changed[button] |= *b != pressed;
             *b = pressed;
         }
+    }
+
+    /// The keys held, for the game's one reading of a frame. A key pressed and
+    /// released since the last reading is held for this one.
+    pub fn take_keys(&mut self) -> [bool; KEYBOARD_SIZE] {
+        self.keys_told.take(&self.keys_down)
+    }
+
+    /// The mouse buttons held, as [`InputState::take_keys`].
+    pub fn take_buttons(&mut self) -> [bool; MOUSE_BUTTONS] {
+        self.buttons_told.take(&self.buttons_down)
     }
 
     /// A GLFW scroll callback (vertical offset in lines).
@@ -267,6 +313,8 @@ impl InputState {
         if !focused {
             self.keys_down = [false; KEYBOARD_SIZE];
             self.buttons_down = [false; MOUSE_BUTTONS];
+            self.keys_told.changed = [false; KEYBOARD_SIZE];
+            self.buttons_told.changed = [false; MOUSE_BUTTONS];
         }
     }
 
@@ -384,6 +432,29 @@ mod tests {
         }
         assert_eq!(seen.last(), Some(&39));
         assert!(seen.len() < MAX_EVENTS);
+    }
+
+    /// A click shorter than a frame is told for one frame, and so is letting
+    /// go and pressing again within one.
+    #[test]
+    fn a_short_click_is_not_lost() {
+        let mut s = InputState::default();
+        s.mouse_button(0, true);
+        s.mouse_button(0, false);
+        s.key(30, 1);
+        s.key(30, 0);
+        assert!(s.take_buttons()[0] && s.take_keys()[30]);
+        assert!(!s.take_buttons()[0] && !s.take_keys()[30]);
+        s.mouse_button(0, true);
+        assert!(s.take_buttons()[0]);
+        s.mouse_button(0, false);
+        s.mouse_button(0, true);
+        assert!(!s.take_buttons()[0]);
+        assert!(s.take_buttons()[0] && s.take_buttons()[0]);
+        s.mouse_button(0, false);
+        s.mouse_button(0, true);
+        s.focus(false);
+        assert!(!s.take_buttons()[0]);
     }
 
     #[test]

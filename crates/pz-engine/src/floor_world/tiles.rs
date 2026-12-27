@@ -307,9 +307,6 @@ fn remove_tiles(
         }
         let (index, removed) = get_service()?
             .with_tile_env(|env, geometry| {
-                if pending.actual_index.is_some() {
-                    super::tile_hooks::check_tile_resources(&part, env.sprites)?;
-                }
                 let result = env.detach_removing_tile(pending)?;
                 geometry.notify(env.cell, env.meta, env.sprites, r.pos);
                 Ok(result)

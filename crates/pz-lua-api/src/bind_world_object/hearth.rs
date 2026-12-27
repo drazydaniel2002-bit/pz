@@ -4,53 +4,7 @@
 //! `ISBBQRemovePropaneTank`, `ISFireplaceAddFuel`, `ISFireplaceExtinguish`).
 
 use super::*;
-use crate::bind_world::square_coords;
-use crate::expose::{bool_arg, expose_class, int_arg, str_arg};
-use pz_kahlua::NativeCall;
-use pz_world::objects::{IsoBarbecue, IsoFireplace, SpriteName};
-use pz_world::ObjectSlot;
-
-fn new_fireplace(c: &mut NativeCall<'_>) -> LuaResult<usize> {
-    // IsoFireplace.new(cell, square, sprite)
-    let sq_val = c.arg(1);
-    let coords = square_coords(&sq_val);
-    let sprite = match c.arg(2) {
-        Value::Str(s) => Some(s.to_string()),
-        _ => str_arg(c, 2).map(|s| s.to_string()),
-    };
-    let mut body = IsoObject::new(0, ObjectKind::Fireplace(IsoFireplace::default()), None);
-    if let Some(name) = sprite {
-        body.sprite = construction::named_sprite(&name)?;
-        body.sprite_name = Some(SpriteName::Str(name));
-    }
-    let slot = ObjectSlot::new(body);
-    let val = object_value(slot.owner_slot())?;
-    if let Some((x, y, z)) = coords {
-        remember_square(&val, [x, y, z]);
-    }
-    Ok(c.push(val))
-}
-
-fn new_barbecue(c: &mut NativeCall<'_>) -> LuaResult<usize> {
-    // IsoBarbecue.new(cell, square, sprite)
-    let sq_val = c.arg(1);
-    let coords = square_coords(&sq_val);
-    let sprite = match c.arg(2) {
-        Value::Str(s) => Some(s.to_string()),
-        _ => str_arg(c, 2).map(|s| s.to_string()),
-    };
-    let mut body = IsoObject::new(0, ObjectKind::Barbecue(IsoBarbecue::default()), None);
-    if let Some(name) = sprite {
-        body.sprite = construction::named_sprite(&name)?;
-        body.sprite_name = Some(SpriteName::Str(name));
-    }
-    let slot = ObjectSlot::new(body);
-    let val = object_value(slot.owner_slot())?;
-    if let Some((x, y, z)) = coords {
-        remember_square(&val, [x, y, z]);
-    }
-    Ok(c.push(val))
-}
+use crate::expose::{bool_arg, expose_class, int_arg};
 
 fn register_common_hearth(class: &crate::expose::ClassBuilder) {
     class.method("getFuelAmount", |c| {
@@ -215,11 +169,9 @@ fn register_common_hearth(class: &crate::expose::ClassBuilder) {
 
 pub(super) fn register(thread: &mut Thread) {
     let fp = expose_class(thread, ISO_FIREPLACE, Some(ISO_OBJECT));
-    fp.static_fn("new", new_fireplace);
     register_common_hearth(&fp);
 
     let bbq = expose_class(thread, ISO_BARBECUE, Some(ISO_OBJECT));
-    bbq.static_fn("new", new_barbecue);
     register_common_hearth(&bbq);
 
     bbq.method("setPropaneTank", |c| {

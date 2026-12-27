@@ -162,7 +162,6 @@ fn light_switches(t: &mut Thread) {
         let item = call_or(c.thread, &inventory, "AddItem", &[kind], Value::Nil)?;
         Ok(c.push(item))
     });
-    b.method("addLightSourceFromSprite", |_| Ok(0));
 }
 
 fn places(t: &mut Thread) {

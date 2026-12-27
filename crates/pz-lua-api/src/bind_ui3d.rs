@@ -358,6 +358,22 @@ fn worn_item_visual(v: &Value) -> Option<ItemVisual> {
     Some(vis)
 }
 
+/// How a character of the world looks now, for its portrait: the original
+/// draws the character itself. The windows that show one set it again when
+/// its clothes change.
+fn visual_of_character(chr: &Value) -> Option<ModelVisual> {
+    let Value::Object(o) = chr else { return None };
+    let chr = o.as_any().downcast_ref::<crate::bind_character_sim::CharacterObject>()?.0.try_borrow().ok()?;
+    let zombie = chr.is_zombie();
+    let items = if zombie {
+        chr.zombie.item_visuals.clone()
+    } else {
+        let worn = chr.items.worn_ids().into_iter().filter_map(|id| chr.items.item(id));
+        worn.filter_map(|item| worn_item_visual(&crate::bind_items::item_value(&item))).collect()
+    };
+    Some(ModelVisual { human: chr.human_visual.clone()?, items, female: chr.is_female(), zombie, skeleton: false })
+}
+
 /// `AnimatedModel` as its visual's owner (`IHumanVisual`).
 struct ModelOwner {
     female: bool,
@@ -508,9 +524,13 @@ pub fn register(thread: &mut Thread) {
     });
     b.method("setCharacter", |c| {
         let ch = c.arg(1);
+        let looks = visual_of_character(&ch);
         model(c, |m| {
             m.outfit_name = None;
-            m.visual = None;
+            if let Some(v) = &looks {
+                (m.female, m.zombie) = (v.female, v.zombie);
+            }
+            m.visual = looks;
             if !ch.is_nil() {
                 m.character = Some(ch);
                 m.model_serial += 1;

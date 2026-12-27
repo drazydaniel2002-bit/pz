@@ -6,8 +6,7 @@
 
 use pz_kahlua::{LuaError, LuaResult, NativeCall, Thread, Value};
 use pz_world::objects::{
-    DryerLogic, IsoCarBatteryCharger, IsoLightSwitch, IsoObject, IsoStove, IsoTrap, IsoTree,
-    ObjectKind, WasherDryer, WasherLogic,
+    IsoCarBatteryCharger, IsoLightSwitch, IsoObject, IsoStove, IsoTrap, IsoTree, ObjectKind,
 };
 
 use super::*;
@@ -123,15 +122,6 @@ fn stove_is_microwave(obj: &IsoObject) -> bool {
 
 fn register_stove(t: &mut Thread) {
     let b = expose_class(t, ISO_STOVE, Some(ISO_OBJECT));
-    b.static_fn("new", |c| {
-        let mut body = IsoObject::new(0, ObjectKind::Stove(IsoStove::default()), None);
-        if c.nargs() >= 2 {
-            if let Ok((_, sq)) = construction::get_square(&c.arg(1)) {
-                body.replace_square(Some(&sq), &mut pz_entity::RetiredComponents::new());
-            }
-        }
-        Ok(c.push(object_value(pz_world::ObjectSlot::new(body).owner_slot())?))
-    });
     b.method("getObjectName", |c| Ok(c.push(Value::str("Stove"))));
     b.method("getActivatableType", |c| Ok(c.push(Value::str("stove"))));
     b.method("Activated", |c| Ok(c.push(Value::Bool(with_stove(c, |_, s| s.activated)?))));
@@ -215,33 +205,6 @@ fn register_stove(t: &mut Thread) {
 
 fn register_light_switch(t: &mut Thread) {
     let b = expose_class(t, ISO_LIGHT_SWITCH, Some(ISO_OBJECT));
-    b.static_fn("new", |c| {
-        let ls = IsoLightSwitch {
-            activated: false,
-            light_room: false,
-            room_id: -1,
-            street_light: false,
-            can_be_modified: false,
-            primary_r: 1.0,
-            primary_g: 1.0,
-            primary_b: 1.0,
-            lights: Vec::new(),
-            use_battery: false,
-            has_battery: false,
-            bulb_item: Some("Base.LightBulb".to_string()),
-            power: 0.002,
-            delta: 0.0,
-            last_minute_stamp: -1,
-            bulb_burn_minutes: -1,
-        };
-        let mut body = IsoObject::new(0, ObjectKind::LightSwitch(ls), None);
-        if c.nargs() >= 2 {
-            if let Ok((_, sq)) = construction::get_square(&c.arg(1)) {
-                body.replace_square(Some(&sq), &mut pz_entity::RetiredComponents::new());
-            }
-        }
-        Ok(c.push(object_value(pz_world::ObjectSlot::new(body).owner_slot())?))
-    });
     b.method("getObjectName", |c| Ok(c.push(Value::str("LightSwitch"))));
     b.method("isActivated", |c| {
         Ok(c.push(Value::Bool(with_light(c, |ls| ls.activated)?)))
@@ -601,15 +564,6 @@ fn register_trap(t: &mut Thread) {
 fn register_laundry(t: &mut Thread) {
     // IsoClothingWasher
     let w = expose_class(t, ISO_CLOTHING_WASHER, Some(ISO_OBJECT));
-    w.static_fn("new", |c| {
-        let mut body = IsoObject::new(0, ObjectKind::ClothingWasher(WasherLogic::default()), None);
-        if c.nargs() >= 2 {
-            if let Ok((_, sq)) = construction::get_square(&c.arg(1)) {
-                body.replace_square(Some(&sq), &mut pz_entity::RetiredComponents::new());
-            }
-        }
-        Ok(c.push(object_value(pz_world::ObjectSlot::new(body).owner_slot())?))
-    });
     w.method("getObjectName", |c| Ok(c.push(Value::str("ClothingWasher"))));
     w.method("isActivated", |c| {
         let obj = receiver_object(c)?;
@@ -631,15 +585,6 @@ fn register_laundry(t: &mut Thread) {
 
     // IsoClothingDryer
     let d = expose_class(t, ISO_CLOTHING_DRYER, Some(ISO_OBJECT));
-    d.static_fn("new", |c| {
-        let mut body = IsoObject::new(0, ObjectKind::ClothingDryer(DryerLogic::default()), None);
-        if c.nargs() >= 2 {
-            if let Ok((_, sq)) = construction::get_square(&c.arg(1)) {
-                body.replace_square(Some(&sq), &mut pz_entity::RetiredComponents::new());
-            }
-        }
-        Ok(c.push(object_value(pz_world::ObjectSlot::new(body).owner_slot())?))
-    });
     d.method("getObjectName", |c| Ok(c.push(Value::str("ClothingDryer"))));
     d.method("isActivated", |c| {
         let obj = receiver_object(c)?;
@@ -661,19 +606,6 @@ fn register_laundry(t: &mut Thread) {
 
     // IsoCombinationWasherDryer
     let cb = expose_class(t, ISO_COMBO_WASHER_DRYER, Some(ISO_OBJECT));
-    cb.static_fn("new", |c| {
-        let mut body = IsoObject::new(
-            0,
-            ObjectKind::CombinationWasherDryer(WasherDryer::default()),
-            None,
-        );
-        if c.nargs() >= 2 {
-            if let Ok((_, sq)) = construction::get_square(&c.arg(1)) {
-                body.replace_square(Some(&sq), &mut pz_entity::RetiredComponents::new());
-            }
-        }
-        Ok(c.push(object_value(pz_world::ObjectSlot::new(body).owner_slot())?))
-    });
     cb.method("getObjectName", |c| Ok(c.push(Value::str("CombinationWasherDryer"))));
     cb.method("isModeWasher", |c| {
         let obj = receiver_object(c)?;
@@ -734,19 +666,6 @@ fn register_laundry(t: &mut Thread) {
 
     // IsoStackedWasherDryer
     let st = expose_class(t, ISO_STACKED_WASHER_DRYER, Some(ISO_OBJECT));
-    st.static_fn("new", |c| {
-        let mut body = IsoObject::new(
-            0,
-            ObjectKind::StackedWasherDryer(WasherDryer::default()),
-            None,
-        );
-        if c.nargs() >= 2 {
-            if let Ok((_, sq)) = construction::get_square(&c.arg(1)) {
-                body.replace_square(Some(&sq), &mut pz_entity::RetiredComponents::new());
-            }
-        }
-        Ok(c.push(object_value(pz_world::ObjectSlot::new(body).owner_slot())?))
-    });
     st.method("getObjectName", |c| Ok(c.push(Value::str("StackedWasherDryer"))));
     st.method("isWasherActivated", |c| {
         let obj = receiver_object(c)?;
@@ -784,24 +703,6 @@ fn register_laundry(t: &mut Thread) {
 
 fn register_tree_and_jukebox(t: &mut Thread) {
     let tr = expose_class(t, ISO_TREE, Some(ISO_OBJECT));
-    let make_tree = |c: &mut NativeCall<'_>| -> LuaResult<usize> {
-        let tree = IsoTree {
-            size: 4,
-            log_yield: 3,
-            damage: 160,
-        };
-        let mut body = IsoObject::new(0, ObjectKind::Tree(tree), None);
-        if c.nargs() >= 2 {
-            if let Ok((_, sq)) = construction::get_square(&c.arg(0)) {
-                body.replace_square(Some(&sq), &mut pz_entity::RetiredComponents::new());
-            }
-            if let Some(sp) = str_arg(c, 1) {
-                body.sprite_name = Some(pz_world::objects::SpriteName::Str(sp.to_string()));
-            }
-        }
-        Ok(c.push(object_value(pz_world::ObjectSlot::new(body).owner_slot())?))
-    };
-    tr.static_fn("new", make_tree);
     tr.static_fn("getNew", |c| {
         let body = IsoObject::new(
             0,
@@ -900,15 +801,6 @@ fn register_tree_and_jukebox(t: &mut Thread) {
     tr.method("reset", |_c| Ok(0));
 
     let jb = expose_class(t, ISO_JUKEBOX, Some(ISO_OBJECT));
-    jb.static_fn("new", |c| {
-        let mut body = IsoObject::new(0, ObjectKind::Jukebox, None);
-        if c.nargs() >= 2 {
-            if let Ok((_, sq)) = construction::get_square(&c.arg(1)) {
-                body.replace_square(Some(&sq), &mut pz_entity::RetiredComponents::new());
-            }
-        }
-        Ok(c.push(object_value(pz_world::ObjectSlot::new(body).owner_slot())?))
-    });
     jb.method("getObjectName", |c| Ok(c.push(Value::str("Jukebox"))));
     jb.method("SetPlaying", |_c| Ok(0));
 }

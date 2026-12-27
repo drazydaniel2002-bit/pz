@@ -19,7 +19,7 @@ use crate::item_tooltip::chr::call_or;
 use crate::item_tooltip::components;
 
 /// `BloodBodyPartType.MAX`.
-const PARTS: usize = 18;
+pub(super) const PARTS: usize = 18;
 const FABRICS: [&str; 3] = ["Cotton", "Denim", "Leather"];
 
 fn script<T>(i: &InventoryItem, read: impl FnOnce(&Item) -> T) -> Option<T> {

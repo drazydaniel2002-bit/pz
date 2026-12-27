@@ -478,13 +478,15 @@ fn can_perform_current_recipe(thread: &mut Thread, o: &Rc<dyn LuaObject>) -> Lua
         let script = st.recipe.clone().ok_or_else(npe)?;
         let r = script.downcast::<CraftRecipe>().ok_or_else(class_cast)?;
         let r = r.borrow();
-        (r.is_any_surface_craft(), r.requires_specific_workstation(), st.iso_object.clone())
+        let missing = r.requires_specific_workstation() && !crate::bind_loose_ends::bench_makes(&st.craft_bench, &r)?;
+        // At its bench, the bench is the surface.
+        (r.is_any_surface_craft() && st.craft_bench.is_nil(), missing, st.iso_object.clone())
     };
     if surface && can {
         let player = state(o).borrow().player.clone();
         can = in_reach_of_surface(thread, &iso_object, &player)?;
     }
-    // `hasRequiredWorkstation()`: this logic never has a bench.
+    // `hasRequiredWorkstation()`.
     can &= !workstation;
     state(o).borrow_mut().cached_can_perform = can;
     Ok(can)
