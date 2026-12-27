@@ -182,13 +182,15 @@ pub struct ZombieTurn {
     pub left: f32,
     /// At its last turn it was standing there, after nobody.
     pub still: bool,
+    /// And it was one of those that run.
+    pub runs: bool,
     /// The last time somebody looked, a player could see its square.
     pub seen: bool,
 }
 
 impl Default for ZombieTurn {
     fn default() -> Self {
-        ZombieTurn { share: 1.0, owed: 0.0, left: 0.0, still: false, seen: false }
+        ZombieTurn { share: 1.0, owed: 0.0, left: 0.0, still: false, runs: false, seen: false }
     }
 }
 
@@ -349,7 +351,6 @@ pub struct ZombieFields {
     /// What the variable slots read about the target (refreshed before the
     /// action context runs).
     pub target_view: vars::TargetView,
-    pub turn: ZombieTurn,
 }
 
 impl ZombieFields {
@@ -473,7 +474,6 @@ impl Default for ZombieFields {
             thump_clear_requested: std::cell::Cell::new(false),
             lunge_timer_reset_requested: std::cell::Cell::new(false),
             target_view: vars::TargetView::default(),
-            turn: ZombieTurn::default(),
         }
     }
 }

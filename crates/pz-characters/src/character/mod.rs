@@ -76,6 +76,7 @@ pub mod vehicles;
 pub mod xp;
 pub mod zombie;
 
+use std::mem::offset_of;
 use std::rc::Rc;
 
 use pz_scripts::objects::items::CharacterTrait;
@@ -392,6 +393,9 @@ pub struct GameCharacter<I: 'static> {
     pub bare_hands: Option<pz_inventory::InventoryItem>,
     /// `IsoZombie`'s fields (defaults for other characters).
     pub zombie: Box<zombie::ZombieFields>,
+    /// When this zombie updates. Here, and not with the rest, because every
+    /// zombie's is read every frame.
+    pub turn: zombie::ZombieTurn,
     /// The fields zombies read and write on the characters they hunt.
     pub seen: zombie::SeenFields,
     /// `IsoMovingObject.table` (the mod data).
@@ -449,6 +453,50 @@ pub struct GameCharacter<I: 'static> {
     /// `IsoAnimal`'s fields (animals only; [`animal`]).
     pub animal: Option<Box<animal::AnimalFields>>,
 }
+
+/// What of a character is where, for `pz_jobs::boxes`: going through the
+/// whole horde is mostly waiting for the memory of each.
+impl<I: 'static> GameCharacter<I> {
+    /// When it updates, and who it is.
+    pub const TURN: &'static [usize] = &[offset_of!(Self, turn), offset_of!(Self, id)];
+    /// Who it is, whether a player, and where.
+    pub const WHERE: &'static [usize] = &[offset_of!(Self, id), offset_of!(Self, kind), offset_of!(Self, vars.x)];
+    /// All that says when its next turn is.
+    pub const WAITS: &'static [usize] =
+        &[offset_of!(Self, turn), offset_of!(Self, id), offset_of!(Self, vars.x), offset_of!(Self, vars.on_fire), offset_of!(Self, vars.ragdoll_fall)];
+    /// The square it is on, and whether it is a player.
+    pub const SQUARE: &'static [usize] = &[offset_of!(Self, id), offset_of!(Self, kind), offset_of!(Self, path.current_square)];
+    /// Whether it is in the way of others.
+    pub const BODY: &'static [usize] = &[
+        offset_of!(Self, vars.x),
+        offset_of!(Self, vars.on_floor),
+        offset_of!(Self, vars.crawling),
+        offset_of!(Self, turn),
+        offset_of!(Self, health),
+        offset_of!(Self, kind),
+        offset_of!(Self, path.collidable),
+        offset_of!(Self, body_damage),
+        offset_of!(Self, state),
+        offset_of!(Self, zombie),
+    ];
+    /// What nearly every step of an update reads.
+    pub const UPDATE: &'static [usize] = &{
+        let mut lines = [0; UPDATE_LINES];
+        let (vars, zombie) = (offset_of!(Self, vars), offset_of!(Self, zombie));
+        let mut i = 0;
+        while i < UPDATE_LINES - 4 {
+            lines[i] = vars + i * 64;
+            i += 1;
+        }
+        lines[i] = zombie;
+        lines[i + 1] = offset_of!(Self, id);
+        lines[i + 2] = offset_of!(Self, kind);
+        lines[i + 3] = offset_of!(Self, path);
+        lines
+    };
+}
+
+const UPDATE_LINES: usize = size_of::<state::CharacterVars>().div_ceil(64) + 4;
 
 impl<I: 'static> GameCharacter<I> {
     /// The field initializers and the parts of the constructors that set up
@@ -544,6 +592,7 @@ impl<I: 'static> GameCharacter<I> {
             bare_hands: None,
             zombie,
             seen: zombie::SeenFields::default(),
+            turn: zombie::ZombieTurn::default(),
             mod_data: None,
             human_visual: None,
             saved_inventory_items: save::SavedInventoryItems::actual_empty(),

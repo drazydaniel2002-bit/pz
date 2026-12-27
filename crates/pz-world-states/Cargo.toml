@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 rustc-hash.workspace = true
+pz-jobs.workspace = true
 pz-audio.workspace = true
 pz-world-sound.workspace = true
 pz-core.workspace = true

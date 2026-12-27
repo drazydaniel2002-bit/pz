@@ -2511,6 +2511,7 @@ dependencies = [
  "pz-entity",
  "pz-fs",
  "pz-inventory",
+ "pz-jobs",
  "pz-pathfind",
  "pz-popman",
  "pz-scripts",

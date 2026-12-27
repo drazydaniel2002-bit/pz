@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use pz_characters::character::SimContext;
 use pz_characters::character::zombie::ZombieTurn;
+use pz_lua_api::bind_character_sim::LuaGameCharacter;
 
 use crate::iso_world::IsoWorld;
 use crate::sim::FrameSim;
@@ -282,7 +283,7 @@ impl IsoWorld {
         let looks = if self.zombies.len() > MANY { 3 } else { 1 };
         self.horde.frame = self.horde.frame.wrapping_add(1);
         let frame = self.horde.frame;
-        for (i, z) in self.zombies.iter_mut().enumerate() {
+        for (i, z) in pz_jobs::boxes_mut(&mut self.zombies, LuaGameCharacter::WAITS).enumerate() {
             let mut k = ALWAYS;
             // One that burns or falls as a ragdoll is never left waiting.
             if tiered && !players.is_empty() && !z.vars.on_fire && !z.vars.ragdoll_fall {
@@ -291,12 +292,12 @@ impl IsoWorld {
                 if distance >= touching {
                     if distance >= CLOSE && i.wrapping_add(frame) % looks == 0 {
                         let at = (x.floor() as i32, y.floor() as i32, z.vars.z.floor() as i32);
-                        z.zombie.turn.seen = players
+                        z.turn.seen = players
                             .iter()
                             .any(|(n, ..)| pz_lua_api::bind_world::square_queries::square_vis(*n, at.0, at.1, at.2) & 6 != 0);
                     }
-                    let seen = distance >= CLOSE && z.zombie.turn.seen;
-                    k = kind(distance, touching, seen, z.zombie.speed_type == 1, z.zombie.turn.still);
+                    let seen = distance >= CLOSE && z.turn.seen;
+                    k = kind(distance, touching, seen, z.turn.runs, z.turn.still);
                 }
             }
             counts[k] += 1;
@@ -309,10 +310,10 @@ impl IsoWorld {
         };
         self.horde.stretch = stretch;
         let waits: [f32; PACES.len()] = std::array::from_fn(|k| wait(k, step, stretch.of(k)));
-        for (z, k) in self.zombies.iter_mut().zip(&self.horde.kinds) {
+        for (z, k) in pz_jobs::boxes_mut(&mut self.zombies, LuaGameCharacter::TURN).zip(&self.horde.kinds) {
             let id = z.id;
-            advance(&mut z.zombie.turn, id, step, waits[usize::from(*k)]);
-            self.horde.turns += u32::from(z.zombie.turn.share > 0.0);
+            advance(&mut z.turn, id, step, waits[usize::from(*k)]);
+            self.horde.turns += u32::from(z.turn.share > 0.0);
         }
     }
 }

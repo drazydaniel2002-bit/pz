@@ -157,7 +157,9 @@ pub fn update_player_los<I: 'static>(id: i32, cx: &mut StateCx<'_, I>) -> Script
     // getCell().getObjectList(): the characters (physics objects and
     // vehicles are skipped), without those on a square the player neither
     // sees nor could see: nothing below is for them.
-    for oid in cx.world.characters_in_sight(index) {
+    let in_sight = cx.world.characters_in_sight(index);
+    for (i, &oid) in in_sight.iter().enumerate() {
+        cx.world.expect(in_sight.get(i + 2).copied(), in_sight.get(i + 5).copied());
         if oid == id {
             spotted.push((id, false));
             continue;

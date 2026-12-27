@@ -124,6 +124,10 @@ pub trait StateWorld<I> {
         Vec::new()
     }
 
+    /// `near` is about to be asked for, and `soon` a little later: a world
+    /// that has them can bring them closer.
+    fn expect(&self, _near: Option<i32>, _soon: Option<i32>) {}
+
     /// The players and at least every character on a square that
     /// `player_index` sees or could see ([`Self::square_sees`]), in the
     /// order of [`Self::characters_near`].

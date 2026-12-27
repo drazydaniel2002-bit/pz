@@ -86,6 +86,7 @@ use pz_characters::character::player::context::{ContextQuery, ContextSpecial};
 use pz_characters::character::player::ContextualAction;
 use pz_characters::{CharacterList, GameCharacter};
 use character_index::CharacterIndex;
+use pz_characters::character::zombie::ZombieFields;
 use pz_pathfind::behavior::{BehaviorResult, CharacterLookup, PathFindBehavior2};
 use pz_pathfind::host::{PathEnv, PathHost};
 use pz_pathfind::mover::{CharacterView, MoverId, ObjectRef, PathMover, PathWorldHooks};
@@ -752,6 +753,17 @@ impl<I: 'static> CharacterLookup for ListLookup<'_, I> {
     }
 }
 
+/// Every line of what only zombies have.
+const ZOMBIE_LINES: [usize; size_of::<ZombieFields>().div_ceil(64)] = {
+    let mut lines = [0; size_of::<ZombieFields>().div_ceil(64)];
+    let mut i = 0;
+    while i < lines.len() {
+        lines[i] = i * 64;
+        i += 1;
+    }
+    lines
+};
+
 impl<'a> StatesWorldAdapter<'a> {
     pub fn with_world_sounds(mut self, sounds: &'a pz_audio::world_sound::WorldSoundManager) -> Self {
         self.sounds = Some(sounds);
@@ -1188,15 +1200,28 @@ impl<I: 'static> StateWorld<I> for StatesWorldAdapter<'_> {
     }
     /// One look at each: most of a horde is on squares nobody sees, and has
     /// no more to do with it.
+    fn expect(&self, near: Option<i32>, soon: Option<i32>) {
+        let Some(list) = self.characters.as_deref().and_then(|c| c.downcast_ref::<CharacterList<I>>()) else { return };
+        let Some(index) = self.index.as_ref() else { return };
+        let at = |id: Option<i32>| list.get(index.find(list, id?)?);
+        if let Some(c) = at(soon) {
+            pz_jobs::fetch::<GameCharacter<I>>(&raw const **c, GameCharacter::<I>::UPDATE);
+        }
+        // Where its own fields are is in what was asked for before.
+        if let Some(c) = at(near) {
+            pz_jobs::fetch::<ZombieFields>(&raw const *c.zombie, &ZOMBIE_LINES);
+        }
+    }
     fn characters_in_sight(&mut self, player_index: i32) -> Vec<i32> {
         let Some(list) = self.characters.as_deref().and_then(|c| c.downcast_ref::<CharacterList<I>>()) else {
             return Vec::new();
         };
+        // As `square_sees`, but only the squares seen have to be there.
         let seen = |sq| {
-            let (can, could) = StateWorld::<I>::square_sees(&*self, sq, player_index);
-            can || could
+            let (can, could) = self.engine.sees(sq, player_index);
+            (can || could) && self.at(sq).is_some()
         };
-        list.iter()
+        pz_jobs::boxes(list, GameCharacter::<I>::SQUARE)
             .filter(|c| c.is_player() || c.current_square_xyz().is_some_and(seen))
             .map(|c| c.id)
             .collect()

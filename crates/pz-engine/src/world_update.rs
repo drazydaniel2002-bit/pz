@@ -786,7 +786,13 @@ fn player_squares() -> Vec<(i32, i32, i32)> {
 /// The zombies that update this frame, in list order, and how many frames
 /// each one advances ([`IsoWorld::share_out_turns`]).
 fn zombie_turns(zombies: &pz_characters::CharacterList<LuaItem>) -> Vec<(i32, f32)> {
-    zombies.iter().filter(|z| z.zombie.turn.share > 0.0).map(|z| (z.id, z.zombie.turn.share)).collect()
+    pz_jobs::boxes(zombies, LuaGameCharacter::TURN).filter(|z| z.turn.share > 0.0).map(|z| (z.id, z.turn.share)).collect()
+}
+
+/// Those whose turn comes after the `i`th are brought closer meanwhile.
+fn expect_turns(w: &StatesWorldAdapter<'_>, turns: &[(i32, f32)], i: usize) {
+    let id = |n: usize| turns.get(i + n).map(|t| t.0);
+    StateWorld::<LuaItem>::expect(w, id(1), id(3));
 }
 
 /// The local players, `IsoPlayer.players[0..MAX]`.
@@ -1784,7 +1790,8 @@ impl IsoWorld {
                     let chars = chars.borrow();
                     let mut errors = Vec::new();
                     let started = std::time::Instant::now();
-                    for &(id, share) in &turns {
+                    for (i, &(id, share)) in turns.iter().enumerate() {
+                        expect_turns(w, &turns, i);
                         let Some(mut z) = StateWorld::<LuaItem>::take_character(w, id) else { continue };
                         sim.set_share(share);
                         let from = sim.events.borrow().len();
@@ -1860,7 +1867,7 @@ impl IsoWorld {
             who.push(-1 - n as i32);
         }
         let standing = bodies.len();
-        for (i, z) in self.zombies.iter().enumerate() {
+        for (i, z) in pz_jobs::boxes(&self.zombies, LuaGameCharacter::BODY).enumerate() {
             let v = &z.vars;
             if !eyes.iter().any(|e| (e.0 - v.x).abs() < NEAR && (e.1 - v.y).abs() < NEAR)
                 || !z.is_zombie()
@@ -1876,8 +1883,8 @@ impl IsoWorld {
                 continue;
             }
             // One that waits is in the way, but it moves when its turn comes.
-            let (x, y) = if z.zombie.turn.share > 0.0 { (v.next_x, v.next_y) } else { (v.x, v.y) };
-            bodies.push(Body { x, y, level: v.z.floor() as i32, radius: z.zombie.width, weight: 1.0, turn: z.zombie.turn.share });
+            let (x, y) = if z.turn.share > 0.0 { (v.next_x, v.next_y) } else { (v.x, v.y) };
+            bodies.push(Body { x, y, level: v.z.floor() as i32, radius: z.zombie.width, weight: 1.0, turn: z.turn.share });
             who.push(i as i32);
         }
         if bodies.len() < 2 {
@@ -1963,7 +1970,8 @@ impl IsoWorld {
             |w| {
                 let chars = chars.borrow();
                 let started = std::time::Instant::now();
-                for &(id, share) in &turns {
+                for (i, &(id, share)) in turns.iter().enumerate() {
+                    expect_turns(w, &turns, i);
                     let Some(mut z) = StateWorld::<LuaItem>::take_character(w, id) else { continue };
                     sim.set_share(share);
                     let from = sim.events.borrow().len();
@@ -1972,7 +1980,8 @@ impl IsoWorld {
                         z.postupdate_zombie(&mut cx);
                         cx.state_result()
                     });
-                    z.zombie.turn.still = z.vars.target.is_none()
+                    z.turn.runs = z.zombie.speed_type == 1;
+                    z.turn.still = z.vars.target.is_none()
                         && z.zombie.bonus_spot_time <= 0.0
                         && z.is_current_state_id(pz_characters::character::states::ids::ZOMBIE_IDLE);
                     let zombie_id = z.id;
@@ -3244,7 +3253,9 @@ impl IsoWorld {
         // time the more it is.
         let mut new = rustc_hash::FxHashSet::default();
         let (mut new_time, mut new_models) = (std::time::Duration::ZERO, 0);
-        for chr in self.zombies.iter_mut().filter(|c| !c.is_player()) {
+        let everyone: Vec<i32> = pz_jobs::boxes(&self.zombies, LuaGameCharacter::TURN).map(|z| z.id).collect();
+        let settled = models.knows_all(&everyone, ids.len());
+        for chr in self.zombies.iter_mut().filter(|c| !settled && !c.is_player()) {
             // `ModelManager.Add`: the zombie dresses before its body model
             // is built.
             if !models.contains_character(chr.id) {
@@ -3257,7 +3268,7 @@ impl IsoWorld {
                 }
             }
         }
-        ids.extend(self.zombies.iter().map(|z| z.id));
+        ids.extend(everyone);
         // One view of the world for the whole horde: it finds a character by
         // its id, and making it costs a walk over all of them.
         let shared_models = RefCell::new(models);
@@ -3276,7 +3287,8 @@ impl IsoWorld {
                     // The new ones' models are made once: no part of what a
                     // turn costs.
                     let (all, new_before) = (std::time::Instant::now(), new_time);
-                    for &(id, share) in &turns {
+                    for (i, &(id, share)) in turns.iter().enumerate() {
+                        expect_turns(w, &turns, i);
                         let Some(mut chr) = StateWorld::<LuaItem>::take_character(w, id) else { continue };
                         sim.set_share(share);
                         let dt = dt * share;
@@ -3336,8 +3348,8 @@ impl IsoWorld {
             Some(Err(error)) => host_error = Some(error),
             // No cell loaded: the animations still advance.
             None => {
-                for chr in zombies.iter_mut().filter(|c| !c.is_player() && c.zombie.turn.share > 0.0) {
-                    if let Err(e) = models.update_character(chr, dt * chr.zombie.turn.share, days) {
+                for chr in zombies.iter_mut().filter(|c| !c.is_player() && c.turn.share > 0.0) {
+                    if let Err(e) = models.update_character(chr, dt * chr.turn.share, days) {
                         errors.push(e);
                     }
                 }

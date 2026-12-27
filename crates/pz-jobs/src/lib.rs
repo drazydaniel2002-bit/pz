@@ -261,6 +261,49 @@ fn helpers() -> &'static Helpers {
     })
 }
 
+/// Asks for the memory at `lines`, bytes into the thing at `at`, without
+/// waiting for it. A list of boxes is walked at the pace memory answers,
+/// some hundred nanoseconds each; asked for a few before their turn, they
+/// are there when it comes. It changes nothing else, wherever `at` points.
+#[inline(always)]
+pub fn fetch<T>(at: *const T, lines: &[usize]) {
+    #[cfg(target_arch = "x86_64")]
+    for line in lines {
+        use std::arch::x86_64::{_mm_prefetch, _MM_HINT_T0};
+        // SAFETY: a hint; an address that is not there is ignored.
+        unsafe { _mm_prefetch::<_MM_HINT_T0>(at.cast::<i8>().wrapping_add(*line)) };
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = (at, lines);
+}
+
+/// How many boxes ahead [`boxes`] asks.
+const AHEAD: usize = 12;
+
+/// `list.iter()`, asking for the `lines` of each box a few before.
+pub fn boxes<'a, T>(list: &'a [Box<T>], lines: &'static [usize]) -> impl Iterator<Item = &'a T> {
+    list.iter().enumerate().map(move |(i, one)| {
+        if let Some(next) = list.get(i + AHEAD) {
+            fetch::<T>(&raw const **next, lines);
+        }
+        &**one
+    })
+}
+
+/// [`boxes`] to write.
+pub fn boxes_mut<'a, T>(list: &'a mut [Box<T>], lines: &'static [usize]) -> impl Iterator<Item = &'a mut T> {
+    let mut ahead: std::collections::VecDeque<&'a mut Box<T>> = std::collections::VecDeque::with_capacity(AHEAD + 1);
+    let mut rest = list.iter_mut();
+    std::iter::from_fn(move || {
+        while ahead.len() <= AHEAD {
+            let Some(next) = rest.next() else { break };
+            fetch::<T>(&raw const **next, lines);
+            ahead.push_back(next);
+        }
+        ahead.pop_front().map(|one| &mut **one)
+    })
+}
+
 /// Calls `f` once for each of `items`, in no order, on this thread and the
 /// ones that are free. `piece` is how many go together: enough that a piece
 /// takes tens of microseconds, or passing them around costs more than it
@@ -333,6 +376,16 @@ pub fn for_each<T: Send>(items: &mut [T], piece: usize, f: impl Fn(&mut T) + Syn
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn walking_boxes_gives_each_once_and_in_order() {
+        for n in [0usize, 1, 5, AHEAD, AHEAD + 1, 100] {
+            let mut list: Vec<Box<[usize; 40]>> = (0..n).map(|i| Box::new([i; 40])).collect();
+            assert!(boxes(&list, &[0, 64, 256]).map(|b| b[7]).eq(0..n));
+            boxes_mut(&mut list, &[0, 64, 256]).for_each(|b| b[7] += 1000);
+            assert!(list.iter().map(|b| (b[7], b[6])).eq((0..n).map(|i| (i + 1000, i))));
+        }
+    }
     use std::sync::atomic::AtomicBool;
     use std::time::Duration;
 

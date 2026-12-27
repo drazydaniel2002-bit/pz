@@ -136,20 +136,23 @@ lento.
 ### Veinte mil zombis juntos (versión 17)
 
 La prueba de fuego: una horda entera alrededor del jugador (de 6 a 58 casillas) en Louisville, con el Lua del juego y sin
-tarjeta gráfica (dibuja el procesador, 4 núcleos). Medido con la versión 16:
+tarjeta gráfica (dibuja el procesador, 4 núcleos). El reloj del juego va a 60 FPS:
 
-| Zombis | Fotograma | FPS |
+| Zombis | Versión 16 | Ahora |
 | --- | --- | --- |
-| 1 049 | 20,2 ms | 49 |
-| 5 044 | 40,8 ms | 25 |
-| 18 170 | 102 ms con el reloj a 60 FPS; 229 ms con el reloj a 5 | 10; 4 |
+| 1 049 | 20,2 ms, 49 FPS | unos 14 ms, 70 FPS |
+| 5 044 | 40,8 ms, 25 FPS | unos 18 ms, 54 FPS |
+| 18 180 | 102 ms, 10 FPS | unos 33 ms, 30 FPS |
 
-Es una espiral: los turnos se reparten por tiempo, así que cuanto más lento va el juego, más zombis tocan en cada
+De una pasada a otra cambian hasta 2 ms. En la última fila, casi 5 son del guion de la prueba, que cuenta la horda desde
+Lua cada 20 fotogramas; el del juego no lo hace.
+
+En la versión 16 era una espiral: los turnos se reparten por tiempo, así que cuanto más lento va el juego, más zombis tocan en cada
 fotograma y más lento va. De los 159 ms de un fotograma medio, unos 140 son turnos (pensar, moverse y animarse, unos 11 µs
 cada uno), 7 la vista del jugador, 7 quitar trozos de mapa y 3 separar a los que se pisan. Dibujarlos casi no cuenta: en
 pantalla caben unos cien.
 
-Lo que cambia (**escrito y sin compilar ni medir todavía**; las cifras de después van aquí cuando las haya):
+Lo que cambia:
 
 - `zombie_turns.rs`: la horda tiene un tiempo por fotograma (4 ms; `PZ_HORDE_MS` pone otro y 0 lo quita). Si no cabe, esperan
   más, por este orden, los que nadie ve (sobre todo los que están quietos) y luego los que se ven de lejos. Los que
@@ -159,6 +162,9 @@ Lo que cambia (**escrito y sin compilar ni medir todavía**; las cifras de despu
 - `player/los.rs`: la vista del jugador solo mira a los que están en casillas que ve o podría ver.
 - `zombie/places.rs`: cuando una fila de mapa queda atrás, sus zombis se buscan de una vez. Antes era la lista entera por
   cada trozo y otra vez por cada zombi: con la horda, un parón de hasta 0,9 s.
+- `pz-jobs::boxes`: recorrer la horda entera es sobre todo esperar a la memoria de cada zombi. Se pide unos cuantos antes
+  de que le toque (`GameCharacter::WHERE`, `UPDATE`…), y el índice por número se guarda de una fase a la siguiente
+  (`character_index.rs`). El resultado es el mismo: de 37 a 33 ms.
 - Memoria que no se devolvía: cada turno de cada zombi apuntaba una petición de chat que nadie leía (con 3 000 zombis, 11 MB
   por segundo), y las animaciones acabadas se quedaban en una lista.
 
@@ -406,6 +412,29 @@ Y lo que antes no hacía nada:
 - **Más nombres de Lua**. A lo que sigue sin estar, `stand_ins.rs` contesta algo neutro y lo apunta una vez en el registro
   (`Cuarentena: Lua ha llamado a X.y, que aun no esta hecho`): esa lista dice qué falta por hacer.
 
+## El sonido, la guía y los menús (versión 17)
+
+El registro de la 16 en un equipo con el juego instalado explicaba casi todo con un solo fallo:
+
+- **Sin sonidos, sin poder andar ni pulsar los menús, y corriendo a trompicones**: el hilo que mezcla se rompía al entrar
+  al mundo (`studio.rs`: buscaba un sonido que acababa de terminar) y dejaba el candado del sonido inservible. Desde ahí,
+  cada paso, cada clic y cada ventana que quería sonar fallaba, y con ella lo que estuviera haciendo. Ya no se rompe, y
+  si algún día lo hace, el candado se recupera (`recover`), el hilo sigue y nadie más se entera.
+- **La música sigue sus órdenes**: los eventos de FMOD mandan sobre otros (empezar, parar, cambiar un parámetro), saltan de
+  un punto a otro de la canción al compás, esperan en un punto y eligen de una lista. Antes se ignoraba, y la música de
+  la carga quedaba en silencio. El formato está en `crates/pz-audio/FORMAT.md`. Faltan los moduladores y las
+  instantáneas de mezcla.
+- **Cerrar la guía paraba el juego unos 20 segundos**: es el primer momento sin pausa, y ahí se abrían unos 11 000 archivos
+  pequeños de animaciones, alguno 313 veces. En Windows, con el antivirus mirando cada uno, son segundos. Ahora se leen
+  una vez, entre todos los núcleos, detrás de la pantalla de carga (`pz-anim/src/xml.rs::at_hand`,
+  `world_update.rs::read_characters_ahead`). Las cabeceras del mapa y la ropa se leen igual, y los `.pack` se abren una
+  vez.
+- **Con DLSS, los programas de la gráfica se tiraban y se hacían otra vez al entrar al mundo.** Ahora se preparan en el
+  menú con la nitidez y las marcas que van a tener (`pz-gpu/src/warm.rs`), y si falta uno, ese dibujo espera y el juego
+  no.
+- **El registro** pone los segundos delante de cada línea, dice qué fotogramas pasan de 200 ms y en qué se fueron
+  (`a frame took`), y qué evento suena, por dónde va y con qué volumen (`audio:`).
+
 ### Probarlo sin el juego
 
 El servidor dedicado oficial de Project Zomboid se baja gratis y trae los mapas, los guiones y el Lua, pero no el arte ni
@@ -419,7 +448,7 @@ el tamaño correcto. No es bonito, pero se juega entero.
 - `PZ_HEADLESS_TIMES=60` cuenta desde el fotograma 60 lo que tarda cada parte y lo escribe al final (`frame parts:`). La
   ventana de verdad lo apunta siempre al cerrar: en `registros\ultimo.log` se ve qué le cuesta a cada equipo.
 - Con `Xvfb` y `xdotool` se prueba la ventana de verdad, desde el menú hasta el mundo.
-- El sonido real no se puede oír así: faltan los bancos.
+- El sonido real no se puede oír así: faltan los bancos. Sus reglas se prueban con bancos inventados (`pz-audio`).
 
 ## El launcher
 

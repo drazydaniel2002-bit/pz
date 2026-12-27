@@ -686,7 +686,7 @@ fn a_horde_gets_as_far_taking_turns() {
         let mut updates = 0;
         for _ in 0..480 {
             h.frame(&mut p);
-            updates += h.world.zombies.iter().filter(|z| z.zombie.turn.share > 0.0).count();
+            updates += h.world.zombies.iter().filter(|z| z.turn.share > 0.0).count();
         }
         assert!(h.world.errors.is_empty(), "{:?}", h.world.errors);
         // How much closer each distant zombie is.

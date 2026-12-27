@@ -111,6 +111,9 @@ pub struct WorldModels {
     tm: Rc<RefCell<TextureManager>>,
     assets: Option<Assets>,
     characters: rustc_hash::FxHashMap<i32, CharacterModel>,
+    /// Who the world had the last time, if those and no others had a model
+    /// and nobody has lost it since.
+    known: Vec<i32>,
     corpses: corpses::Corpses,
     mannequins: mannequins::Mannequins,
     animal_defs: HashMap<String, pz_animals::AnimalDefinitions>,
@@ -127,6 +130,7 @@ impl WorldModels {
             tm,
             assets: None,
             characters: Default::default(),
+            known: Vec::new(),
             corpses: corpses::Corpses::default(),
             mannequins: mannequins::Mannequins::default(),
             animal_defs: HashMap::new(),
@@ -271,6 +275,7 @@ impl WorldModels {
             player.set_target_and_current_direction(chr.vars.forward_x, chr.vars.forward_y);
             let mut animator = AdvancedAnimator::new();
             animator.set_anim_set(Some(set));
+            self.known.clear();
             let old = self.characters.remove(&chr.id);
             let model = CharacterModel {
                 female,
@@ -461,10 +466,17 @@ impl WorldModels {
         ids: impl IntoIterator<Item = i32>,
         mut ragdolls: Option<&mut crate::world_ragdolls::WorldRagdolls>,
     ) {
-        let live: rustc_hash::FxHashSet<i32> = ids.into_iter().collect();
-        if live.len() == self.characters.len() && live.iter().all(|id| self.characters.contains_key(id)) {
+        let ids: Vec<i32> = ids.into_iter().collect();
+        if ids == self.known && ids.len() == self.characters.len() {
             return;
         }
+        let live: rustc_hash::FxHashSet<i32> = ids.iter().copied().collect();
+        if live.len() == self.characters.len() && live.iter().all(|id| self.characters.contains_key(id)) {
+            // With one of them twice the lengths would never match.
+            self.known = ids;
+            return;
+        }
+        self.known.clear();
         let retired: Vec<i32> = self
             .characters
             .keys()
@@ -515,6 +527,12 @@ impl WorldModels {
     }
 
     /// `isAddedToModelManager()`: the character has a model slot.
+    /// Whether `everyone` are the ones the last time, and all with a model:
+    /// they come after `before` others in the list.
+    pub fn knows_all(&self, everyone: &[i32], before: usize) -> bool {
+        self.known.len() == self.characters.len() && self.known.get(before..before + everyone.len()) == Some(everyone)
+    }
+
     pub fn contains_character(&self, id: i32) -> bool {
         self.characters.contains_key(&id)
     }
@@ -530,6 +548,7 @@ impl WorldModels {
             .filter(|id| !live.contains(id))
             .collect();
         for id in retired {
+            self.known.clear();
             if let Some(model) = self.characters.remove(&id) {
                 retire(model, &mut self.retired_textures);
             }
