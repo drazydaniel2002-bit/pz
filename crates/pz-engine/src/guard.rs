@@ -9,6 +9,8 @@
 //! (`IsoWorld::call_back_lent`). The tests and the headless runs still stop
 //! at the first fault.
 
+pub mod times;
+
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe, PanicHookInfo};
@@ -66,8 +68,14 @@ pub fn note(name: &str, why: &dyn std::fmt::Display) {
     }
 }
 
-/// Runs one part of a frame. `None` when a fault ended it.
-pub fn part<R>(name: &str, f: impl FnOnce() -> R) -> Option<R> {
+/// Runs one part of a frame, and counts what it takes. `None` when a fault
+/// ended it.
+pub fn part<R>(name: &'static str, f: impl FnOnce() -> R) -> Option<R> {
+    times::of(name, || one_of_many(name, f))
+}
+
+/// The same for what a frame does hundreds of times, which is not timed.
+pub fn one_of_many<R>(name: &str, f: impl FnOnce() -> R) -> Option<R> {
     if !contained() {
         return Some(f());
     }

@@ -58,6 +58,7 @@ pub fn reset_session_bindings() {
     {
         let fences = crate::bind_bent_fences::shared_bent_fences();
         let mut fences = fences.borrow_mut();
+        let fences = std::rc::Rc::make_mut(&mut fences);
         fences.entries.clear();
         fences.fence_map.clear();
     }

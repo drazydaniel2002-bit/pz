@@ -257,8 +257,17 @@ pub(crate) fn zombie_vehicle_contact(chr: &LuaGameCharacter) -> Option<(bool, bo
         if (v.z() - z).abs() >= 1.0 {
             continue;
         }
-        let touching = if v.script().is_some() {
-            v.poly_plus_radius().contains_point(x, y) || v.closest_point_on_poly(x, y).0 <= 0.25
+        let touching = if let Some(script) = v.script() {
+            // Whoever is well past both ends of it is not touching it: no
+            // outline needed for the cars down the street.
+            let reach = {
+                let s = script.borrow();
+                let (size, centre) = (s.extents(), s.center_of_mass_offset());
+                size.x + size.z + centre.x.abs() + centre.z.abs() + 2.0
+            };
+            let (dx, dy) = (v.x() - x, v.y() - y);
+            dx * dx + dy * dy <= reach * reach
+                && (v.poly_plus_radius().contains_point(x, y) || v.closest_point_on_poly(x, y).0 <= 0.25)
         } else {
             let dx = v.x() - x;
             let dy = v.y() - y;
@@ -361,35 +370,44 @@ impl RagdollCharacter for ReleaseCharacter {
 /// `AnimationPlayer::update_with_ragdoll` can read `vars` while
 /// `CharacterRagdoll` holds `&mut LuaGameCharacter`.
 struct ChrVarProxy {
-    vars: pz_anim::MapVariableSource,
+    /// By handle index. A handful, looked through in order: made for every
+    /// character of a horde in every frame.
+    vars: Vec<(i32, pz_anim::VariableValue)>,
+}
+
+thread_local! {
+    /// The variables a ragdoll reads.
+    static RAGDOLL_VARS: Vec<pz_anim::AnimationVariableHandle> = [
+        "canRagdoll",
+        "usePhysicHitReaction",
+        "hitreaction",
+        "bDead",
+        "bFalling",
+        "bOnFloor",
+        "fallOnFront",
+        "isRagdoll",
+    ]
+    .into_iter()
+    .filter_map(pz_anim::AnimationVariableHandle::alloc)
+    .collect();
 }
 
 impl ChrVarProxy {
     fn snapshot(chr: &LuaGameCharacter, player: &AnimationPlayer) -> Self {
         use pz_anim::AnimationVariableSource;
-        let mut vars = pz_anim::MapVariableSource::new();
-        for name in [
-            "canRagdoll",
-            "usePhysicHitReaction",
-            "hitreaction",
-            "HitReaction",
-            "bDead",
-            "bFalling",
-            "bOnFloor",
-            "fallOnFront",
-            "isRagdoll",
-        ] {
-            if let Some(v) = chr.get_variable_named(name) {
-                vars.set_variable(name, v);
-            }
-        }
+        let mut vars = Vec::new();
+        let mut keep = |handle: &pz_anim::AnimationVariableHandle| match chr.get_variable(handle) {
+            // A variable made anew holds its numbers as floats.
+            Some(pz_anim::VariableValue::Int(i)) => vars.push((handle.index(), pz_anim::VariableValue::Float(i as f32))),
+            Some(value) => vars.push((handle.index(), value)),
+            None => {}
+        };
+        RAGDOLL_VARS.with(|handles| handles.iter().for_each(&mut keep));
         // Preserve any custom `m_TrackTimeToVariable` variables referenced by
         // active animation tracks so non-ragdolling tracks keep reading them.
         for track in player.tracks() {
             if let Some(name) = track.track_time_to_variable.as_deref().filter(|s| !s.is_empty()) {
-                if let Some(v) = chr.get_variable_named(name) {
-                    vars.set_variable(name, v);
-                }
+                pz_anim::AnimationVariableHandle::alloc(name).iter().for_each(&mut keep);
             }
         }
         Self { vars }
@@ -401,7 +419,7 @@ impl pz_anim::AnimationVariableSource for ChrVarProxy {
         &self,
         handle: &pz_anim::AnimationVariableHandle,
     ) -> Option<pz_anim::VariableValue> {
-        self.vars.get_variable(handle)
+        self.vars.iter().find(|(index, _)| *index == handle.index()).map(|(_, value)| value.clone())
     }
 }
 

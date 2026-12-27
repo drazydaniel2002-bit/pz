@@ -314,7 +314,7 @@ impl Assets {
         fs: &Rc<RefCell<GameFs>>,
         tm: &Rc<RefCell<TextureManager>>,
     ) -> Option<Self> {
-        let media = Rc::new(MediaIndex::scan(game_dir).ok()?);
+        let media = MediaIndex::shared(game_dir).ok()?;
         let files = Files {
             tm: tm.clone(),
             cache: RefCell::default(),

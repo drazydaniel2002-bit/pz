@@ -344,6 +344,14 @@ Y lo que antes no hacía nada:
 - **Fabricar** (`bind_craft_recipe_manager/`) y **construir**: la ventana, el cursor con la pieza transparente
   (`ghost_tiles.rs`), las piezas de varias casillas (`master_object.rs`) y los bancos de trabajo
   (`bind_loose_ends/benches.rs`).
+- **Colocar, recoger, girar y desmontar muebles**: las cocinas, lavadoras, barbacoas y lámparas de pie se creaban sin
+  dibujo ni cajón, y puertas, ventanas, neveras o fregaderos no se podían quitar (`bind_world_object/making.rs`,
+  `floor_world/tile_hooks.rs`). Lo que llevan dentro va con ellos (`map_entity.rs`).
+- **Los pozos y los dispensadores del mapa tienen agua**, y sus bancos de trabajo funcionan: al cargar cada trozo se les da
+  lo que dice su guion. Los suelos y paredes, que solo dicen cómo se construyen, se saltan para no gastar memoria.
+- **Los muebles que tapan al personaje se transparentan** (`obscuring` en `world_render.rs`), y el retrato de la ventana de
+  información sale vestido (`bind_ui3d.rs`).
+- **Un clic o una tecla más corta que un fotograma** ya no se pierde (`pz-input`): con pocos fps los botones no hacían caso.
 - **Forrajear, el mapa con notas y calles** (las notas se guardan en `cuarentena_mapa.txt`, dentro de la partida),
   cargadores de batería, lámparas, barriles y generadores.
 - **Más nombres de Lua**. A lo que sigue sin estar, `stand_ins.rs` contesta algo neutro y lo apunta una vez en el registro

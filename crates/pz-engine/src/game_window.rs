@@ -154,6 +154,9 @@ struct App {
     world: Option<IsoWorld>,
     error: Option<crate::failure::EngineError>,
     retired_models: Vec<crate::world_models::WorldModels>,
+    /// The last frame's list of draw commands, emptied: a big one is not
+    /// asked of the system again every frame.
+    draw_room: Vec<pz_render::DrawCmd>,
     last_frame: Instant,
     frame_pacer: FramePacer,
     stats: FrameStats,
@@ -207,6 +210,7 @@ fn keep_own_picture() {
 pub fn run(launch: Launch, display: Display) -> crate::failure::EngineResult<()> {
     let _retirement_boundary = HostRetirementBoundary;
     crate::guard::contain_faults();
+    crate::guard::times::start();
     pz_gpu::tolerate_wrong_draws();
     keep_own_picture();
     let event_loop = EventLoop::new().map_err(|e| e.to_string())?;
@@ -224,6 +228,7 @@ pub fn run(launch: Launch, display: Display) -> crate::failure::EngineResult<()>
         world: None,
         error: None,
         retired_models: Vec::new(),
+        draw_room: Vec::new(),
         last_frame: Instant::now(),
         frame_pacer: FramePacer::new(Instant::now()),
         stats: FrameStats::new(Instant::now()),
@@ -235,6 +240,9 @@ pub fn run(launch: Launch, display: Display) -> crate::failure::EngineResult<()>
     event_loop.run_app(&mut app).map_err(|e| e.to_string())?;
     if let Some(summary) = app.stats.summary() {
         println!("frame rate: {summary}");
+    }
+    if let Some(parts) = crate::guard::times::summary() {
+        println!("frame parts: {parts}");
     }
     if let Some(bytes) = pz_jobs::peak_memory() {
         println!("memory: {} MB at most", bytes >> 20);
@@ -458,7 +466,7 @@ impl App {
     /// startup script can request a close before the first frame is drawn.
     fn advance_frame(&mut self) -> bool {
         if !self.desktop_exit_requested() {
-            self.frame();
+            crate::guard::times::of("lo demas", || self.frame());
         }
         if self.desktop_exit_requested() {
             self.close();
@@ -481,6 +489,9 @@ impl App {
         let elapsed = now.duration_since(self.last_frame);
         let dt = elapsed.as_secs_f32();
         self.last_frame = now;
+        if self.states.current_name() == Some("zombie.gameStates.IngameState") {
+            crate::guard::times::frame();
+        }
         if let (Some(window), Some(gpu)) = (&self.window, &self.gpu) {
             if let Some(rates) = self.stats.frame(now, elapsed, gpu.images_shown()) {
                 if self.display.show_fps {
@@ -651,7 +662,8 @@ impl App {
                 crate::guard::part("los modelos", || models.prepare(gpu));
             }
         }
-        let mut dl = pz_render::DrawList::default();
+        // The commands' room is kept from one frame to the next.
+        let mut dl = pz_render::DrawList { cmds: std::mem::take(&mut self.draw_room) };
         {
             let mut cx = StateCx {
                 lua: &mut *lua,
@@ -669,7 +681,7 @@ impl App {
             // SpriteRenderer brackets the frame holding the UI's map draws
             // with WorldMapImages.startFrame/endFrame.
             pz_lua_api::worldmap::start_frame();
-            self.states.render(&mut cx, &mut dl);
+            crate::guard::times::of("preparar el dibujo", || self.states.render(&mut cx, &mut dl));
             pz_lua_api::worldmap::end_frame();
         }
         if self.error.is_some() {
@@ -709,6 +721,8 @@ impl App {
                 return;
             }
         }
+        dl.cmds.clear();
+        self.draw_room = dl.cmds;
         // `if (doRenderEvent) onRender()`: OnRenderTick after the frame.
         if pz_lua_api::bind_game_window::render_event_enabled() {
             lua.trigger_event("OnRenderTick", &[]);
@@ -968,6 +982,7 @@ fn headless_app(launch: Launch) -> crate::failure::EngineResult<App> {
         world: None,
         error: None,
         retired_models: Vec::new(),
+        draw_room: Vec::new(),
         last_frame: Instant::now(),
         frame_pacer: FramePacer::new(Instant::now()),
         stats: FrameStats::new(Instant::now()),
@@ -1005,7 +1020,12 @@ fn run_frames(app: &mut App, frames: u32) -> bool {
     let trace = env("PZ_HEADLESS_TRACE");
     // How long each frame says it took, in milliseconds.
     let step = u64::from(env("PZ_HEADLESS_MS").unwrap_or(33));
+    // From which frame on to count what each part of it costs.
+    let timed = env("PZ_HEADLESS_TIMES");
     for frame in 0..frames {
+        if timed == Some(frame) {
+            crate::guard::times::start();
+        }
         if app.error.is_some() {
             return false;
         }
@@ -1030,9 +1050,16 @@ fn run_frames(app: &mut App, frames: u32) -> bool {
         if !app.advance_frame() {
             return false;
         }
+        if timed.is_some() {
+            // A software graphics card would take the cores of the next frame.
+            let _ = app.gpu.as_ref().map(|gpu| gpu.try_read_pixels());
+        }
         if trace.is_some_and(|n| n > 0 && frame % n == 0) {
             trace_frame(app, frame);
         }
+    }
+    if let Some(parts) = crate::guard::times::summary() {
+        eprintln!("frame parts: {parts}");
     }
     true
 }

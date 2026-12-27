@@ -521,11 +521,7 @@ impl StatesEngine for EngineStates<'_> {
     }
 
     fn bent_fences(&self) -> Option<Rc<pz_world_states::BentFences>> {
-        Some(Rc::new(
-            pz_lua_api::bind_bent_fences::shared_bent_fences()
-                .borrow()
-                .clone(),
-        ))
+        Some(Rc::clone(&pz_lua_api::bind_bent_fences::shared_bent_fences().borrow()))
     }
 
     fn is_unbent_fence(
@@ -1180,7 +1176,7 @@ impl IsoWorld {
     /// goes home.
     fn step(
         &mut self,
-        name: &str,
+        name: &'static str,
         f: impl FnOnce(&mut Self) -> pz_characters::character::state::StateResult<()>,
     ) -> pz_characters::character::state::StateResult<()> {
         match crate::guard::part(name, || f(self)) {
@@ -1782,7 +1778,7 @@ impl IsoWorld {
                         let Some(mut z) = StateWorld::<LuaItem>::take_character(w, id) else { continue };
                         sim.set_share(share);
                         let from = sim.events.borrow().len();
-                        let ran = crate::guard::part("un zombi", || {
+                        let ran = crate::guard::one_of_many("un zombi", || {
                             z.preupdate_zombie();
                             fill_square_environment(
                                 &mut z,
@@ -1957,7 +1953,7 @@ impl IsoWorld {
                     let Some(mut z) = StateWorld::<LuaItem>::take_character(w, id) else { continue };
                     sim.set_share(share);
                     let from = sim.events.borrow().len();
-                    let state = crate::guard::part("mover a un zombi", || {
+                    let state = crate::guard::one_of_many("mover a un zombi", || {
                         let mut cx = StateCx::new(&sm, &chars, sim, &mut *w);
                         z.postupdate_zombie(&mut cx);
                         cx.state_result()
@@ -3252,7 +3248,7 @@ impl IsoWorld {
                         sim.set_share(share);
                         let dt = dt * share;
                         let started = (!new.is_empty() && new.contains(&id)).then(std::time::Instant::now);
-                        let state = crate::guard::part("animar a un zombi", || {
+                        let state = crate::guard::one_of_many("animar a un zombi", || {
                             let updated = {
                                 let mut models = shared_models.borrow_mut();
                                 models.update_character_before_action_modifiers(&mut chr, dt, days).and_then(|()| {
@@ -5900,7 +5896,7 @@ mod quit_save_tests {
                 do_smash: false,
             }],
         );
-        *pz_lua_api::bind_bent_fences::shared_bent_fences().borrow_mut() = bf;
+        *pz_lua_api::bind_bent_fences::shared_bent_fences().borrow_mut() = Rc::new(bf);
 
         let sprites = IsoSpriteManager::new(pz_world::sprite::test_tables());
         let mut cell = IsoCell::default();
@@ -5929,7 +5925,7 @@ mod quit_save_tests {
         assert!(!hooks.has_lit_campfire(&outside));
 
         pz_lua_api::bind_safehouse::install_safehouses(Vec::new());
-        *pz_lua_api::bind_bent_fences::shared_bent_fences().borrow_mut() = BentFences::default();
+        *pz_lua_api::bind_bent_fences::shared_bent_fences().borrow_mut() = Rc::default();
     }
 }
 

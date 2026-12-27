@@ -15,11 +15,12 @@ use std::rc::Rc;
 const CLASS: &str = "zombie.iso.BentFences";
 
 thread_local! {
-    static INSTANCE: Rc<RefCell<BentFences>> = Rc::default();
+    static INSTANCE: Rc<RefCell<Rc<BentFences>>> = Rc::default();
 }
 
-/// `BentFences.getInstance()`.
-pub fn shared_bent_fences() -> Rc<RefCell<BentFences>> {
+/// `BentFences.getInstance()`. The tables only change as a world loads, so
+/// whoever asks for them (each walking zombie does) shares the same ones.
+pub fn shared_bent_fences() -> Rc<RefCell<Rc<BentFences>>> {
     INSTANCE.with(Rc::clone)
 }
 
@@ -145,13 +146,14 @@ pub fn register(thread: &mut Thread) {
             return Err(java_err("java.lang.NullPointerException", String::new()));
         };
         let defs = fence_tile_defs(&t)?;
-        INSTANCE.with(|i| i.borrow_mut().add_fence_tiles(version, &defs));
+        INSTANCE.with(|i| Rc::make_mut(&mut i.borrow_mut()).add_fence_tiles(version, &defs));
         Ok(0)
     });
     b.method("Reset", |c| {
         crate::expose::this::<LuaBentFences>(c)?;
         INSTANCE.with(|i| {
             let mut i = i.borrow_mut();
+            let i = Rc::make_mut(&mut i);
             i.entries.clear();
             i.fence_map.clear();
         });

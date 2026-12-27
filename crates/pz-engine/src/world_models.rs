@@ -85,6 +85,8 @@ struct CharacterModel {
     set_name: String,
     /// What an animal looks like; empty for people.
     look: String,
+    /// Frames until the clothes are compared again ([`dressed_the_same`]).
+    look_again: u8,
     player: AnimationPlayer,
     animator: AdvancedAnimator,
     appearance: Option<Appearance>,
@@ -263,6 +265,7 @@ impl WorldModels {
                 skeleton,
                 set_name: set_name.into(),
                 look: String::new(),
+                look_again: 0,
                 player,
                 animator,
                 appearance: None,
@@ -720,6 +723,7 @@ impl WorldModels {
                 skeleton: false,
                 set_name: "synthetic".into(),
                 look: String::new(),
+                look_again: 0,
                 player,
                 animator,
                 appearance: None,
@@ -1035,11 +1039,14 @@ fn equipment_key(
     ))
 }
 
+/// Frames an unchanged zombie goes without its clothes being compared.
+const LOOK_AGAIN: u8 = 2;
+
 /// Whether an empty-handed zombie still looks like its model, without
 /// copying its clothes to find out: with a horde this is asked thousands of
 /// times a frame and the answer is nearly always yes. `false` only means
 /// that [`rebuild_if_changed`] has to compare everything.
-fn dressed_the_same(a: &mut Assets, model: &CharacterModel, chr: &LuaGameCharacter) -> bool {
+fn dressed_the_same(a: &mut Assets, model: &mut CharacterModel, chr: &LuaGameCharacter) -> bool {
     let (Some(old), Some(human)) = (&model.appearance, &chr.human_visual) else {
         return false;
     };
@@ -1056,17 +1063,31 @@ fn dressed_the_same(a: &mut Assets, model: &CharacterModel, chr: &LuaGameCharact
     }
     let core = pz_lua_api::bind_core::shared_core();
     let core = core.borrow();
-    old.simple_clothing == core.is_option_simple_clothing_textures(true)
-        && old.simple_weapon == core.get_option_simple_weapon_textures()
-        && old.human == *human
-        && old.worn.len() == chr.zombie.item_visuals.len()
+    if old.simple_clothing != core.is_option_simple_clothing_textures(true)
+        || old.simple_weapon != core.get_option_simple_weapon_textures()
+        || old.worn.len() != chr.zombie.item_visuals.len()
+    {
+        return false;
+    }
+    // Garment by garment is half of what animating a zombie costs. Known to
+    // be the same, it is not looked at for a few frames: blood shows up on
+    // the clothes 50 ms later at most.
+    if model.look_again > 0 {
+        model.look_again -= 1;
+        return true;
+    }
+    let same = old.human == *human
         && old.worn.iter().zip(&chr.zombie.item_visuals).all(|(was, now)| {
             let same_item = match (&was.clothing_item, &a.clothing_item(&now.clothing_item_name)) {
                 (Some(was), Some(now)) => Rc::ptr_eq(was, now) || was == now,
                 (was, now) => was.is_none() && now.is_none(),
             };
             same_item && was.visual == *now && was.body_location.is_none()
-        })
+        });
+    if same {
+        model.look_again = LOOK_AGAIN;
+    }
+    same
 }
 
 fn rebuild_if_changed(

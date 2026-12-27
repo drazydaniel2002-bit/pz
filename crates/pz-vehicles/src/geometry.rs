@@ -108,19 +108,21 @@ impl BaseVehicle {
     }
 
     fn refresh_polys(&self) {
-        if !self.st().poly_dirty {
-            return;
-        }
-        if self.st().poly_garage_check && self.st().square.is_some() {
-            let (x, y, z) = self.st().square.unwrap();
+        let to_check = self.st().square.filter(|_| self.st().poly_garage_check);
+        if let Some((x, y, z)) = to_check {
             // With the map in other hands the outline is the one of the last
-            // known room, and is made again the next time it is asked for.
+            // known room, and the room is looked at the next time.
             if let Some(room) = env::world().room_if_free(x, y, z) {
                 let garage = room.is_some_and(|r| r.contains("garagestorage"));
+                let reduction = if garage { -0.3 } else { 0.0 };
                 let mut st = self.st_mut();
-                st.radius_reduction_in_garage = if garage { -0.3 } else { 0.0 };
+                st.poly_dirty |= st.radius_reduction_in_garage != reduction;
+                st.radius_reduction_in_garage = reduction;
                 st.poly_garage_check = false;
             }
+        }
+        if !self.st().poly_dirty {
+            return;
         }
         let poly = self.init_poly(0.0);
         let r = 0.15 + self.st().radius_reduction_in_garage;
@@ -129,7 +131,7 @@ impl BaseVehicle {
         let mut st = self.st_mut();
         st.poly = poly;
         st.poly_plus_radius = plus;
-        st.poly_dirty = st.poly_garage_check && st.square.is_some();
+        st.poly_dirty = false;
         st.poly_plus_radius_min_x = -123.0;
         st.shadow_coord = shadow;
     }

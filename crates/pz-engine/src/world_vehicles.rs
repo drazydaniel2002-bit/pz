@@ -35,7 +35,7 @@ use pz_scripts::script_type::ScriptType;
 use pz_scripts::ScriptManager;
 use pz_sound::emitter::ParentObject;
 use pz_vehicle_render::lights::{cell_torches as render_cell_torches, LightbarWorldLights};
-use pz_vehicle_render::models::{MediaVehicleModels, VehicleModelSet};
+use pz_vehicle_render::models::{MediaVehicleModels, ModelCache, VehicleModelSet};
 use pz_vehicle_render::render::{render_vehicle_object, SquareLight, VehicleFrame};
 use pz_vehicles::cell_link;
 use pz_vehicles::chunk_physics::ChunkPhysics;
@@ -850,8 +850,10 @@ struct VehicleModelEntry {
 /// textures on demand.
 struct VehicleRenderStore {
     game_dir: PathBuf,
-    media: Option<MediaIndex>,
+    media: Option<Rc<MediaIndex>>,
     media_scanned: bool,
+    /// The models read so far, of all the vehicles.
+    read: Rc<ModelCache>,
     default_shadow: Option<Texture>,
     shadow_loaded: bool,
     models: HashMap<usize, VehicleModelEntry>,
@@ -864,6 +866,7 @@ impl VehicleRenderStore {
             game_dir,
             media: None,
             media_scanned: false,
+            read: Rc::default(),
             default_shadow: None,
             shadow_loaded: false,
             models: HashMap::new(),
@@ -871,10 +874,10 @@ impl VehicleRenderStore {
         }
     }
 
-    fn ensure_media(&mut self) -> Option<&MediaIndex> {
+    fn ensure_media(&mut self) -> Option<&Rc<MediaIndex>> {
         if !self.media_scanned {
             self.media_scanned = true;
-            self.media = MediaIndex::scan(&self.game_dir).ok();
+            self.media = MediaIndex::shared(&self.game_dir).ok();
         }
         self.media.as_ref()
     }
@@ -1492,7 +1495,7 @@ impl WorldVehicles {
             tm_cell.borrow_mut().shared_texture(fs, path)
         };
         // Load with `reflections: false` (`_noreflect`) until SkyBox textures are wired.
-        let model_source = MediaVehicleModels::new(&media, sm.clone(), false, &load_tex);
+        let model_source = MediaVehicleModels::with_cache(&media, sm.clone(), false, &load_tex, store.read.clone());
         let item_part_model = |_part: &PartRef, _model_id: &str| -> Option<String> { None };
 
         for v in &vehicles {

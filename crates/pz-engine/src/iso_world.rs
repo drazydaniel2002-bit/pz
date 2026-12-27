@@ -950,6 +950,7 @@ impl IsoWorld {
                 .unwrap_or(1.0) as f32;
             let bf = pz_lua_api::bind_bent_fences::shared_bent_fences();
             let mut bf = bf.borrow_mut();
+            let bf = Rc::make_mut(&mut bf);
             bf.thumpers_required = opt_int(&s, "ZombieLore.FenceThumpersRequired");
             bf.damage_multiplier = multiplier;
         }

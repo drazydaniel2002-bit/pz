@@ -6,8 +6,10 @@
 //! The scripts crate is not on this branch, so [`ModelScriptInfo`] and
 //! [`AnimationsMeshInfo`] carry just the fields model loading reads.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::{Rc, Weak};
 
 use crate::import::Format;
 
@@ -21,6 +23,24 @@ pub struct MediaIndex {
 }
 
 impl MediaIndex {
+    /// The index of `game_root`, read once while anyone still has it: the
+    /// characters and the vehicles look in the same tens of thousands of
+    /// files.
+    pub fn shared(game_root: &Path) -> std::io::Result<Rc<MediaIndex>> {
+        thread_local! {
+            static LAST: RefCell<(PathBuf, Weak<MediaIndex>)> = RefCell::default();
+        }
+        LAST.with(|last| {
+            let mut last = last.borrow_mut();
+            if let Some(index) = last.1.upgrade().filter(|_| last.0 == game_root) {
+                return Ok(index);
+            }
+            let index = Rc::new(Self::scan(game_root)?);
+            *last = (game_root.to_path_buf(), Rc::downgrade(&index));
+            Ok(index)
+        })
+    }
+
     /// Indexes `<game_root>/media` recursively.
     pub fn scan(game_root: &Path) -> std::io::Result<MediaIndex> {
         let mut idx = MediaIndex::default();

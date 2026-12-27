@@ -119,6 +119,7 @@ impl WorldModels {
             skeleton,
             set_name: set_name.into(),
             look,
+            look_again: 0,
             player,
             animator,
             appearance: None,

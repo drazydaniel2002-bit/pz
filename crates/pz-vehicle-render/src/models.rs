@@ -109,6 +109,20 @@ fn txt_mesh(data: &[u8], is_static: bool, id: u64) -> Option<pz_model::ModelMesh
     })
 }
 
+/// The models read so far. Whoever draws keeps it between frames: a model
+/// is read from the disk once, and no two meshes share an id.
+pub struct ModelCache {
+    models: RefCell<HashMap<String, Option<Rc<VehicleModel>>>>,
+    next_id: Cell<u64>,
+}
+
+impl Default for ModelCache {
+    fn default() -> Self {
+        // Vehicle mesh ids sit apart from the character resources' ids.
+        ModelCache { models: RefCell::default(), next_id: Cell::new(1 << 40) }
+    }
+}
+
 /// [`VehicleModelSource`] over the game's media files and model scripts.
 /// Textures come from `load_texture(path, flags)`.
 pub struct MediaVehicleModels<'a> {
@@ -117,8 +131,7 @@ pub struct MediaVehicleModels<'a> {
     /// `Core.getPerfReflectionsOnLoad()`.
     pub reflections: bool,
     pub load_texture: &'a dyn Fn(&str, i32) -> Option<Texture>,
-    cache: RefCell<HashMap<String, Option<Rc<VehicleModel>>>>,
-    next_id: Cell<u64>,
+    cache: Rc<ModelCache>,
 }
 
 impl<'a> MediaVehicleModels<'a> {
@@ -128,15 +141,18 @@ impl<'a> MediaVehicleModels<'a> {
         reflections: bool,
         load_texture: &'a dyn Fn(&str, i32) -> Option<Texture>,
     ) -> Self {
-        // Vehicle mesh ids sit apart from the character resources' ids.
-        MediaVehicleModels {
-            media,
-            scripts,
-            reflections,
-            load_texture,
-            cache: RefCell::new(HashMap::new()),
-            next_id: Cell::new(1 << 40),
-        }
+        Self::with_cache(media, scripts, reflections, load_texture, Rc::default())
+    }
+
+    /// The same, going on from the models already in `cache`.
+    pub fn with_cache(
+        media: &'a MediaIndex,
+        scripts: Rc<ScriptManager>,
+        reflections: bool,
+        load_texture: &'a dyn Fn(&str, i32) -> Option<Texture>,
+        cache: Rc<ModelCache>,
+    ) -> Self {
+        MediaVehicleModels { media, scripts, reflections, load_texture, cache }
     }
 
     fn load(&self, name: &str) -> Option<Rc<VehicleModel>> {
@@ -146,8 +162,8 @@ impl<'a> MediaVehicleModels<'a> {
         let (raw, sub) = split_mesh_path(&mesh_name);
         let (path, ty) = resolve_model_file(self.media, raw, AssetKind::Mesh)?;
         let data = std::fs::read(path).ok()?;
-        let id = self.next_id.get();
-        self.next_id.set(id + 1);
+        let id = self.cache.next_id.get();
+        self.cache.next_id.set(id + 1);
         let mm = match ty.import_format() {
             Some(format) => {
                 let params = MeshParams {
@@ -201,11 +217,11 @@ impl<'a> MediaVehicleModels<'a> {
 
 impl VehicleModelSource for MediaVehicleModels<'_> {
     fn model(&self, name: &str) -> Option<Rc<VehicleModel>> {
-        if let Some(m) = self.cache.borrow().get(name) {
+        if let Some(m) = self.cache.models.borrow().get(name) {
             return m.clone();
         }
         let m = self.load(name);
-        self.cache.borrow_mut().insert(name.to_string(), m.clone());
+        self.cache.models.borrow_mut().insert(name.to_string(), m.clone());
         m
     }
 }

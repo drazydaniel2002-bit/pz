@@ -1,0 +1,96 @@
+//! What each part of a frame costs the processor. The log of a session says
+//! it at the end, so a slow computer tells where its time goes.
+use std::cell::{Cell, RefCell};
+use std::time::Instant;
+
+struct Spent {
+    name: &'static str,
+    ms: f64,
+    /// The dearest single time.
+    worst: f64,
+}
+
+thread_local! {
+    static ON: Cell<bool> = const { Cell::new(false) };
+    /// What the parts inside the running one have taken.
+    static INSIDE: Cell<f64> = const { Cell::new(0.0) };
+    static SPENT: RefCell<(u32, Vec<Spent>)> = const { RefCell::new((0, Vec::new())) };
+}
+
+/// Starts counting, from nothing.
+pub fn start() {
+    ON.set(true);
+    INSIDE.set(0.0);
+    SPENT.with(|s| *s.borrow_mut() = (0, Vec::new()));
+}
+
+/// A frame of play went by.
+pub fn frame() {
+    if ON.get() {
+        SPENT.with(|s| s.borrow_mut().0 += 1);
+    }
+}
+
+/// Runs `f`; its time counts for `name`, without that of the parts in it.
+pub fn of<R>(name: &'static str, f: impl FnOnce() -> R) -> R {
+    if !ON.get() {
+        return f();
+    }
+    let outer = INSIDE.replace(0.0);
+    let start = Instant::now();
+    let result = f();
+    let ms = start.elapsed().as_secs_f64() * 1000.0;
+    let own = (ms - INSIDE.get()).max(0.0);
+    INSIDE.set(outer + ms);
+    SPENT.with(|s| {
+        let parts = &mut s.borrow_mut().1;
+        match parts.iter_mut().find(|p| p.name == name) {
+            Some(p) => {
+                p.ms += own;
+                p.worst = p.worst.max(own);
+            }
+            None => parts.push(Spent { name, ms: own, worst: own }),
+        }
+    });
+    result
+}
+
+/// `name mean (worst)` in milliseconds per frame, the dearest first.
+pub fn summary() -> Option<String> {
+    SPENT.with(|s| {
+        let (frames, parts) = &mut *s.borrow_mut();
+        if *frames == 0 {
+            return None;
+        }
+        parts.sort_by(|a, b| b.ms.total_cmp(&a.ms));
+        let each = f64::from(*frames);
+        let total: f64 = parts.iter().map(|p| p.ms).sum::<f64>() / each;
+        let list: Vec<String> = parts
+            .iter()
+            .filter(|p| p.ms / each >= 0.005 || p.worst >= 5.0)
+            .map(|p| format!("{} {:.2} ({:.1})", p.name, p.ms / each, p.worst))
+            .collect();
+        Some(format!("{total:.2} ms per frame in {frames} frames: {}", list.join(", ")))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_part_does_not_count_what_is_inside_it() {
+        start();
+        let wait = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
+        of("fuera", || {
+            wait(4);
+            of("dentro", || wait(30));
+        });
+        frame();
+        let told = summary().expect("one frame went by");
+        assert!(told.find("dentro") < told.find("fuera"), "{told}");
+        ON.set(false);
+        of("nada", || ());
+        assert!(!summary().unwrap_or_default().contains("nada"));
+    }
+}
