@@ -1,0 +1,64 @@
+# Pasa Microsoft Defender por los .exe ya publicados, para saber qué dice y de qué archivo. No publica nada.
+name: Antivirus
+
+on:
+  push:
+    branches: [rendimiento]
+    paths: [".github/workflows/antivirus.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  defender:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Bajar las compilaciones 17, 18 y 19
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/av" && cd "$RUNNER_TEMP/av"
+          gh run download 52066876260 -n cuarentena-windows -D v17
+          gh run download 52098423596 -n cuarentena-windows -D v18
+          gh run download 52149414636 -n cuarentena-windows -D v19
+          sha256sum v*/Cuarentena.exe
+
+      - name: Defender al día
+        shell: pwsh
+        run: |
+          $mp = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
+          Set-MpPreference -MAPSReporting Advanced -ErrorAction Continue
+          Set-MpPreference -CloudBlockLevel High -ErrorAction Continue
+          & $mp -SignatureUpdate
+          Get-MpComputerStatus | Select-Object AMServiceEnabled, AntivirusEnabled, RealTimeProtectionEnabled, AntivirusSignatureVersion, AntivirusSignatureLastUpdated | Format-List
+          & $mp -ValidateMapsConnection
+          exit 0
+
+      - name: Lo que dice de cada archivo
+        shell: pwsh
+        run: |
+          $mp = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
+          foreach ($v in 'v17', 'v18', 'v19') {
+            $exe = "$env:RUNNER_TEMP\av\$v\Cuarentena.exe"
+            # Como recién bajado de internet.
+            Set-Content -Path $exe -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
+            Write-Host "===== $v launcher"
+            & $mp -Scan -ScanType 3 -File $exe -DisableRemediation
+            Write-Host "codigo $LASTEXITCODE"
+            $env:CUARENTENA_CASA = "$env:RUNNER_TEMP\av\casa_$v"
+            Start-Process -Wait -FilePath $exe -ArgumentList '--comprobar'
+            foreach ($f in Get-ChildItem -Recurse -File $env:CUARENTENA_CASA -Include *.exe, *.dll) {
+              Write-Host "===== $v $($f.Name) $($f.Length)"
+              & $mp -Scan -ScanType 3 -File $f.FullName -DisableRemediation
+              Write-Host "codigo $LASTEXITCODE"
+            }
+          }
+          Write-Host '===== historial'
+          Get-MpThreat | Format-List ThreatName, SeverityID, CategoryID, Resources
+          Get-MpThreatDetection | Format-List
+          exit 0
