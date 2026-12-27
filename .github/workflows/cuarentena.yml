@@ -1,6 +1,7 @@
-# Compila el motor y el launcher para Windows y, en `main`, publica Cuarentena.exe en la Release
+# Compila el motor y el launcher para Windows y, en `main`, publica Cuarentena.zip en la Release
 # `cuarentena`, siempre con el mismo enlace:
-#   https://github.com/<dueño>/<repo>/releases/download/cuarentena/Cuarentena.exe
+#   https://github.com/<dueño>/<repo>/releases/download/cuarentena/Cuarentena.zip
+# También Cuarentena.exe (el launcher solo): con él se actualizan los launchers hasta la compilación 19.
 name: Cuarentena (Windows)
 
 on:
@@ -49,7 +50,7 @@ jobs:
             launcher
           cache-on-failure: true
 
-      # NVIDIA no deja repartir su SDK suelto: se baja aquí, y solo su DLL acaba dentro del programa.
+      # NVIDIA no deja repartir su SDK suelto: se baja aquí, y solo su DLL acaba en el .zip, con su licencia.
       - name: SDK de DLSS y cabeceras de Vulkan
         env:
           MSYS_NO_PATHCONV: 1 # que Git Bash no tome «/include/» por una ruta del disco
@@ -73,28 +74,25 @@ jobs:
       - name: Motor (perfil dist, el más rápido)
         run: cargo build --locked --profile dist -p pz-client --features dlss
 
-      - name: Launcher, con el motor dentro
+      - name: Launcher
         working-directory: launcher
         env:
           CUARENTENA_REPO: ${{ github.repository }}
           CUARENTENA_NUMERO: ${{ github.run_number }}
         run: |
+          # Solo apunta su SHA-256: el motor va a su lado, no dentro.
           export CUARENTENA_MOTOR="$GITHUB_WORKSPACE/target/dist/pz-client.exe"
-          export CUARENTENA_DLSS="$DLSS_SDK/lib/Windows_x86_64/rel/nvngx_dlss.dll"
           test -s "$CUARENTENA_MOTOR"
           cargo build --locked --release
 
-      - name: El launcher saca su motor y el motor responde
+      - name: El launcher encuentra su motor y el motor responde
         run: |
-          mkdir -p salida
-          cp launcher/target/release/cuarentena.exe salida/Cuarentena.exe
-          CUARENTENA_CASA="$RUNNER_TEMP/casa" ./salida/Cuarentena.exe --comprobar > comprobar.txt 2>&1 || { cat comprobar.txt; exit 1; }
+          mkdir -p salida/Cuarentena
+          cp launcher/target/release/cuarentena.exe salida/Cuarentena/Cuarentena.exe
+          cp target/dist/pz-client.exe "$DLSS_SDK/lib/Windows_x86_64/rel/nvngx_dlss.dll" salida/Cuarentena/
+          CUARENTENA_CASA="$RUNNER_TEMP/casa" ./salida/Cuarentena/Cuarentena.exe --comprobar > comprobar.txt 2>&1 || { cat comprobar.txt; exit 1; }
           cat comprobar.txt
-          # Un .exe con ventana no siempre enseña su salida: lo que cuenta es que el motor esté y arranque.
-          motor=$(find "$RUNNER_TEMP/casa/motor" -name pz-client.exe)
-          cmp "$motor" target/dist/pz-client.exe
-          cmp "$(dirname "$motor")/nvngx_dlss.dll" "$DLSS_SDK/lib/Windows_x86_64/rel/nvngx_dlss.dll"
-          "$motor" --help
+          ./salida/Cuarentena/pz-client.exe --help
 
       # Lo abre de verdad en Windows: se tiene que quedar abierto. La captura va con la compilación.
       - name: La ventana del launcher se abre
@@ -105,7 +103,7 @@ jobs:
           $env:CUARENTENA_CASA = "$env:RUNNER_TEMP\casa"
           foreach ($pagina in 'Jugar', 'Gráficos') {
             $env:CUARENTENA_PAGINA = $pagina
-            $p = Start-Process salida\Cuarentena.exe -PassThru
+            $p = Start-Process salida\Cuarentena\Cuarentena.exe -PassThru
             Start-Sleep 10
             if ($p.HasExited) { throw "El launcher se ha cerrado solo (código $($p.ExitCode))" }
             $p.Refresh()
@@ -130,15 +128,30 @@ jobs:
         run: cargo test --locked
 
       - name: Licencias de lo que va dentro
-        run: python launcher/herramientas/licencias.py salida/LICENCIAS.txt
+        run: python launcher/herramientas/licencias.py salida/Cuarentena/LICENCIAS.txt
 
-      - name: Datos de la versión
+      - name: El .zip y los datos de la versión
         run: |
           cd salida
-          sha=$(sha256sum Cuarentena.exe | cut -d' ' -f1)
-          printf '{"numero": %s, "archivo": "Cuarentena.exe", "sha256": "%s"}\n' "$GITHUB_RUN_NUMBER" "$sha" > version.json
+          python -c "import shutil; shutil.make_archive('Cuarentena', 'zip', '.', 'Cuarentena')"
+          unzip -l Cuarentena.zip
+          cp Cuarentena/Cuarentena.exe Cuarentena/LICENCIAS.txt .
+          huella() { sha256sum "$1" | cut -d' ' -f1; }
+          printf '{"numero": %s, "archivo": "Cuarentena.exe", "sha256": "%s", "paquete": "Cuarentena.zip", "sha256_paquete": "%s"}\n' \
+            "$GITHUB_RUN_NUMBER" "$(huella Cuarentena.exe)" "$(huella Cuarentena.zip)" > version.json
           cat version.json
           ls -la
+
+      # Lo que diría el Defender de un jugador. Si marca algo, no se publica.
+      - name: Microsoft Defender
+        shell: powershell
+        timeout-minutes: 8
+        run: >-
+          ./launcher/herramientas/defender.ps1 -Archivos
+          'salida/Cuarentena.zip,salida/Cuarentena/Cuarentena.exe,salida/Cuarentena/pz-client.exe,salida/Cuarentena/nvngx_dlss.dll'
+
+      - name: Quitar la carpeta que ya va en el .zip
+        run: rm -r salida/Cuarentena
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -162,14 +175,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          (cd salida && echo "$(jq -r .sha256 version.json)  Cuarentena.exe" | sha256sum -c)
-          notas="Compilación $GITHUB_RUN_NUMBER ($GITHUB_SHA). Descarga Cuarentena.exe y ábrelo: lleva el motor dentro. Necesitas tu copia de Project Zomboid (build 42)."
+          (cd salida && jq -r '"\(.sha256)  \(.archivo)", "\(.sha256_paquete)  \(.paquete)"' version.json | sha256sum -c)
+          notas="Compilación $GITHUB_RUN_NUMBER ($GITHUB_SHA). Descarga Cuarentena.zip, descomprímelo entero y abre Cuarentena.exe. Necesitas tu copia de Project Zomboid (build 42)."
           if gh release view cuarentena >/dev/null 2>&1; then
             # Primero el programa y al final version.json: quien mire a medias no ve una versión que aún no está.
-            gh release upload cuarentena salida/Cuarentena.exe salida/LICENCIAS.txt --clobber
+            gh release upload cuarentena salida/Cuarentena.zip salida/Cuarentena.exe salida/LICENCIAS.txt --clobber
             gh release upload cuarentena salida/version.json --clobber
             gh release edit cuarentena --notes "$notas" --target "$GITHUB_SHA"
           else
-            gh release create cuarentena salida/Cuarentena.exe salida/LICENCIAS.txt salida/version.json \
+            gh release create cuarentena salida/Cuarentena.zip salida/Cuarentena.exe salida/LICENCIAS.txt salida/version.json \
               --title "Cuarentena" --notes "$notas" --target "$GITHUB_SHA"
           fi

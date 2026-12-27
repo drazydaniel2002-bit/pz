@@ -597,8 +597,13 @@ impl Launcher {
     fn novedad(&self, cx: &mut Context<Self>) -> Option<Div> {
         let caja = |hijo: Stateful<Div>| div().absolute().top(px(18.)).right(px(22.)).child(hijo);
         match &self.actualizacion {
-            Actualizacion::Hay(_) if matches!(self.estado, Juego::Parado) => Some(caja(
-                con_icono(boton("actualizar", Tono::Normal, 38.), "bajar", Tono::Normal, "Hay una versión nueva: instalar")
+            Actualizacion::Hay(n) if matches!(self.estado, Juego::Parado) => Some(caja(
+                con_icono(
+                    boton("actualizar", Tono::Normal, 38.),
+                    "bajar",
+                    Tono::Normal,
+                    if n.falta_motor { "Descargar el motor" } else { "Hay una versión nueva: instalar" },
+                )
                     .on_click(cx.listener(|yo, _, _, cx| yo.actualizar(cx))),
             )),
             Actualizacion::Bajando { parte, .. } => Some(caja(

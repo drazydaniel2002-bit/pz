@@ -559,14 +559,34 @@ Vive en `launcher/`, con su propio `Cargo.toml`, y usa GPUI. No comparte código
 programa con sus opciones (`pz-client --help`).
 
 - `steam.rs` busca el juego; `partidas.rs`, las partidas; `ajustes.rs` guarda lo elegido y monta los argumentos.
-- `motor.rs` saca el motor de dentro del `.exe` a `%LOCALAPPDATA%\Cuarentena\motor`, comprueba su huella y lo arranca. Lo
-  que dice queda en `registros\ultimo.log`.
-- `novedades.rs` mira `version.json` en la Release `cuarentena`, baja la versión nueva y la comprueba con su SHA-256. Solo
-  funciona con el repositorio público: GitHub no deja bajar de una Release privada sin cuenta.
+- `motor.rs` busca el motor: al lado del launcher, como viene en el `.zip`, o en `%LOCALAPPDATA%\Cuarentena\motor`. Solo
+  arranca el que tenga la huella (SHA-256) del que se compiló con él. Lo que dice queda en `registros\ultimo.log`.
+- `novedades.rs` mira `version.json` en la Release `cuarentena`, baja el `.zip` nuevo, lo comprueba con su SHA-256 y cambia
+  el launcher y el motor. Si al launcher le falta su motor, ofrece bajarlo igual. Solo funciona con el repositorio público:
+  GitHub no deja bajar de una Release privada sin cuenta.
 - El fondo y el icono se dibujan con `launcher/herramientas/*.py`; no son del juego.
 
 Para probarlo sin tocar nada tuyo: `CUARENTENA_CASA` y `CUARENTENA_DATOS` cambian sus carpetas, `CUARENTENA_MOTOR_RUTA`
 usa otro motor y `CUARENTENA_PAGINA` abre en otra página.
+
+### Windows marcó la 19 como virus (versión 20)
+
+El Defender de un jugador cortó la descarga de `Cuarentena.exe` de la 19: «Caballo de Troya», sin decir el nombre. Lo que
+se comprobó:
+
+- La 17, la 18 y la 19, con su motor y la DLL de NVIDIA, analizadas con un Defender con las firmas del mismo día y con
+  ClamAV: nada. (Lo de «como al bajarlo con el navegador» no cuenta: esas máquinas de GitHub excluyen sus discos.)
+- La DLL de dentro es, byte a byte, la del SDK oficial. Entre la 18 y la 19 no cambió nada del launcher ni entró ninguna
+  biblioteca nueva.
+
+No se sabe qué le molestó. Sí se quitó lo que más se parece a un virus: hasta la 19 el `.exe` llevaba dentro otro
+programa y una DLL comprimidos, los sacaba al disco y los abría. Desde la 20 son un `.zip` con cada archivo a la vista, y
+el motor lleva su nombre y su versión. La compilación pasa Defender por todo antes de publicar, y antes comprueba que
+detecta el archivo de prueba EICAR; si marca algo, no se publica. Eso no garantiza que no vuelva a pasar: lo único que lo
+evita del todo es firmar el programa, que se paga.
+
+Los launchers hasta la 19 solo saben cambiarse por otro `.exe`: por eso la Release sigue llevando `Cuarentena.exe`, el
+launcher solo, que al abrirse ofrece bajar el motor.
 
 ## Lo siguiente
 

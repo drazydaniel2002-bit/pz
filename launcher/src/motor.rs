@@ -1,22 +1,31 @@
-//! El motor: sacarlo del launcher, arrancarlo y seguir lo que dice.
+//! El motor: encontrarlo, arrancarlo y seguir lo que dice.
 use crate::ajustes::{Ajustes, Inicio};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, Sender};
 
-/// El motor comprimido que mete `build.rs` (vacío si se compiló sin él).
-static MOTOR: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/motor.gz"));
-/// La DLL de DLSS, que el motor busca a su lado (vacía si se compiló sin ella).
-static DLSS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dlss.gz"));
-const HUELLA_DLSS: &str = env!("CUARENTENA_DLSS_HUELLA");
-const NOMBRE_DLSS: &str = "nvngx_dlss.dll";
-/// El SHA-256 del motor sin comprimir.
+/// El SHA-256 del motor que se compiló con este launcher (vacío si se compiló sin él).
 const HUELLA: &str = env!("CUARENTENA_MOTOR_HUELLA");
-const NOMBRE: &str = if cfg!(windows) { "pz-client.exe" } else { "pz-client" };
+pub const NOMBRE: &str = if cfg!(windows) { "pz-client.exe" } else { "pz-client" };
+/// La DLL de DLSS, que el motor busca a su lado.
+pub const NOMBRE_DLSS: &str = "nvngx_dlss.dll";
 
-fn huella(b: &[u8]) -> String {
+pub fn huella(b: &[u8]) -> String {
     <sha2::Sha256 as sha2::Digest>::digest(b).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Las carpetas donde puede estar el motor: al lado del launcher, como viene en el .zip, o en la del
+/// launcher, si alguien se llevó solo `Cuarentena.exe`.
+fn carpetas() -> Vec<PathBuf> {
+    let al_lado = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.to_path_buf()));
+    al_lado.into_iter().chain([crate::rutas::launcher().join("motor")]).collect()
+}
+
+/// Dónde poner el motor de una versión nueva: donde esté el de ahora.
+pub fn carpeta() -> PathBuf {
+    let todas = carpetas();
+    todas.iter().find(|c| c.join(NOMBRE).is_file()).or(todas.last()).cloned().expect("siempre hay una")
 }
 
 /// El ejecutable del motor, listo para arrancar.
@@ -24,51 +33,25 @@ pub fn preparar() -> Result<PathBuf, String> {
     if let Some(p) = std::env::var_os("CUARENTENA_MOTOR_RUTA") {
         return Ok(PathBuf::from(p));
     }
-    if !MOTOR.is_empty() {
-        let motor = sacar(MOTOR, HUELLA, &crate::rutas::launcher().join("motor"))?;
-        if !DLSS.is_empty() {
-            poner(DLSS, HUELLA_DLSS, &motor.with_file_name(NOMBRE_DLSS))?;
-        }
-        return Ok(motor);
-    }
-    let al_lado = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join(NOMBRE)));
-    al_lado.filter(|p| p.is_file()).ok_or_else(|| format!("Falta el motor: pon {NOMBRE} al lado del launcher."))
+    buscar(&carpetas(), HUELLA)
 }
 
-/// Deja el motor en `carpeta/<huella>/`. Si ya está y es el mismo, no toca nada.
-fn sacar(comprimido: &[u8], esperada: &str, carpeta: &Path) -> Result<PathBuf, String> {
-    let destino = carpeta.join(&esperada[..12]).join(NOMBRE);
-    if !poner(comprimido, esperada, &destino)? {
-        return Ok(destino);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&destino, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
-    }
-    // Los motores de versiones anteriores ya no hacen falta.
-    if let Ok(viejos) = std::fs::read_dir(carpeta) {
-        for v in viejos.flatten().map(|v| v.path()).filter(|v| Some(v.as_path()) != destino.parent()) {
-            let _ = std::fs::remove_dir_all(v);
+/// El motor que tenga la huella `esperada`; cualquiera, si no se espera ninguna.
+fn buscar(carpetas: &[PathBuf], esperada: &str) -> Result<PathBuf, String> {
+    let hay: Vec<PathBuf> = carpetas.iter().map(|c| c.join(NOMBRE)).filter(|p| p.is_file()).collect();
+    let el_mio = |p: &&PathBuf| esperada.is_empty() || std::fs::read(p).is_ok_and(|b| huella(&b) == esperada);
+    hay.iter().find(el_mio).cloned().ok_or_else(|| {
+        if hay.is_empty() {
+            format!("Falta el motor ({NOMBRE}). Descomprime el .zip entero, sin sacar archivos sueltos, o pulsa «Descargar el motor».")
+        } else {
+            "El motor no es el de esta versión del launcher. Pulsa «Descargar el motor».".to_string()
         }
-    }
-    Ok(destino)
+    })
 }
 
-/// Descomprime en `destino` lo que tenga la huella `esperada`; `false` si ya estaba.
-fn poner(comprimido: &[u8], esperada: &str, destino: &Path) -> Result<bool, String> {
-    if std::fs::read(destino).is_ok_and(|b| huella(&b) == esperada) {
-        return Ok(false);
-    }
-    let mut entero = Vec::new();
-    flate2::read::GzDecoder::new(comprimido)
-        .read_to_end(&mut entero)
-        .map_err(|e| format!("El motor que trae el launcher está dañado: {e}"))?;
-    if huella(&entero) != esperada {
-        return Err("El motor que trae el launcher está dañado: vuelve a descargarlo.".into());
-    }
-    crate::rutas::escribir(destino, &entero).map_err(|e| format!("No se pudo guardar el motor en {}: {e}", destino.display()))?;
-    Ok(true)
+/// El motor que necesita este launcher no está.
+pub fn falta() -> bool {
+    preparar().is_err()
 }
 
 /// Lo que cuenta una partida en marcha.
@@ -228,12 +211,6 @@ pub fn motivo(consola: &[String], codigo: Option<i32>) -> String {
 mod tests {
     use super::*;
 
-    fn comprimir(b: &[u8]) -> Vec<u8> {
-        let mut g = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
-        g.write_all(b).unwrap();
-        g.finish().unwrap()
-    }
-
     #[test]
     fn el_registro_se_copia_con_su_principio() {
         let texto: String = (0..10).map(|i| format!("{i}\n")).collect();
@@ -242,27 +219,22 @@ mod tests {
     }
 
     #[test]
-    fn saca_el_motor_lo_repara_y_borra_los_viejos() {
+    fn el_motor_es_el_de_esta_version_o_se_dice_por_que_no() {
         let base = crate::pruebas::carpeta("motor");
-        std::fs::create_dir_all(base.join("viejo")).unwrap();
-        std::fs::write(base.join("viejo/pz-client"), b"antiguo").unwrap();
-        let (uno, h) = (comprimir(b"motor uno"), huella(b"motor uno"));
-        let ruta = sacar(&uno, &h, &base).unwrap();
-        assert_eq!(std::fs::read(&ruta).unwrap(), b"motor uno");
-        assert!(!base.join("viejo").exists());
-        // Un archivo a medias se vuelve a sacar.
-        std::fs::write(&ruta, b"mot").unwrap();
-        assert_eq!(std::fs::read(sacar(&uno, &h, &base).unwrap()).unwrap(), b"motor uno");
-        // Lo que va a su lado, igual: solo se escribe si falta o no es el mismo.
-        let (dll, hd) = (comprimir(b"dll"), huella(b"dll"));
-        let al_lado = ruta.with_file_name(NOMBRE_DLSS);
-        assert_eq!((poner(&dll, &hd, &al_lado), poner(&dll, &hd, &al_lado)), (Ok(true), Ok(false)));
-        assert_eq!(std::fs::read(&al_lado).unwrap(), b"dll");
-        assert_eq!(sacar(&uno, &h, &base).unwrap(), ruta);
-        assert!(al_lado.exists());
-        // Lo que no cuadra con su huella nunca se instala.
-        assert!(sacar(&comprimir(b"otro"), &h.replace(|c: char| c.is_ascii_digit(), "a"), &base).is_err());
-        assert!(sacar(&uno[..uno.len() / 2], &huella(b"x"), &base).is_err());
+        let (lado, casa) = (base.join("lado"), base.join("casa"));
+        let las_dos = [lado.clone(), casa.clone()];
+        for c in &las_dos {
+            std::fs::create_dir_all(c).unwrap();
+        }
+        let h = huella(b"motor");
+        assert!(buscar(&las_dos, &h).unwrap_err().contains("Falta el motor"));
+        std::fs::write(lado.join(NOMBRE), b"viejo").unwrap();
+        assert!(buscar(&las_dos, &h).unwrap_err().contains("no es el de esta"));
+        assert_eq!(buscar(&las_dos, "").unwrap(), lado.join(NOMBRE));
+        std::fs::write(casa.join(NOMBRE), b"motor").unwrap();
+        assert_eq!(buscar(&las_dos, &h).unwrap(), casa.join(NOMBRE));
+        std::fs::write(lado.join(NOMBRE), b"motor").unwrap();
+        assert_eq!(buscar(&las_dos, &h).unwrap(), lado.join(NOMBRE));
     }
 
     #[test]

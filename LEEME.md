@@ -9,15 +9,17 @@ lee de tu instalación de Steam. Proyecto no oficial, sin relación con The Indi
 
 ## Descargar y jugar
 
-1. Baja **[Cuarentena.exe](https://github.com/drazydaniel2002-bit/pz/releases/download/cuarentena/Cuarentena.exe)**. Es
-   un solo archivo: lleva el motor dentro. El enlace es siempre el de la última versión.
-2. Ábrelo. Encuentra Project Zomboid en tus bibliotecas de Steam; si no, elige la carpeta tú.
+1. Baja **[Cuarentena.zip](https://github.com/drazydaniel2002-bit/pz/releases/download/cuarentena/Cuarentena.zip)**. El
+   enlace es siempre el de la última versión.
+2. Descomprímelo entero (clic derecho, «Extraer todo») y abre `Cuarentena.exe`. Encuentra Project Zomboid en tus
+   bibliotecas de Steam; si no, elige la carpeta tú.
 3. «Jugar» abre el menú del juego. «Partidas» empieza una con un superviviente al azar o carga una guardada.
 
 Las partidas van a `Zomboid-rs`, en tu carpeta de usuario. Las del juego original, en `Zomboid`, no se tocan.
 
 Windows puede avisar de que no conoce el programa, porque no está firmado: «Más información» y «Ejecutar
-de todas formas».
+de todas formas». Si lo que dice es que tiene un virus, no lo abras ni apagues el antivirus: avísanos con el nombre
+que ponga en «Historial de protección».
 
 ## Qué funciona y qué falta
 
@@ -68,7 +70,7 @@ GitHub hace lo mismo con cada cambio en `main` (`.github/workflows/cuarentena.ym
 
 ## Licencias
 
-El motor y el launcher son MIT ([LICENSE](LICENSE)). La DLL de DLSS que va dentro del `.exe` es de NVIDIA y tiene su
+El motor y el launcher son MIT ([LICENSE](LICENSE)). La DLL de DLSS que va en el `.zip` es de NVIDIA y tiene su
 propia licencia. Las letras del launcher son Barlow y Barlow Condensed, esta con otro nombre (SIL Open
 Font License, `launcher/assets/fuentes/OFL.txt`). Los avisos de lo que el motor adapta de otros están en cada módulo, y los
-de todas las bibliotecas que van dentro del `.exe`, en el `LICENCIAS.txt` de la Release.
+de todas las bibliotecas que van en el programa, en su `LICENCIAS.txt`.

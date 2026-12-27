@@ -1,12 +1,16 @@
-# Pasa Microsoft Defender por los .exe ya publicados, para saber qué dice y de qué archivo. No publica nada
-# ni abre los programas: solo los mira.
+# Pasa Microsoft Defender por una compilación ya hecha, por si algún jugador dice que su antivirus la marca.
+# No publica nada ni abre los programas: solo los mira.
 name: Antivirus
 
 on:
   push:
     branches: [rendimiento]
-    paths: [".github/workflows/antivirus.yml"]
+    paths: [".github/workflows/antivirus.yml", "launcher/herramientas/defender.ps1"]
   workflow_dispatch:
+    inputs:
+      compilacion:
+        description: El número largo de la compilación (el del enlace, /actions/runs/…)
+        required: true
 
 permissions:
   contents: read
@@ -14,114 +18,22 @@ permissions:
 
 jobs:
   defender:
-    name: Defender ${{ matrix.numero }}
     runs-on: windows-latest
     timeout-minutes: 12
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { numero: 17, compilacion: 52066876260 }
-          - { numero: 18, compilacion: 52098423596 }
-          - { numero: 19, compilacion: 52149414636 }
     steps:
-      - name: Bajar la compilación y sacar lo que lleva dentro
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Bajar la compilación
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: |
-          gh run download ${{ matrix.compilacion }} -n cuarentena-windows -D "$RUNNER_TEMP/av"
-          cd "$RUNNER_TEMP/av"
-          sha256sum Cuarentena.exe
-          python - <<'P'
-          import zlib
-          b = open('Cuarentena.exe', 'rb').read()
-          i = n = 0
-          while (i := b.find(b'\x1f\x8b\x08', i)) >= 0:
-              try:
-                  d = zlib.decompressobj(31)
-                  o = d.decompress(b[i:])
-                  if d.eof and o[:2] == b'MZ':
-                      n += 1
-                      open(f'dentro{n}.exe', 'wb').write(o)
-                      print(f'dentro{n}.exe', len(o))
-              except zlib.error:
-                  pass
-              i += 3
-          P
-
-      - name: Defender al día
-        shell: pwsh
-        timeout-minutes: 4
-        run: |
-          $mp = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
-          Set-MpPreference -MAPSReporting Advanced -ErrorAction Continue
-          Set-MpPreference -DisableBlockAtFirstSeen $false -ErrorAction Continue
-          Set-MpPreference -DisableIOAVProtection $false -ErrorAction Continue
-          Set-MpPreference -DisableRealtimeMonitoring $false -ErrorAction Continue
-          & $mp -SignatureUpdate | Select-Object -Last 3
-          Get-MpComputerStatus | Select-Object AntivirusEnabled, RealTimeProtectionEnabled, IoavProtectionEnabled, AntivirusSignatureVersion | Format-List
-          Get-ChildItem "$env:RUNNER_TEMP\av" | Format-Table Name, Length
-          exit 0
-
-      - name: Mirar cada archivo
-        shell: pwsh
-        timeout-minutes: 4
-        run: |
-          $mp = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
-          foreach ($f in Get-ChildItem "$env:RUNNER_TEMP\av\*.exe") {
-            Write-Host "===== $($f.Name)"
-            & $mp -Scan -ScanType 3 -File $f.FullName -DisableRemediation
-            Write-Host "codigo $LASTEXITCODE"
-          }
-          exit 0
-
-      # Lo mismo que hace un navegador al acabar una descarga: IAttachmentExecute::Save.
-      - name: Como al bajarlo con el navegador
+          COMPILACION: ${{ inputs.compilacion || '52149414636' }}
+        run: gh run download "$COMPILACION" -n cuarentena-windows -D "$RUNNER_TEMP/av" && ls -la "$RUNNER_TEMP/av"
+      - name: Microsoft Defender
         shell: powershell
-        timeout-minutes: 3
+        timeout-minutes: 8
         run: |
-          Add-Type -TypeDefinition @'
-          using System;
-          using System.Runtime.InteropServices;
-          [ComImport, Guid("73db1241-1e85-4581-8e4f-a81e1d0f8c57"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-          public interface IAttachmentExecute {
-            [PreserveSig] int SetClientTitle([MarshalAs(UnmanagedType.LPWStr)] string t);
-            [PreserveSig] int SetClientGuid(ref Guid g);
-            [PreserveSig] int SetLocalPath([MarshalAs(UnmanagedType.LPWStr)] string p);
-            [PreserveSig] int SetFileName([MarshalAs(UnmanagedType.LPWStr)] string n);
-            [PreserveSig] int SetSource([MarshalAs(UnmanagedType.LPWStr)] string s);
-            [PreserveSig] int SetReferrer([MarshalAs(UnmanagedType.LPWStr)] string r);
-            [PreserveSig] int CheckPolicy();
-            [PreserveSig] int Prompt(IntPtr h, int p, out int a);
-            [PreserveSig] int Save();
-          }
-          public static class Bajada {
-            public static string Guardar(string ruta, string origen) {
-              var a = (IAttachmentExecute)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("4125dd96-e03a-4103-8f70-e0597d803b9c")));
-              var g = new Guid("6f1c2b0a-3c1e-4f6e-9a55-0d6d1c5f7a11");
-              a.SetClientGuid(ref g);
-              a.SetLocalPath(ruta);
-              a.SetSource(origen);
-              return "Save = 0x" + a.Save().ToString("X8");
-            }
-          }
-          '@
-          $de = 'https://github.com/${{ github.repository }}/releases/download/cuarentena/Cuarentena.exe'
-          foreach ($f in 'Cuarentena.exe', 'dentro1.exe', 'dentro2.exe') {
-            $copia = "$env:RUNNER_TEMP\av\bajado_$f"
-            Copy-Item "$env:RUNNER_TEMP\av\$f" $copia -ErrorAction Continue
-            Write-Host "===== $f  $([Bajada]::Guardar($copia, $de))  sigue: $(Test-Path $copia)"
-          }
-          exit 0
-
-      - name: Lo que ha encontrado
-        if: always()
-        shell: pwsh
-        run: |
-          Get-MpThreat | Format-List ThreatName, SeverityID, CategoryID, Resources
-          Get-MpThreatDetection | Format-List
-          Get-WinEvent -LogName 'Microsoft-Windows-Windows Defender/Operational' -MaxEvents 60 -ErrorAction Continue |
-            Where-Object Id -in 1006, 1007, 1008, 1015, 1116, 1117, 1118, 1119 | Format-List TimeCreated, Id, Message
-          exit 0
+          $todos = Get-ChildItem "$env:RUNNER_TEMP\av\*" -Include *.exe, *.zip | ForEach-Object FullName
+          ./launcher/herramientas/defender.ps1 -Archivos ($todos -join ',')

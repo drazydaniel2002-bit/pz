@@ -1,6 +1,6 @@
 //! Cuarentena: el launcher de Project Zomboid con el motor en Rust.
 //!
-//! Encuentra el juego en Steam, lleva el motor dentro, lo arranca con los gráficos elegidos y enseña
+//! Encuentra el juego en Steam y el motor a su lado, lo arranca con los gráficos elegidos y enseña
 //! las partidas y lo que dice el motor. El juego (mapas, texturas, sonidos, Lua) lo pone la copia del
 //! jugador: aquí no va nada suyo.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -64,7 +64,7 @@ impl AssetSource for Recursos {
 fn main() {
     match std::env::args().nth(1).as_deref() {
         Some("--version") => return println!("cuarentena {}", novedades::version()),
-        // Para la compilación automática: el motor que lleva dentro sale entero y responde.
+        // Para la compilación automática: el motor de al lado es el suyo y responde.
         Some("--comprobar") => {
             let bien = motor::preparar().and_then(|m| {
                 let r = std::process::Command::new(&m).arg("--help").output().map_err(|e| e.to_string())?;

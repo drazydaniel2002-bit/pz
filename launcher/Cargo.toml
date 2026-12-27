@@ -14,15 +14,14 @@ gpui = { package = "gpui-fast", version = "=0.1.15" }
 gpui_platform = { package = "gpui-fast-platform", version = "=0.1.15", features = ["wayland", "x11", "font-kit"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# El motor viaja comprimido dentro del .exe.
-flate2 = "1"
+# Las versiones nuevas (el launcher y su motor) llegan en un .zip.
+zip = { version = "2", default-features = false, features = ["deflate"] }
 sha2 = "0.10"
 ureq = "2"
 # Borrar una partida la manda a la papelera del sistema.
 trash = "5"
 
 [build-dependencies]
-flate2 = "1"
 sha2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
