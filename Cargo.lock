@@ -2145,6 +2145,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "dlss_wgpu",
+ "glow",
  "png",
  "pollster",
  "pz-fs",

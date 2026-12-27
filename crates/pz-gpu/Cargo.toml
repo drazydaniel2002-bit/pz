@@ -19,6 +19,10 @@ rustc-hash = "2"
 uuid = { version = "1", optional = true }
 wgpu = "30.0.1"
 
+# The OpenGL under wgpu's (`old_gl.rs`): the same version as its own.
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+glow = "0.17"
+
 [dev-dependencies]
 png = "0.17"
 pz-fs = { path = "../pz-fs" }

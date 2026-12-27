@@ -31,6 +31,8 @@ mod dynamic;
 mod frame_gen;
 mod gl;
 mod model;
+#[cfg(any(windows, target_os = "linux"))]
+mod old_gl;
 mod outline;
 pub mod loading;
 mod presenter;
@@ -3184,9 +3186,21 @@ impl Gpu {
         );
     }
 
+    /// A texture with its `levels`.
+    fn whole_texture(&self, desc: &wgpu::TextureDescriptor<'_>, levels: &[Vec<u8>]) -> wgpu::Texture {
+        let texture = self.device.create_texture(desc);
+        let (mut w, mut h) = (desc.size.width, desc.size.height);
+        for (level, px) in levels.iter().enumerate() {
+            self.upload_level(&texture, level as u32, w, h, px);
+            w = (w / 2).max(1);
+            h = (h / 2).max(1);
+        }
+        texture
+    }
+
     fn create_texture(&mut self, image: &Upload, filter: Filter) -> (wgpu::BindGroup, wgpu::TextureView) {
         let Upload { width, height, layout, ref levels } = *image;
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+        let desc = wgpu::TextureDescriptor {
             label: Some(match layout {
                 Layout::Rgba => "loaded texture",
                 Layout::Blocks => "compressed texture",
@@ -3203,13 +3217,15 @@ impl Gpu {
             },
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
-        });
-        let (mut w, mut h) = (width, height);
-        for (level, px) in levels.iter().enumerate() {
-            self.upload_level(&texture, level as u32, w, h, px);
-            w = (w / 2).max(1);
-            h = (h / 2).max(1);
-        }
+        };
+        #[cfg(any(windows, target_os = "linux"))]
+        let made = (layout == Layout::Blocks).then(|| old_gl::compressed(&self.device, &desc, levels)).flatten();
+        #[cfg(not(any(windows, target_os = "linux")))]
+        let made: Option<wgpu::Texture> = None;
+        let texture = match made {
+            Some(t) => t,
+            None => self.whole_texture(&desc, levels),
+        };
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let sampler = self.sampler(filter);
         let device = &self.device;

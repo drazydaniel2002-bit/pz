@@ -237,6 +237,14 @@ Cruzando mapa nuevo, un fotograma con todo (dibujado por el procesador) pasa de 
 - **Animaciones**: se guardan una vez para todos los cuerpos y sin repetir lo que no cambia. Con 400 de prueba, de 121 MB
   por cuerpo a 24 MB en total.
 - **Gráficas antiguas**: sin Vulkan ni DirectX 12, el mundo se dibuja con OpenGL. DLSS no va ahí.
+  Con un OpenGL anterior al 4.2 (el de los Intel de 2012, HD 2500 y HD 4000) wgpu reserva mal las texturas comprimidas y el
+  mundo salía negro sin ningún error: las reserva `old_gl.rs`. Para probar ese caso en Linux:
+
+```bash
+export VK_ICD_FILENAMES=/nada.json VK_DRIVER_FILES=/nada.json MESA_GL_VERSION_OVERRIDE=4.0 MESA_GLSL_VERSION_OVERRIDE=400
+```
+
+  Las pruebas de `pz-gpu` pasan así, menos las siete de DLSS.
 - La memoria máxima usada se apunta en el registro al salir.
 
 ### Medir
