@@ -562,7 +562,7 @@ pub(crate) mod tests {
 
     /// A bank holding one sample of `data`.
     fn bank(codec: Codec, channels: u32, frequency: u32, frames: u32, loop_points: Option<(u32, u32)>, data: &[u8]) -> Arc<BankFile> {
-        let dir = std::env::temp_dir().join(format!("pz-audio-samples-{}-{:p}", std::process::id(), data));
+        let dir = std::env::temp_dir().join(format!("pz-audio-samples-{}-{:p}", std::process::id(), data.as_ptr()));
         std::fs::write(&dir, data).unwrap();
         let file = std::fs::File::open(&dir).unwrap();
         let sample = Sample { name: None, frequency, channels, frames, data: 0..data.len(), loop_points, chunks: vec![] };
