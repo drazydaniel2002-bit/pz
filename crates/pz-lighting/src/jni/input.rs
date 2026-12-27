@@ -349,6 +349,8 @@ pub struct PlayerInput {
     /// The look vector is rotated by pi (driving backwards: in a vehicle,
     /// not aiming, not looking, driver, speed < -1 km/h).
     pub reversing_driver: bool,
+    /// See [`crate::Character::show_all`].
+    pub show_all: bool,
     /// `reanimatedCorpse != null`.
     pub reanimated: bool,
     /// `isGhostMode()`.

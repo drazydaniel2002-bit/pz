@@ -213,6 +213,11 @@ fn lua_ref(r: &Option<Rc<dyn Any>>) -> Value {
         .map_or(Value::Nil, |l| l.value.clone())
 }
 
+/// Whether a character carries the container.
+pub(crate) fn parent_is_character(c: &ContainerRef) -> bool {
+    instance_of(&parent_of(&c.borrow()), ISO_GAME_CHARACTER)
+}
+
 pub(crate) fn source_grid(c: &ContainerRef) -> Value {
     lua_ref(&c.borrow().source_grid)
 }

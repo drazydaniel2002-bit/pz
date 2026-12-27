@@ -261,6 +261,11 @@ pub struct UiModels {
 
 impl UiModels {
     pub fn new(game_dir: &Path, fs: Rc<RefCell<GameFs>>, tm: Rc<RefCell<TextureManager>>) -> Self {
+        // How far and how much everybody moves and turns with an animation:
+        // for the avatars and for the bodies of the world.
+        if let Some((motion, rotation)) = pz_anim::animset::load_defaults(&game_dir.join("media/AnimSets/Defaults.xml")) {
+            pz_anim::set_scales(motion, rotation);
+        }
         UiModels {
             game_dir: game_dir.to_path_buf(),
             fs,

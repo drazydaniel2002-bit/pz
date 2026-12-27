@@ -362,6 +362,20 @@ pub fn ambient_for_player(player: i32) -> f32 {
     AMBIENT.get().get(player as usize).copied().unwrap_or(0.0)
 }
 
+/// Everything around is shown, whichever way the player looks: nothing is
+/// dark for not having been seen, nobody hides behind the player's back and
+/// what the player does not see is not shaded. What the character sees, for
+/// the game's own rules, does not change.
+static FULL_VIEW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_full_view(on: bool) {
+    FULL_VIEW.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn full_view() -> bool {
+    FULL_VIEW.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The lighting side of the world: the pz-lighting session, its inputs
 /// built from pz-world and the decoded results per player.
 pub struct WorldLighting {
@@ -1335,6 +1349,7 @@ impl WorldLighting {
             cache_cleared: self.cache_cleared[pi as usize & 3],
             chunks: &infos,
         };
+        let frame = PlayerFrame { player: frame.player.map(|p| pz_lighting::jni::PlayerInput { show_all: full_view(), ..p }), ..frame };
         let params = FrameParams {
             view_dist_max: settings.view_dist_max(),
             light_source_update: self.light_source_update,

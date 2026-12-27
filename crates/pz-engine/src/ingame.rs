@@ -190,10 +190,17 @@ pub(crate) fn rebuild_main_menu_with(
     }
 }
 
+/// The right button is held and it did not go down on a window, nor is the
+/// mouse on the inventory's.
+fn right_held_over_the_world() -> bool {
+    pz_lua_api::bind_input::mouse_is_right_delay() && !pz_ui::UIManager::is_mouse_over_inventory()
+}
+
 impl IngameState {
     /// `PlayerCamera.update` right-click / aiming look-ahead pan for slot `n`:
     /// pans toward the mouse cursor when player 0 is aiming (or holding RMB)
-    /// with `panCameraWhileAiming` enabled and eases back to `(0, 0)` otherwise.
+    /// with `panCameraWhileAiming` enabled, but for the clicks
+    /// some window took, and eases back to `(0, 0)` otherwise.
     #[allow(clippy::too_many_arguments)]
     fn update_right_click_pan(
         &mut self,
@@ -206,9 +213,9 @@ impl IngameState {
         frames: f32,
     ) -> (f32, f32) {
         let (target_x, target_y) = if n == 0 && pan_while_aiming {
-            let (mx, my, rmb) =
-                pz_input::with_input(|i| (i.cursor_x as f32, i.cursor_y as f32, i.buttons_down[1]));
-            if aiming || rmb {
+            let (mx, my) = pz_input::with_input(|i| (i.cursor_x as f32, i.cursor_y as f32));
+            // Not for a right click on a window: that one is the menu's.
+            if aiming || right_held_over_the_world() {
                 let hw = (width as f32 * 0.5).max(1.0);
                 let hh = (height as f32 * 0.5).max(1.0);
                 let dx = ((mx - hw) / hw).clamp(-1.0, 1.0);
@@ -412,9 +419,9 @@ impl IngameState {
         if asleep_blackout || !pz_lua_api::ghost_tiles::draw_world() {
             return;
         }
-        let (x, y, z, dir, aiming) = {
+        let (x, y, z, dir, aiming, joypad) = {
             let c = p.borrow();
-            (c.vars.x, c.vars.y, c.vars.z, c.vars.dir, c.vars.is_aiming)
+            (c.vars.x, c.vars.y, c.vars.z, c.vars.dir, c.vars.is_aiming, c.player.input.joypad_bind != -1)
         };
         let Some(chunk_map) = w
             .streamer
@@ -451,6 +458,12 @@ impl IngameState {
             climate,
             screen,
             right_click_pan: (rx, ry),
+            aiming,
+            mouse: (aiming && n == 0 && !joypad).then(|| {
+                let (mx, my) = pz_lua_api::bind_input::mouse_in_window();
+                let (mx, my) = pz_lua_api::hud::screen_iso::screen_to_iso(n, mx as f32, my as f32, z.floor());
+                [mx, my]
+            }),
             tick: self.tick_count as i64,
             multiplier: FrameSim::capture().multiplier,
         };

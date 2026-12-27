@@ -479,6 +479,7 @@ fn rebuild_cached_recipe_info(thread: &mut Thread, o: &Rc<dyn LuaObject>) -> Lua
     state(o).borrow_mut().cached_infos.clear();
     let obj = object(o);
     let mut infos = Vec::with_capacity(recipes.len());
+    let items = super::LuaCraftItems::new(&obj.sm, &items, &player)?;
     for script in recipes {
         let info = create_cached_recipe_info(thread, obj, &script, &player, &items, &iso_object)?;
         infos.push((script, info));
@@ -495,7 +496,7 @@ fn create_cached_recipe_info(
     obj: &HandcraftLogicObject,
     script: &ScriptRef,
     player: &Value,
-    items: &[ItemRef],
+    items: &super::LuaCraftItems,
     iso_object: &Value,
 ) -> LuaResult<Info> {
     let recipe = script.downcast::<CraftRecipe>().ok_or_else(class_cast)?;
@@ -522,6 +523,7 @@ fn get_cached_recipe_info(thread: &mut Thread, o: &Rc<dyn LuaObject>, script: &S
         let st = state(o).borrow();
         (st.player.clone(), st.all_items.clone(), st.iso_object.clone())
     };
+    let items = super::LuaCraftItems::new(&object(o).sm, &items, &player)?;
     let info = create_cached_recipe_info(thread, object(o), script, &player, &items, &iso_object)?;
     state(o).borrow_mut().cached_infos.push((script.clone(), info));
     Ok(info)

@@ -467,7 +467,14 @@ impl<'a> Drawer<'a> {
             // The unit overlay's origin: the visited bounds' first cell.
             let rx = self.render_origin_x - (min_x - v.get_min_x() * 256) as f32 * ws;
             let ry = self.render_origin_y - (min_y - v.get_min_y() * 256) as f32 * ws;
-            let (cx0, cy0, cx1, cy1) = (min_x / 256, min_y / 256, max_x / 256, max_y / 256);
+            // Only the cells that are on the screen.
+            let (mut cx0, mut cy0, mut cx1, mut cy1) = (max_x / 256, max_y / 256, min_x / 256, min_y / 256);
+            for c in self.rasterize_xy.as_chunks::<2>().0 {
+                (cx0, cy0) = (cx0.min(c[0]), cy0.min(c[1]));
+                (cx1, cy1) = (cx1.max(c[0]), cy1.max(c[1]));
+            }
+            (cx0, cy0) = (cx0.max(min_x / 256), cy0.max(min_y / 256));
+            (cx1, cy1) = (cx1.min(max_x / 256), cy1.min(max_y / 256));
             v.render(&mut self.vbo, rx, ry, cx0, cy0, cx1, cy1, ws);
             if self.opt("UnvisitedGrid") {
                 v.render_grid(&mut self.vbo, rx, ry, cx0, cy0, cx1, cy1, ws, self.zoom_f);

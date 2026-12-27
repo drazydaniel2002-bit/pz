@@ -199,7 +199,7 @@ impl Channels {
                     position: relative(c.position),
                     ..Pan::new()
                 };
-                let (l, r) = pan.stereo_gains();
+                let [l, r] = pan.gains(1).0[0];
                 gl = (1.0 - c.level) + c.level * l;
                 gr = (1.0 - c.level) + c.level * r;
             }

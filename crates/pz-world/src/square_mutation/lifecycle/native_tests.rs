@@ -43,6 +43,10 @@ fn fixture() -> (
     (object, sprite, square, chunk, retired)
 }
 
+fn updates(items: &crate::process_items::ProcessItemQueues) -> FloorUpdates<'_> {
+    FloorUpdates { items, rotten_food_removal_days: -1 }
+}
+
 fn detach(sprite: &RuntimeSpriteRef) {
     let slots = { sprite.borrow_mut().take_slots_for_gc() };
     drop(slots);
@@ -57,6 +61,7 @@ fn actual_empty_component_lifecycle_allocates_event_sets_flag_and_hot_save() {
         &object,
         &square,
         &crate::sprite::test_tables(),
+        &updates(&Default::default()),
         &mut retired,
     )
     .unwrap();
@@ -88,6 +93,7 @@ fn actual_sprite_borrow_failure_preserves_completed_entity_and_event_prefix() {
             &object,
             &square,
             &crate::sprite::test_tables(),
+            &updates(&Default::default()),
             &mut retired
         ),
         Err(RuntimeHostError::Borrowed("floor createContainers sprite"))
@@ -109,6 +115,7 @@ fn actual_hot_save_fault_does_not_undo_earlier_entity_flag_or_event_release() {
             &object,
             &square,
             &crate::sprite::test_tables(),
+            &updates(&Default::default()),
             &mut retired
         ),
         Err(RuntimeHostError::Borrowed("flagForHotSave actual chunk"))
@@ -126,7 +133,7 @@ fn native_floor_dispatch_never_uses_tile_absence_for_nonempty_properties() {
     let flag = crate::sprite::test_tables().flag.container;
     sprite.borrow_mut().data.properties.set_flag(flag);
     assert_eq!(
-        try_native_add_to_world_dispatch(&object, &crate::sprite::test_tables(), &mut retired),
+        try_native_add_to_world_dispatch(&object, &crate::sprite::test_tables(), &updates(&Default::default()), &mut retired),
         Err(RuntimeHostError::Unsupported {
             operation: "native nonempty floor sprite property evaluation",
             kind: None,
@@ -146,7 +153,7 @@ fn plain_native_sprite_runs_base_entity_event_and_hot_save() {
     body.sprite = ObjectSprite::Native(sprite.clone());
     body.replace_square(Some(&square), &mut retired);
     let object = ObjectSlot::new(body).ref_handle();
-    assert_eq!(try_native_add_to_world_dispatch(&object, &crate::sprite::test_tables(), &mut retired), Ok(true));
+    assert_eq!(try_native_add_to_world_dispatch(&object, &crate::sprite::test_tables(), &updates(&Default::default()), &mut retired), Ok(true));
     assert!(object.borrow().added_to_world_or_equipped);
     assert!(!object.borrow().added_to_entity_manager);
     assert!(chunk.hot_save.borrow().requires_hot_save);
@@ -165,7 +172,7 @@ fn clear_world_entries(square: &SquareRef) {
 fn world_index_uses_retained_square_and_first_actual_pointer_after_coordinate_replacement() {
     let (object, sprite, square, mut chunk, mut retired) = fixture();
     let tables = crate::sprite::test_tables();
-    let context = PlainFloorContext { tables: &tables };
+    let context = PlainFloorContext { tables: &tables, rotten_food_removal_days: -1 };
     let owner = pz_entity::EntityOwner::from_ref(&object);
     let other =
         ObjectSlot::new(IsoObject::new(object.borrow().id, ObjectKind::Object, None)).ref_handle();
@@ -223,7 +230,7 @@ fn world_index_uses_retained_square_and_first_actual_pointer_after_coordinate_re
 fn null_square_and_non_world_inventory_return_minus_one_before_square_or_list_borrow() {
     let (object, sprite, square, _chunk, mut retired) = fixture();
     let tables = crate::sprite::test_tables();
-    let context = PlainFloorContext { tables: &tables };
+    let context = PlainFloorContext { tables: &tables, rotten_food_removal_days: -1 };
     let mut plain = IsoObject::new(9, ObjectKind::Object, None);
     plain.replace_square(Some(&square), &mut retired);
     let plain = ObjectSlot::new(plain).ref_handle();
@@ -260,7 +267,7 @@ fn null_square_and_non_world_inventory_return_minus_one_before_square_or_list_bo
 fn current_world_field_queries_report_each_held_body_without_false_absence() {
     let (object, sprite, square, _chunk, _retired) = fixture();
     let tables = crate::sprite::test_tables();
-    let context = PlainFloorContext { tables: &tables };
+    let context = PlainFloorContext { tables: &tables, rotten_food_removal_days: -1 };
     let owner = pz_entity::EntityOwner::from_ref(&object);
     let held = object.borrow_mut();
     assert_eq!(
@@ -334,22 +341,18 @@ fn actual_floor_predicate_uses_current_square_before_process_registry_and_manage
     let decoy = SquareSlot::new(IsoGridSquare::new(1, 1, 0)).ref_handle();
     let manager = sprite.borrow().parent_manager_slot().unwrap().clone();
     let held_manager = manager.borrow_mut();
-    assert_eq!(
-        native_floor_add_to_world(&object, &decoy, &tables, &mut retired),
-        Err(RuntimeHostError::Unsupported {
-            operation: "actual cell processWorldItems registry",
-            kind: None
-        })
-    );
-    assert!(!object.borrow().added_to_world_or_equipped);
-    assert!(!chunk.hot_save.borrow().requires_hot_save);
+    let queues = crate::process_items::ProcessItemQueues::default();
+    native_floor_add_to_world(&object, &decoy, &tables, &updates(&queues), &mut retired).unwrap();
+    assert!(queues.items.borrow().iter().any(|i| matches!(i, Some(i) if Rc::ptr_eq(i, &item))));
+    let queues = crate::process_items::ProcessItemQueues::default();
     // Reread the current exterior bit; the supplied same-coordinate square
     // and a held sprite-manager body cannot supply or hide this predicate.
     square
         .borrow_mut()
         .properties
         .unset_flag(tables.flag.exterior);
-    native_floor_add_to_world(&object, &decoy, &tables, &mut retired).unwrap();
+    native_floor_add_to_world(&object, &decoy, &tables, &updates(&queues), &mut retired).unwrap();
+    assert!(queues.items.borrow().is_empty(), "a dry towel indoors has nothing to update");
     assert!(object.borrow().added_to_world_or_equipped);
     assert!(chunk.hot_save.borrow().requires_hot_save);
     drop(held_manager);

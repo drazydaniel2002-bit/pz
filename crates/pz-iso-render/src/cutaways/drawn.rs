@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 
-use super::{BuildingId, ChunkCutaways, CutawayState, LevelCutaways, CUTAWAY_N, CUTAWAY_W};
+use super::{key, BuildingId, ChunkCutaways, CutawayState, LevelCutaways, CUTAWAY_N, CUTAWAY_W};
 use crate::grid::ChunkTable;
 use crate::world::RoomId;
 
@@ -25,6 +25,13 @@ struct Player {
 }
 
 impl Drawn {
+    /// Whether the floor of a square was drawn: that of any up to the
+    /// player's level, and above it those of buildings that are whole.
+    pub fn shows(&self, x: i32, y: i32, z: i32) -> bool {
+        let (c, i) = key(x, y);
+        z <= self.player.z || self.levels.get(&c).and_then(|c| c.level(z)).is_some_and(|l| l.drawn && l.visible & (1 << i) != 0)
+    }
+
     /// The chunk levels, `(wx, wy, z)`, drawn otherwise than they would be
     /// now:
     ///

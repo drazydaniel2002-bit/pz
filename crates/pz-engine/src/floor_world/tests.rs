@@ -89,10 +89,6 @@ fn designation_placement_uses_the_initialized_physical_class_list_before_item_re
     drop(service);
 }
 
-fn actual_plain_name_item() -> (ItemRef, Rc<RefCell<pz_scripts::objects::items::Item>>) {
-    actual_name_item(ItemClass::Normal)
-}
-
 fn actual_name_item(class: ItemClass) -> (ItemRef, Rc<RefCell<pz_scripts::objects::items::Item>>) {
     let script = Rc::new(RefCell::new(pz_scripts::objects::items::Item::new()));
     let manager = pz_scripts::ScriptManager::new();
@@ -124,69 +120,17 @@ fn actual_name_item(class: ItemClass) -> (ItemRef, Rc<RefCell<pz_scripts::object
 }
 
 #[test]
-fn actual_plain_get_name_reads_current_retained_script_before_prefix_fields() {
-    let (item, script) = actual_plain_name_item();
-    assert_eq!(plain_item_display_name(&item).unwrap(), "Retained name");
-    script.borrow_mut().vehicle_type = 1;
+fn an_item_on_the_floor_is_called_what_it_is_in_the_bag() {
+    let (item, _script) = actual_name_item(ItemClass::Normal);
+    assert_eq!(floor_item_name(&item).unwrap(), "Retained name");
+    // Without the texts the key stands for the word.
     item.borrow_mut().broken = true;
-    assert_eq!(
-        plain_item_display_name(&item),
-        Err(unsupported("actual getName mechanic-type translation"))
-    );
-    let guard = script.borrow_mut();
-    assert_eq!(
-        plain_item_display_name(&item),
-        Err(RuntimeHostError::Borrowed(
-            "getName retained script vehicleType"
-        ))
-    );
-    drop(guard);
-    pz_inventory::component_host::drain_retired_components();
-}
-
-#[test]
-fn actual_plain_get_name_uses_independent_broken_boolean() {
-    let (item, _script) = actual_plain_name_item();
-    {
-        let mut item = item.borrow_mut();
-        // Legal independent native field state: setBroken(false) can follow a
-        // zero condition; this must not be reconstructed from condition.
-        item.condition = 0;
-        item.condition_max = 0;
-        item.broken = false;
+    assert!(floor_item_name(&item).unwrap().ends_with("Retained name"));
+    assert_ne!(floor_item_name(&item).unwrap(), "Retained name");
+    for class in [ItemClass::Weapon, ItemClass::Clothing, ItemClass::Food, ItemClass::Container, ItemClass::Drainable] {
+        let (item, _script) = actual_name_item(class);
+        assert!(floor_item_name(&item).unwrap().contains("Retained name"));
     }
-    assert_eq!(plain_item_display_name(&item).unwrap(), "Retained name");
-    item.borrow_mut().broken = true;
-    assert_eq!(
-        plain_item_display_name(&item),
-        Err(unsupported("actual getName broken translation"))
-    );
-    pz_inventory::component_host::drain_retired_components();
-}
-
-#[test]
-fn actual_plain_get_name_stops_at_first_selected_translation_branch() {
-    let (item, script) = actual_plain_name_item();
-    script.borrow_mut().vehicle_type = 1;
-    item.borrow_mut().remote_control_id = 12;
-    assert_eq!(
-        plain_item_display_name(&item),
-        Err(unsupported("actual getName controller-linked translation"))
-    );
-    item.borrow_mut().remote_control_id = -1;
-    script.borrow_mut().vehicle_type = 0;
-    item.borrow_mut().condition = 1;
-    assert_eq!(
-        plain_item_display_name(&item),
-        Err(unsupported("actual getName worn translation"))
-    );
-    item.borrow_mut().condition = 10;
-    item.borrow_mut().can_be_activated = true;
-    item.borrow_mut().activated = true;
-    assert_eq!(
-        plain_item_display_name(&item),
-        Err(unsupported("actual getName activated translation"))
-    );
     pz_inventory::component_host::drain_retired_components();
 }
 
@@ -555,19 +499,4 @@ fn expired_actual_session_owner_rejects_every_operation_even_with_all_resources_
     );
     assert!(Rc::strong_count(&doors) > 0);
     assert!(with_world(|world| world.cell.as_mut().unwrap().take_retired_objects()).is_empty());
-}
-
-#[test]
-fn hand_weapon_runs_the_inherited_get_name_with_its_blood_level() {
-    let (item, _script) = actual_name_item(ItemClass::Weapon);
-    assert_eq!(plain_item_display_name(&item).unwrap(), "Retained name");
-    match &mut item.borrow_mut().kind {
-        pz_inventory::ItemKind::Weapon(w) => w.blood_level = 0.3,
-        _ => panic!("a HandWeapon"),
-    }
-    assert_eq!(
-        plain_item_display_name(&item),
-        Err(unsupported("actual getName bloody translation"))
-    );
-    pz_inventory::component_host::drain_retired_components();
 }

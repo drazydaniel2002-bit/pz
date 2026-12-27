@@ -18,28 +18,35 @@ pub fn native_floor_add_to_world(
     object: &IsoObjectRef,
     _supplied_square: &crate::SquareRef,
     tables: &crate::sprite::SpriteTables,
+    updates: &FloorUpdates<'_>,
     retired: &mut pz_entity::RetiredComponents,
 ) -> pz_entity::runtime_load::HostResult<()> {
     use pz_entity::runtime_load::RuntimeHostError;
-    let unsupported = |operation| RuntimeHostError::Unsupported {
-        operation,
-        kind: None,
-    };
     let item = crate::floor_object::runtime::item_ref(object)?;
     if let Some(item) = item {
         if pz_inventory::world_update::should_update_in_world_ref(
             &item,
-            &PlainFloorContext { tables },
+            &PlainFloorContext { tables, rotten_food_removal_days: updates.rotten_food_removal_days },
         )? {
-            return Err(unsupported("actual cell processWorldItems registry"));
+            // `processWorldItems` has the object ask for its item to be
+            // updated with the others.
+            updates.items.add(Some(item.clone()), false);
         }
-        if matches!(
-            item.try_borrow()
-                .map_err(|_| RuntimeHostError::Borrowed("floor addToWorld inventory class"))?
-                .kind,
-            pz_inventory::ItemKind::Container(_)
-        ) {
-            return Err(unsupported("actual floor inventory addItemsToProcessItems"));
+        let inside = match &item
+            .try_borrow()
+            .map_err(|_| RuntimeHostError::Borrowed("floor addToWorld inventory class"))?
+            .kind
+        {
+            pz_inventory::ItemKind::Container(bag) => Some(bag.container.clone()),
+            _ => None,
+        };
+        if let Some(inside) = inside {
+            let items = inside
+                .try_borrow()
+                .map_err(|_| RuntimeHostError::Borrowed("floor addItemsToProcessItems"))?
+                .items
+                .clone();
+            updates.items.add_all(items, false);
         }
     }
     native_plain_object_add_to_world(object, retired)
@@ -51,25 +58,22 @@ fn native_plain_object_add_to_world(
 ) -> pz_entity::runtime_load::HostResult<()> {
     use pz_entity::runtime_load::RuntimeHostError;
     let unsupported = |operation| RuntimeHostError::Unsupported { operation, kind: None };
-    // GameEntityManager.RegisterEntity returns for no components. Its
-    // nonempty manager branch must not be replaced by a successful trace.
-    {
-        let body = object
-            .try_borrow()
-            .map_err(|_| RuntimeHostError::Borrowed("floor RegisterEntity receiver"))?;
-        if !body.components.is_empty() {
-            return Err(unsupported("actual floor GameEntityManager.RegisterEntity"));
-        }
+    // A fluid container moved from its item has nothing to do when it
+    // joins the world.
+    let plain = {
+        let mut body = object
+            .try_borrow_mut()
+            .map_err(|_| RuntimeHostError::Borrowed("floor addedToWorld flag"))?;
+        body.added_to_world_or_equipped = true;
+        body.components.is_empty()
+    };
+    if plain {
+        pz_entity::runtime_event::send_entity_event(
+            &mut PlainFloorEventHost(object),
+            pz_entity::runtime_event::EntityEventType::AddedToWorld,
+            retired,
+        )?;
     }
-    object
-        .try_borrow_mut()
-        .map_err(|_| RuntimeHostError::Borrowed("floor addedToWorld flag"))?
-        .added_to_world_or_equipped = true;
-    pz_entity::runtime_event::send_entity_event(
-        &mut PlainFloorEventHost(object),
-        pz_entity::runtime_event::EntityEventType::AddedToWorld,
-        retired,
-    )?;
 
     // Fresh static sprites have actual empty PropertyContainer fields.
     // Nonempty property evaluation/container producers remain a distinct
@@ -139,8 +143,17 @@ fn native_plain_object_add_to_world(
     try_flag_object_for_hot_save(object)
 }
 
+/// What an item on the floor joins so that it goes on cooling, rotting,
+/// getting wet or ticking.
+pub struct FloorUpdates<'a> {
+    pub items: &'a crate::process_items::ProcessItemQueues,
+    /// The sandbox option `DaysForRottenFoodRemoval`.
+    pub rotten_food_removal_days: i32,
+}
+
 struct PlainFloorContext<'a> {
     tables: &'a crate::sprite::SpriteTables,
+    rotten_food_removal_days: i32,
 }
 impl pz_inventory::world_update::WorldItemUpdateContext for PlainFloorContext<'_> {
     fn is_server(&self) -> pz_entity::runtime_load::HostResult<bool> {
@@ -218,10 +231,7 @@ impl pz_inventory::world_update::WorldItemUpdateContext for PlainFloorContext<'_
         Ok(Some(square.properties.has(self.tables.flag.exterior)))
     }
     fn rotten_food_removal_days(&self) -> pz_entity::runtime_load::HostResult<i32> {
-        Err(pz_entity::runtime_load::RuntimeHostError::Unsupported {
-            operation: "actual floor rotten removal sandbox query",
-            kind: None,
-        })
+        Ok(self.rotten_food_removal_days)
     }
 }
 
@@ -683,6 +693,7 @@ fn base_add(env: &mut MutationEnv<'_>, r: &Receiver) -> pz_entity::runtime_load:
 fn try_native_add_to_world_dispatch(
     object: &IsoObjectRef,
     tables: &crate::sprite::SpriteTables,
+    updates: &FloorUpdates<'_>,
     retired: &mut pz_entity::RetiredComponents,
 ) -> pz_entity::runtime_load::HostResult<bool> {
     use pz_entity::runtime_load::RuntimeHostError;
@@ -720,7 +731,7 @@ fn try_native_add_to_world_dispatch(
         })?;
     retired.push_owner(pz_entity::EntityOwner::from_ref(object));
     retired.push_owner(pz_entity::EntityOwner::from_ref(&square));
-    native_floor_add_to_world(object, &square, tables, retired)?;
+    native_floor_add_to_world(object, &square, tables, updates, retired)?;
     Ok(true)
 }
 
@@ -730,7 +741,11 @@ fn add_to_world_on(
     r: &Receiver,
 ) -> pz_entity::runtime_load::HostResult<()> {
     let mut retired = pz_entity::RetiredComponents::new();
-    let native = try_native_add_to_world_dispatch(&r.object, &env.sprites.tables, &mut retired);
+    let updates = FloorUpdates {
+        items: &env.cell.process_items,
+        rotten_food_removal_days: env.world.rotten_food_removal_days(),
+    };
+    let native = try_native_add_to_world_dispatch(&r.object, &env.sprites.tables, &updates, &mut retired);
     env.cell.retire_components(retired);
     if native? {
         return Ok(());

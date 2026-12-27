@@ -199,10 +199,11 @@ fn should_cutaway_fence(world: &dyn CutawayWorld, st: &CutawayState, player: &Cu
         if !sq.cut.can_see {
             return false;
         }
+        let near = |at: i32, from: i32, to: i32| (from - ALONG_A_FENCE..to + ALONG_A_FENCE).contains(&at);
         if w.is_horizontal() {
-            sq.y < w.y1 && sq.y >= w.y1 - range
+            sq.y < w.y1 && sq.y >= w.y1 - range && near(sq.x, w.x1, w.x2)
         } else {
-            sq.x < w.x1 && sq.x >= w.x1 - range
+            sq.x < w.x1 && sq.x >= w.x1 - range && near(sq.y, w.y1, w.y2)
         }
     })
 }

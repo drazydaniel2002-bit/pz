@@ -753,6 +753,14 @@ pub fn object_value(object: &IsoObjectRef) -> LuaResult<Value> {
     Ok(Value::Object(userdata))
 }
 
+/// Where an item that lies on the floor is.
+pub(crate) fn world_item_square(item: &pz_inventory::shared::ItemRef) -> Option<(i32, i32, i32)> {
+    let object = pz_inventory::world_item::get_world_item_ref(item).ok()??.try_handle::<IsoObject>()?;
+    let object = object.try_borrow().ok()?;
+    let square = object.square_slot()?.try_borrow().ok()?;
+    Some((square.x, square.y, square.z))
+}
+
 pub(crate) fn get_world_item(item: &pz_inventory::shared::ItemRef) -> LuaResult<Value> {
     let owner = pz_inventory::world_item::get_world_item_ref(item).map_err(host_error)?;
     match owner {

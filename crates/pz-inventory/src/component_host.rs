@@ -722,7 +722,6 @@ pub fn load_item_ref(
     let subclass = match item.try_borrow() {
         Ok(body) => match body.kind {
             crate::ItemKind::Container(_) => 1,
-            crate::ItemKind::Map { .. } => 2,
             _ => 0,
         },
         Err(_) => {
@@ -741,28 +740,11 @@ pub fn load_item_ref(
         }
         return Ok(retired);
     }
-    if subclass == 2 {
-        return Err(fail(
-            RuntimeHostError::Unsupported {
-                operation: "nested/original-buffer item subclass load continuation",
-                kind: None,
-            },
-            retired,
-            reader.pos,
-            None,
-        ));
-    }
     let loaded = item
         .try_borrow_mut()
         .map_err(|_| RuntimeHostError::Borrowed("item subclass body load"))
         .and_then(|mut body| {
-            body.load_kind_native(reader, world_version, env).map_err(|error| match error {
-                Some(error) => RuntimeHostError::NativeException(EntityError(error.0)),
-                None => RuntimeHostError::Unsupported {
-                    operation: "HandWeapon.load weapon parts of an actual item",
-                    kind: None,
-                },
-            })
+            body.load_kind_native(reader, world_version, env)
         });
     if let Err(error) = loaded {
         return Err(fail(error, retired, reader.pos, None));

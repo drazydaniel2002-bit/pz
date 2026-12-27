@@ -57,6 +57,11 @@ const BLOOD_BODY_PARTS: &[(&str, &str)] = &[
     ("MAX", "IGUI_health_Unknown_Body_Part"),
 ];
 
+/// The `BloodBodyPartType` of an index.
+pub(crate) fn blood_body_part(index: usize) -> Value {
+    BLOOD_BODY_PARTS.get(index).map_or(Value::Nil, |(name, _)| enum_value(BLOOD_BODY_PART_TYPE_CLASS, name))
+}
+
 const BLOOD_CLOTHING_TYPES: &[&str] = &[
     "Apron",
     "ShirtNoSleeves",

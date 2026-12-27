@@ -70,11 +70,12 @@ pub fn get_number_of_pages_ref(item: &ItemRef) -> HostResult<i32> {
     read(item, |v| v.number_of_pages)
 }
 
-/// The only completed native result this bounded implementation can expose.
-/// A nonnull native List must never be substituted with a detached Vec or nil.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// `Literature.getLearnedRecipes`: null, or the names in the item's own list
+/// or in its script's.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LearnedRecipesResult {
     Null,
+    List(Vec<String>),
 }
 
 pub fn get_learned_recipes_ref(item: &ItemRef) -> HostResult<LearnedRecipesResult> {
@@ -88,19 +89,26 @@ pub fn get_learned_recipes_ref(item: &ItemRef) -> HostResult<LearnedRecipesResul
             .try_rawget(&Value::str("learnedRecipe"))
             .map_err(ModDataError::from)
             .map_err(ModDataError::into_host)?;
-        let present = !matches!(value, Value::Nil);
+        // The recipe a magazine was made with moves from its mod data to the
+        // item's own list the first time it is asked for.
+        let moved = match &value {
+            Value::Str(name) => Some(name.to_string()),
+            _ => None,
+        };
         retired.push_payload(Box::new(value));
-        if present {
-            // PC17 allocates ArrayList BEFORE rereading/casting the entry,
-            // publishing the list, or removing the ModData key. Keep that prefix.
-            return Err(unsupported(
-                "Literature.getLearnedRecipes ArrayList allocation",
-            ));
+        if let Some(name) = moved {
+            {
+                let mut body = item
+                    .try_borrow_mut()
+                    .map_err(|_| RuntimeHostError::Borrowed("Literature.getLearnedRecipes"))?;
+                if let ItemKind::Literature(v) = &mut body.kind {
+                    v.learned_recipes = Some(vec![name]);
+                }
+            }
+            crate::moddata::set_mod_data_value_ref(item, "learnedRecipe", None).map_err(ModDataError::into_host)?;
         }
-        if read(item, |v| v.learned_recipes.is_some())? {
-            return Err(unsupported(
-                "Literature.getLearnedRecipes actual override List return",
-            ));
+        if let Some(own) = read(item, |v| v.learned_recipes.clone())? {
+            return Ok(LearnedRecipesResult::List(own));
         }
         let script = crate::item_texture::get_script_item_ref(item)?
             .ok_or_else(|| unsupported("Literature.getLearnedRecipes null scriptItem receiver"))?;
@@ -109,12 +117,10 @@ pub fn get_learned_recipes_ref(item: &ItemRef) -> HostResult<LearnedRecipesResul
             .0
             .try_borrow()
             .map_err(|_| RuntimeHostError::Borrowed("Literature.getLearnedRecipes script"))?;
-        if script.learned_recipes.is_some() {
-            return Err(unsupported(
-                "Literature.getLearnedRecipes actual script List return",
-            ));
-        }
-        Ok(LearnedRecipesResult::Null)
+        Ok(match &script.learned_recipes {
+            Some(names) => LearnedRecipesResult::List(names.clone()),
+            None => LearnedRecipesResult::Null,
+        })
     })();
     crate::component_host::retire_components(retired);
     result

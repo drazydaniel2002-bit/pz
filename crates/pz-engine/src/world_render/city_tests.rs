@@ -553,6 +553,8 @@ impl City {
             },
             screen: ScreenParams::default(),
             right_click_pan: (0.0, 0.0),
+            aiming: false,
+            mouse: None,
             tick: self.ticks,
             multiplier: 1.0,
         };

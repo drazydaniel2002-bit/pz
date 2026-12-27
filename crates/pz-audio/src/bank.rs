@@ -94,7 +94,13 @@ pub struct Event {
     pub unknown_58: u32,
     pub unknown_5c: u8,
     pub parameter_sheets: Vec<Guid>,
-    pub unknown_words: [u32; 4],
+    pub unknown_words: [u32; 2],
+    /// What gives way when more than `max_instances` play: 0 the new one, 1
+    /// the least heard goes on in silence, 2 the oldest, 3 the quietest, 4
+    /// the furthest.
+    pub stealing: u32,
+    /// Seconds before it may start again.
+    pub cooldown: f32,
     pub flags: u32,
     pub tracks: Vec<Guid>,
     pub parameter_ids: Vec<(u32, u32)>,
@@ -117,7 +123,9 @@ impl Event {
             unknown_58: r.u32()?,
             unknown_5c: r.u8()?,
             parameter_sheets: r.read_structs(|r| r.guid())?,
-            unknown_words: [r.u32()?, r.u32()?, r.u32()?, r.u32()?],
+            unknown_words: [r.u32()?, r.u32()?],
+            stealing: r.u32()?,
+            cooldown: r.f32()?,
             flags: r.u32()?,
             tracks: r.read_structs(|r| r.guid())?,
             parameter_ids: r.read_structs(|r| Ok((r.u32()?, r.u32()?)))?,
@@ -137,7 +145,8 @@ pub struct Parameter {
     pub minimum: f32,
     pub maximum: f32,
     pub default: f32,
-    pub unknown: f32,
+    /// How much it changes by itself in a second.
+    pub velocity: f32,
     pub labels: Vec<String>,
 }
 
@@ -157,7 +166,7 @@ impl Parameter {
             minimum: r.f32()?,
             maximum: r.f32()?,
             default: r.f32()?,
-            unknown: r.f32()?,
+            velocity: r.f32()?,
             labels: r.read_structs(|r| r.string())?,
         })
     }
@@ -228,7 +237,7 @@ pub struct Marker {
 #[derive(Debug, Clone)]
 pub struct SustainPoint {
     pub position: u32,
-    pub conditions: Vec<ParameterRange>,
+    pub conditions: Conditions,
     pub conditions_known: bool,
 }
 
@@ -248,7 +257,7 @@ pub struct Transition {
     pub destination: Guid,
     pub start: u32,
     pub end: u32,
-    pub conditions: Vec<ParameterRange>,
+    pub conditions: Conditions,
     pub conditions_known: bool,
     /// 0 at once, 1 on a bar, 2 on an eighth note; every so many of them.
     pub quantization: (u32, u32),
@@ -259,10 +268,41 @@ impl Transition {
     pub fn parse(b: &[u8]) -> Result<Transition> {
         let mut r = Reader::new(b);
         let (id, destination, start, end) = (r.guid()?, r.guid()?, r.u32()?, r.u32()?);
-        let (conditions, conditions_known) = ParameterRange::read_all(&mut r);
+        let (conditions, conditions_known) = Conditions::read(&mut r);
         let unit = r.u32()?;
         let quantization = (unit, if unit <= 2 { r.u32()? } else { 0 });
         Ok(Transition { id, destination, start, end, conditions, conditions_known, quantization, chance: r.f32().unwrap_or(100.0) })
+    }
+}
+
+/// `TRTL`: how long going from one place to another takes. What was playing
+/// goes on for a while, what follows comes in before that is over, and each
+/// track has a curve for the one and another for the other. Most transitions
+/// have none and are taken at once.
+#[derive(Debug, Clone)]
+pub struct Crossing {
+    pub length: u32,
+    /// How far what was playing goes on.
+    pub lead_out: u32,
+    /// How long before the end what follows starts.
+    pub lead_in: u32,
+    /// By track, how loud what was there is, and what comes.
+    pub out: Vec<(Guid, Curve)>,
+    pub into: Vec<(Guid, Curve)>,
+}
+
+impl Crossing {
+    fn parse(b: &[u8], curves: &HashMap<Guid, Curve>) -> Result<Crossing> {
+        let mut r = Reader::new(b);
+        let length = r.u32()?;
+        r.u32()?;
+        r.u16()?;
+        let (lead_out, lead_in) = (r.u32()?.min(length), r.u32()?.min(length));
+        let mut list = || -> Result<Vec<(Guid, Curve)>> {
+            let all = r.read_structs(|r| Ok((r.guid()?, r.guid()?)))?;
+            Ok(all.into_iter().filter_map(|(track, curve)| Some((track, curves.get(&curve)?.clone()))).collect())
+        };
+        Ok(Crossing { length, lead_out, lead_in, out: list()?, into: list()? })
     }
 }
 
@@ -294,7 +334,7 @@ impl Timeline {
             instruments_2: r.read_structs(placement)?,
             sustain: r.read_structs(|r| {
                 let position = r.u32()?;
-                let (conditions, conditions_known) = ParameterRange::read_all(r);
+                let (conditions, conditions_known) = Conditions::read(r);
                 Ok(SustainPoint { position, conditions, conditions_known })
             })?,
             markers: r.read_structs(|r| {
@@ -353,52 +393,113 @@ impl Waveform {
     }
 }
 
-/// A single range condition on a Studio parameter sheet instrument.
-#[derive(Debug, Clone, Copy)]
+/// What a parameter has to be for something to play.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ParameterRange {
     pub parameter: Guid,
     pub(crate) min: f32,
     pub(crate) max: f32,
-    include_min: bool,
-    include_max: bool,
+    /// The top of the range is out of it.
+    open: bool,
+    /// The parameter has to be out of it.
+    not: bool,
 }
 
 impl ParameterRange {
     #[cfg(test)]
     pub(crate) fn closed(parameter: Guid, min: f32, max: f32) -> Self {
-        Self { parameter, min, max, include_min: true, include_max: true }
+        Self { parameter, min, max, open: false, not: false }
     }
 
-    /// Every condition that has to hold for an instrument to play: its place
-    /// on a parameter sheet and the trigger conditions added to it. The flag
-    /// says whether they were all understood.
-    fn read_all(tail: &mut Reader<'_>) -> (Vec<Self>, bool) {
-        // A byte-counted expression. One parameter range occupies 32 bytes.
-        let mut all = Vec::new();
-        let Some(bytes) = tail.u32().ok().and_then(|n| tail.bytes(n as usize).ok()) else {
-            return (all, true);
+    fn read(r: &mut Reader<'_>) -> Result<Self> {
+        let parameter = r.guid()?;
+        let (open, not) = match r.u32()? {
+            0x5020 => (false, false),
+            0x5120 => (false, true),
+            0x5220 => (true, false),
+            _ => return Err(Truncated),
         };
-        let mut r = Reader::new(bytes);
-        while r.remaining() >= 4 {
-            match (r.u32(), Self::read_one(&mut r)) {
-                (Ok(0x11), Some(one)) => all.push(one),
-                _ => return (all, false),
-            }
-        }
-        (all, true)
+        Ok(Self { parameter, min: r.f32()?, max: r.f32()?, open, not })
     }
 
-    fn read_one(r: &mut Reader<'_>) -> Option<Self> {
-        let parameter = r.guid().ok()?;
-        let op = r.u32().ok()?;
-        if op & !0x300 != 0x5020 { return None; }
-        Some(Self { parameter, min: r.f32().ok()?, max: r.f32().ok()?,
-            include_min: op & 0x100 == 0, include_max: op & 0x200 == 0 })
+    pub(crate) fn describe(&self, name: &str) -> String {
+        format!("{name}{} {}..{}{}", if self.not { " not" } else { "" }, self.min, self.max, if self.open { "<" } else { "" })
     }
 
     pub fn contains(self, value: f32) -> bool {
-        (value > self.min || self.include_min && value == self.min)
-            && (value < self.max || self.include_max && value == self.max)
+        (value >= self.min && (value < self.max || value == self.max && !self.open)) != self.not
+    }
+}
+
+/// A step of an expression: what comes before `And` or `Or` is joined to what
+/// follows, up to its `End`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Step {
+    Range(ParameterRange),
+    And,
+    Or,
+    End,
+}
+
+/// What has to hold for an instrument, a transition or a sustain point.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Conditions(pub Vec<Step>);
+
+impl Conditions {
+    /// The conditions, and whether they were all understood.
+    fn read(tail: &mut Reader<'_>) -> (Self, bool) {
+        // An expression, its length first.
+        let mut all = Vec::new();
+        let Some(bytes) = tail.u32().ok().and_then(|n| tail.bytes(n as usize).ok()) else { return (Self(all), true) };
+        let mut r = Reader::new(bytes);
+        while r.remaining() >= 4 {
+            all.push(match (r.u32(), &mut r) {
+                (Ok(0x11), r) => match ParameterRange::read(r) {
+                    Ok(one) => Step::Range(one),
+                    Err(_) => return (Self(all), false),
+                },
+                (Ok(0x1002), _) => Step::And,
+                (Ok(0x1102), _) => Step::Or,
+                (Ok(0x30), _) => Step::End,
+                _ => return (Self(all), false),
+            });
+        }
+        (Self(all), true)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn ranges(&self) -> impl Iterator<Item = &ParameterRange> {
+        self.0.iter().filter_map(|s| match s { Step::Range(r) => Some(r), _ => None })
+    }
+
+    /// Whether they hold when each range does or not.
+    pub fn hold(&self, mut holds: impl FnMut(&ParameterRange) -> bool) -> bool {
+        let (mut now, mut waiting) = (true, Vec::new());
+        for step in &self.0 {
+            match step {
+                Step::Range(r) => now = holds(r),
+                Step::And | Step::Or => waiting.push((*step, now)),
+                Step::End => now = match waiting.pop() {
+                    Some((Step::And, before)) => before && now,
+                    Some((_, before)) => before || now,
+                    None => now,
+                },
+            }
+        }
+        now
+    }
+}
+
+impl From<Vec<ParameterRange>> for Conditions {
+    /// All of them.
+    fn from(all: Vec<ParameterRange>) -> Self {
+        let n = all.len().saturating_sub(1);
+        let mut steps: Vec<Step> = all.into_iter().flat_map(|r| [Step::And, Step::Range(r)]).skip(1).collect();
+        steps.extend(vec![Step::End; n]);
+        Self(steps)
     }
 }
 
@@ -407,7 +508,8 @@ impl ParameterRange {
 pub struct InstrumentBase {
     pub owner: Guid,
     pub volume_db: f32,
-    pub unknown_14: f32,
+    /// In semitones.
+    pub pitch: f32,
     pub loop_count: i32,
     pub unknown_1c: u32,
     pub unknown_20: f32,
@@ -416,11 +518,13 @@ pub struct InstrumentBase {
     pub delay_max: f32,
     pub max_voices: u32,
     /// All of them must hold.
-    pub conditions: Vec<ParameterRange>,
+    pub conditions: Conditions,
     pub conditions_known: bool,
     pub output: Option<Output>,
     /// Frames of its sound left out at the start.
     pub left_trim: u32,
+    /// How far into its sound it starts, in hundredths of it.
+    pub start_offset: f32,
     pub raw: Vec<u8>,
 }
 
@@ -429,7 +533,7 @@ impl InstrumentBase {
         let mut r = Reader::new(b);
         let owner = r.guid()?;
         let volume_db = r.f32()?;
-        let unknown_14 = r.f32()?;
+        let pitch = r.f32()?;
         let loop_count = r.i32()?;
         let unknown_1c = r.u32()?;
         let unknown_20 = r.f32()?;
@@ -442,12 +546,13 @@ impl InstrumentBase {
         let output = read_output(&mut tail).ok();
         // How it steals voices, the trim, a random start and the auto pitch.
         let left_trim = tail.u32().and_then(|_| tail.u32()).unwrap_or(0);
-        let _ = tail.bytes(8);
-        let (conditions, conditions_known) = ParameterRange::read_all(&mut tail);
+        let start_offset = tail.f32().unwrap_or(0.0);
+        let _ = tail.u32();
+        let (conditions, conditions_known) = Conditions::read(&mut tail);
         Ok(InstrumentBase {
             owner,
             volume_db,
-            unknown_14,
+            pitch,
             loop_count,
             unknown_1c,
             unknown_20,
@@ -459,6 +564,7 @@ impl InstrumentBase {
             conditions_known,
             output,
             left_trim,
+            start_offset,
             raw: b.to_vec(),
         })
     }
@@ -654,6 +760,84 @@ fn read_bypass(b: Option<&[u8]>) -> bool {
         .is_some_and(|w| u32::from_le_bytes(w.try_into().unwrap()) != 0)
 }
 
+/// `SCEF`: passes on what a bus carries to the compressors that listen to it.
+#[derive(Debug, Clone)]
+pub struct Sidechain {
+    pub id: Guid,
+    /// The effects that hear it.
+    pub targets: Vec<Guid>,
+    pub level_db: f32,
+    pub bypass: bool,
+}
+
+/// `VCAB`: turns several buses up or down at once.
+#[derive(Debug, Clone)]
+pub struct Vca {
+    pub id: Guid,
+    pub volume_db: f32,
+    /// Those that turn it too.
+    pub vcas: Vec<Guid>,
+}
+
+/// `SNAB`: values a snapshot gives to properties of the mixer.
+#[derive(Debug, Clone)]
+pub struct Snapshot {
+    pub id: Guid,
+    pub values: Vec<(Guid, u32, f32)>,
+}
+
+/// `MODB`: what moves a property by itself.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ModulatorKind {
+    /// Chosen anew at each start. For levels, up to so many dB less; for the
+    /// rest, up to so many hundredths of the scale to either side.
+    Random { amount: f32 },
+    /// Attack, hold, decay, sustain and release, in ms.
+    Envelope { initial: f32, peak: f32, sustain: f32, attack: f32, hold: f32, decay: f32, release: f32, shapes: [f32; 3], last: f32 },
+    Wave { shape: u32, hz: f32, depth: f32, phase: f32, direction: f32 },
+    /// How much a value may change in a second, up and down; 0 is at once.
+    Seek { up: f32, down: f32 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Modulator {
+    pub id: Guid,
+    pub property: u32,
+    /// Its values are in dB.
+    pub decibels: bool,
+    pub kind: ModulatorKind,
+}
+
+impl Modulator {
+    pub fn parse(b: &[u8]) -> Result<Modulator> {
+        let mut r = Reader::new(b);
+        let size = r.u16()? as usize;
+        let mut r = Reader::new(b.get(2..).ok_or(Truncated)?);
+        if size != 48 { return Err(Truncated); }
+        let id = r.guid()?;
+        r.guid()?;
+        let (property, kind, decibels, _) = (r.u32()?, r.u32()?, r.u32()? != 0, r.u32()?);
+        let kind = match kind {
+            0 => ModulatorKind::Envelope {
+                initial: r.f32()?, peak: r.f32()?, sustain: r.f32()?, attack: r.f32()?, hold: r.f32()?, decay: r.f32()?, release: r.f32()?,
+                shapes: [r.f32()?, r.f32()?, r.f32()?], last: r.f32()?,
+            },
+            1 => ModulatorKind::Random { amount: r.f32()? },
+            3 => {
+                let shape = r.u32()?;
+                r.u32()?;
+                ModulatorKind::Wave { shape, hz: r.f32()?, depth: r.f32()?, phase: r.f32()?, direction: r.f32()? }
+            }
+            4 => {
+                let (apart, up, down) = (r.u32()? != 0, r.f32()?, r.f32()?);
+                ModulatorKind::Seek { up, down: if apart { down } else { up } }
+            }
+            _ => return Err(Truncated),
+        };
+        Ok(Modulator { id, property, decibels, kind })
+    }
+}
+
 /// `CTRL`: automation of one property of `target` by a curve.
 #[derive(Debug, Clone, Copy)]
 pub struct Controller {
@@ -679,31 +863,53 @@ pub struct Curve {
     pub points: Vec<CurvePoint>,
 }
 
+/// How far along a segment bent by `shape` a value is after `t` of it.
+pub fn bent(t: f32, shape: f32) -> f32 {
+    let k = 6.9522 * shape;
+    if k.abs() < 1.0e-4 { t } else { (k * t).exp_m1() / k.exp_m1() }
+}
+
+impl CurvePoint {
+    /// The points of a curve over the timeline count frames: the integer is
+    /// where the others have a float.
+    fn frame(&self) -> u32 {
+        self.x.to_bits()
+    }
+
+    /// The way from this point to the next after `t` of the segment.
+    fn way(&self, t: f32) -> f32 {
+        match self.flags {
+            // A step, for parameters that only take whole values.
+            f if f & 2 != 0 => if t >= 1.0 { 1.0 } else { 0.0 },
+            // Leaves and arrives level.
+            f if f & 1 != 0 => if t < 0.5 { 2.0 * t * t } else { 1.0 - 2.0 * (1.0 - t) * (1.0 - t) },
+            _ => bent(t, self.shape),
+        }
+    }
+}
+
 impl Curve {
-    /// Value at `x`, clamped to the end points. Segments interpolate
-    /// linearly; segment shapes are not applied yet.
+    /// Value at `x`, clamped to the end points.
     pub fn eval(&self, x: f32) -> f32 {
-        let p = &self.points;
-        match p.len() {
-            0 => 0.0,
-            1 => p[0].y,
-            _ => {
-                if x <= p[0].x {
-                    return p[0].y;
-                }
-                for w in p.windows(2) {
-                    if x <= w[1].x {
-                        let t = if w[1].x > w[0].x {
-                            (x - w[0].x) / (w[1].x - w[0].x)
-                        } else {
-                            1.0
-                        };
-                        return w[0].y + (w[1].y - w[0].y) * t;
-                    }
-                }
-                p[p.len() - 1].y
+        self.along(f64::from(x), |p| f64::from(p.x))
+    }
+
+    /// The same for a curve over the timeline.
+    pub fn eval_frame(&self, frame: u32) -> f32 {
+        self.along(f64::from(frame), |p| f64::from(p.frame()))
+    }
+
+    fn along(&self, x: f64, place: impl Fn(&CurvePoint) -> f64) -> f32 {
+        let (Some(first), Some(last)) = (self.points.first(), self.points.last()) else { return 0.0 };
+        if x <= place(first) { return first.y; }
+        for w in self.points.windows(2) {
+            let (from, to) = (place(&w[0]), place(&w[1]));
+            if x <= to {
+                let t = if to > from { ((x - from) / (to - from)) as f32 } else { 1.0 };
+                return w[0].y + (w[1].y - w[0].y) * w[0].way(t);
             }
         }
+        last.y
     }
 }
 
@@ -736,13 +942,31 @@ impl Mapping {
         }
         p[p.len() - 1].1
     }
+
+    /// Where on the scale a value is.
+    pub fn invert(&self, y: f32) -> f32 {
+        let p = &self.points;
+        let (Some(first), Some(last)) = (p.first(), p.last()) else { return y };
+        if first.1 == last.1 { return first.0; }
+        let up = last.1 > first.1;
+        if (y <= first.1) == up { return first.0; }
+        for w in p.windows(2) {
+            if (y <= w[1].1) == up || y == w[1].1 {
+                let t = if w[1].1 != w[0].1 { (y - w[0].1) / (w[1].1 - w[0].1) } else { 1.0 };
+                return w[0].0 + (w[1].0 - w[0].0) * t;
+            }
+        }
+        last.0
+    }
 }
 
 /// `PROP` in an object's `PRPS` list: an automated or modulated property.
 #[derive(Debug, Clone)]
 pub struct Property {
     pub property: u32,
-    pub unknown_a: u16,
+    /// How its curves are put together: 1 the highest, 2 their sum once in
+    /// the property's unit, 3 their mean, 4 their product.
+    pub combine: u16,
     pub unknown_b: u16,
     pub mapping: Guid,
     pub curves: Vec<Guid>,
@@ -754,7 +978,7 @@ impl Property {
         let mut r = Reader::new(b);
         Ok(Property {
             property: r.u32()?,
-            unknown_a: r.u16()?,
+            combine: r.u16()?,
             unknown_b: r.u16()?,
             mapping: r.guid()?,
             curves: r.read_structs(|r| r.guid())?,
@@ -766,6 +990,16 @@ impl Property {
 /// Property ids on buses, events and instruments.
 pub mod property {
     pub const VOLUME: u32 = 0;
+    /// In semitones, on instruments and the master bus of an event.
+    pub const PITCH: u32 = 1;
+    /// How much of a snapshot applies, in hundredths.
+    pub const INTENSITY: u32 = 3;
+    /// Fades drawn on an instrument.
+    pub const FADE: u32 = 4;
+    pub const PROBABILITY: u32 = 8;
+    /// How far into its sound an instrument starts, in hundredths.
+    pub const START_OFFSET: u32 = 11;
+    pub const SILENCE: u32 = 29;
     /// Effect parameters are `EFFECT_PARAMETER + index`.
     pub const EFFECT_PARAMETER: u32 = 1000;
 }
@@ -795,10 +1029,12 @@ pub struct BankModel {
     pub unread: Vec<(String, usize)>,
     /// The transitions of each timeline, with where they go.
     pub transitions: HashMap<Guid, Vec<(Transition, u32)>>,
-    /// Timelines whose automation counts in seconds, not in frames.
-    pub timed_in_seconds: std::collections::HashSet<Guid>,
-    /// Some modulators, for the log.
-    pub modulators: Vec<Vec<u8>>,
+    /// The transitions that take their time, by their id.
+    pub crossings: HashMap<Guid, std::sync::Arc<Crossing>>,
+    pub modulators: HashMap<Guid, Modulator>,
+    pub sidechains: HashMap<Guid, Sidechain>,
+    pub snapshots: HashMap<Guid, Snapshot>,
+    pub vcas: HashMap<Guid, Vca>,
 }
 
 impl BankModel {
@@ -806,9 +1042,9 @@ impl BankModel {
         let proj = root.find(b"PROJ").ok_or(Truncated)?;
         let mut m = BankModel::default();
         let objects = |g: &[u8; 4]| raw_objects(file, proj, g);
-        const READ: [&[u8; 4]; 22] = [
+        const READ: [&[u8; 4]; 25] = [
             b"EVTS", b"PRMS", b"PMLS", b"TLNS", b"CTRS", b"CRVS", b"MPGS", b"WAVS", b"WAIS", b"MUIS", b"SPIS",
-            b"EVIS", b"SLNS", b"CMDS", b"BEFX", b"SEFX", b"GBSS", b"MBSS", b"IBSS", b"RBSS", b"VCAS", b"TRNS",
+            b"EVIS", b"SLNS", b"CMDS", b"BEFX", b"SEFX", b"GBSS", b"MBSS", b"IBSS", b"RBSS", b"VCAS", b"TRNS", b"SCFX", b"SNAS", b"MODS",
         ];
         m.unread = proj.children.iter().filter_map(|c| Some((c.list_type?, c.children.iter().filter(|c| &c.id != b"LCNT").count())))
             .filter(|(kind, n)| *n > 0 && !READ.contains(&kind))
@@ -824,9 +1060,49 @@ impl BankModel {
         let mut bodies = Vec::new();
         all(file, proj, b"TRNB", &mut bodies);
         let transitions: Vec<Transition> = bodies.iter().filter_map(|b| Transition::parse(b).ok()).collect();
+        // Next to each, how long it takes.
+        fn crossings<'a>(file: &'a [u8], c: &Chunk, out: &mut Vec<(Guid, &'a [u8])>) {
+            let mut of = None;
+            for c in &c.children {
+                if c.list_type.is_none() && &c.id == b"TRNB" { of = file.get(c.body.clone()).and_then(|b| Reader::new(b).guid().ok()); }
+                if c.list_type.is_none() && &c.id == b"TRTL" {
+                    if let (Some(of), Some(b)) = (of, file.get(c.body.clone()).filter(|b| !b.is_empty())) { out.push((of, b)); }
+                }
+                crossings(file, c, out);
+            }
+        }
+        let mut slow = Vec::new();
+        crossings(file, proj, &mut slow);
         let mut bodies = Vec::new();
         all(file, proj, b"MODB", &mut bodies);
-        m.modulators = bodies.iter().map(|b| b.to_vec()).collect();
+        m.modulators = bodies.iter().filter_map(|b| Modulator::parse(b).ok()).map(|x| (x.id, x)).collect();
+        for o in objects(b"SCFX") {
+            let mut r = Reader::new(o.get(b"SCEF").ok_or(Truncated)?);
+            let id = r.guid()?;
+            r.u8()?;
+            let targets = r.read_structs(|r| r.guid())?;
+            r.u16()?;
+            m.sidechains.insert(id, Sidechain { id, targets, level_db: r.f32()?, bypass: read_bypass(o.get(b"EFFB")) });
+        }
+        for o in objects(b"VCAS") {
+            let mut r = Reader::new(o.get(b"VCAB").ok_or(Truncated)?);
+            let id = r.guid()?;
+            r.read_structs(|r| r.guid())?;
+            r.u16()?;
+            let volume_db = r.f32()?;
+            r.f32()?;
+            m.vcas.insert(id, Vca { id, volume_db, vcas: r.read_structs(|r| r.guid())? });
+        }
+        for o in objects(b"SNAS") {
+            let mut r = Reader::new(o.get(b"SNAB").ok_or(Truncated)?);
+            let id = r.guid()?;
+            r.u32()?;
+            let values = r.read_structs(|r| {
+                r.u32()?;
+                Ok((r.guid()?, r.u32()?, r.f32()?))
+            })?;
+            m.snapshots.insert(id, Snapshot { id, values });
+        }
 
         for o in objects(b"EVTS") {
             let e = Event::parse(o.get(b"EVTB").ok_or(Truncated)?)?;
@@ -888,17 +1164,7 @@ impl BankModel {
                 },
             );
         }
-        // A curve that goes past the end of its timeline in seconds is not in them.
-        let mut last: HashMap<Guid, f32> = HashMap::new();
-        for c in m.curves.values() {
-            let x = last.entry(c.controller).or_default();
-            *x = c.points.last().map_or(0.0, |p| p.x).max(*x);
-        }
-        for (id, controllers) in m.timeline_controllers.iter().filter(|(_, c)| !c.is_empty()) {
-            let end = m.timelines.get(id).map_or(0, Timeline::end) as f32 / 48000.0;
-            let last = controllers.iter().filter_map(|c| last.get(c)).copied().fold(0.0, f32::max);
-            if last <= end.max(1.0) * 1.5 { m.timed_in_seconds.insert(*id); }
-        }
+        m.crossings = slow.into_iter().filter_map(|(of, b)| Some((of, std::sync::Arc::new(Crossing::parse(b, &m.curves).ok().filter(|c| c.length > 0)?)))).collect();
         for b in raw_leaves(file, proj, b"MPGS", b"MAP ") {
             let mut r = Reader::new(b);
             let id = r.guid()?;

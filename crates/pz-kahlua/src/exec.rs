@@ -187,6 +187,7 @@ impl Thread {
             log: Box::new(|s| eprintln!("{s}")),
             log_exception: Box::new(|e| eprintln!("{}", crate::error_log::throwable_string(e))),
             exec_level: 0,
+            guards: 0,
             on_missing_global: None,
             on_missing_member: None,
             forgive: Default::default(),
@@ -244,7 +245,22 @@ impl Thread {
         for (i, a) in args.iter().enumerate() {
             self.stack[base + 1 + i] = a.clone();
         }
-        let n = self.call_at(base, args.len())?;
+        let depth = self.frames.len();
+        let n = match self.call_at(base, args.len()) {
+            Ok(n) => n,
+            Err(e) => {
+                // The engine called this outside of Lua and of a `pcall`:
+                // nobody else is left to put the frames back, and a thousand
+                // of them would stop every later call.
+                if self.exec_level == 0 && self.guards == 0 {
+                    self.close_upvalues(base);
+                    self.frames.truncate(depth);
+                    let _ = self.set_top(base);
+                    self.current.borrow_mut().stack_trace.clear();
+                }
+                return Err(e);
+            }
+        };
         let out = self.stack[base..base + n].to_vec();
         self.set_top(base)?;
         self.collect_pending_at_host_boundary();
@@ -281,8 +297,15 @@ impl Thread {
         let depth = self.frames.len();
         let base = self.top;
         let upv_floor = self.frames.last().map(|f| f.local_base).unwrap_or(0);
-        match run(self) {
-            Ok(v) => Ok(v),
+        self.guards += 1;
+        let ran = run(self);
+        self.guards -= 1;
+        match ran {
+            Ok(v) => {
+                // Of calls that failed and whose error `run` did not pass on.
+                self.frames.truncate(depth);
+                Ok(v)
+            }
             Err(e) => {
                 self.close_upvalues(upv_floor);
                 let mut trace = std::mem::take(&mut self.current.borrow_mut().stack_trace);
@@ -370,7 +393,8 @@ impl Thread {
             from_lua: false,
             restore_top: false,
         });
-        let (depth, level, pcalls, current) = (self.frames.len(), self.exec_level, self.forgive.pcalls, self.current.clone());
+        let (depth, level, guards, pcalls, current) =
+            (self.frames.len(), self.exec_level, self.guards, self.forgive.pcalls, self.current.clone());
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut call = NativeCall {
                 thread: &mut *self,
@@ -389,6 +413,7 @@ impl Thread {
                 }
                 self.frames.truncate(depth);
                 self.exec_level = level;
+                self.guards = guards;
                 self.forgive.pcalls = pcalls;
                 let why = panic.downcast_ref::<String>().map(String::as_str)
                     .or_else(|| panic.downcast_ref::<&str>().copied()).unwrap_or("?");
@@ -408,7 +433,8 @@ impl Thread {
             self.stack[return_base + i] = self.stack[actual + i].clone();
         }
         self.set_top(return_base + n)?;
-        self.frames.pop();
+        // Its own, and those of calls it made that failed and it let pass.
+        self.frames.truncate(depth - 1);
         Ok(n)
     }
 

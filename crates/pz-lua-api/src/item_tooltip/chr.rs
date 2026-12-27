@@ -209,12 +209,21 @@ pub fn worn_items(t: &mut Thread, chr: &Value) -> LuaResult<(Vec<Worn>, Value)> 
 
 /// `wornItems.getBodyLocationGroup().isExclusive(a, b)`.
 pub fn is_exclusive(t: &mut Thread, worn: &Value, a: &str, b: &str) -> LuaResult<bool> {
+    use crate::bind_registry::{key_value, shared_script_manager, ITEM_BODY_LOCATION_CLASS};
     let g = call_or(t, worn, "getBodyLocationGroup", &[], Value::Nil)?;
+    let key = |id: &str| {
+        let key = pz_scripts::objects::items::ItemBodyLocation::get_id(&shared_script_manager(), id).ok().flatten();
+        key_value(ITEM_BODY_LOCATION_CLASS, key.as_ref())
+    };
+    let (a, b) = (key(a), key(b));
+    if g.is_nil() || a.is_nil() || b.is_nil() {
+        return Ok(false);
+    }
     Ok(call_or(
         t,
         &g,
         "isExclusive",
-        &[Value::str(a), Value::str(b)],
+        &[a, b],
         Value::Bool(false),
     )?
     .truthy())

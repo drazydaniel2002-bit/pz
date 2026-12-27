@@ -134,7 +134,7 @@ jobs:
         run: |
           cd salida
           python -c "import shutil; shutil.make_archive('Cuarentena', 'zip', '.', 'Cuarentena')"
-          unzip -l Cuarentena.zip
+          python -m zipfile -l Cuarentena.zip
           cp Cuarentena/Cuarentena.exe Cuarentena/LICENCIAS.txt .
           huella() { sha256sum "$1" | cut -d' ' -f1; }
           printf '{"numero": %s, "archivo": "Cuarentena.exe", "sha256": "%s", "paquete": "Cuarentena.zip", "sha256_paquete": "%s"}\n' \

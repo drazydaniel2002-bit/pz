@@ -1539,7 +1539,7 @@ impl WorldVehicles {
                 .unwrap_or([default_ambient; 3]);
             let (square_light, seen) = sq_light.map_or(([default_ambient; 3], true), |l| {
                 let c = l.light_info;
-                ([c.r, c.g, c.b], l.vis & 2 != 0)
+                ([c.r, c.g, c.b], l.vis & 2 != 0 || pz_world_render::lighting::full_view())
             });
             let lights = SquareLight::from_result_lights(
                 lighting.result_lights(player as i32, sx, sy, sz),

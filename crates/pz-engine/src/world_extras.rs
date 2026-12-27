@@ -284,7 +284,7 @@ impl WorldExtras {
                 creating_thumbnail: false,
             }),
             opaque_event: None,
-            vision: Some(vision),
+            vision: (!pz_world_render::lighting::full_view()).then_some(vision),
             markers: Some(markers),
             fog: Some(fog),
             area_highlights: Some(area_highlights),

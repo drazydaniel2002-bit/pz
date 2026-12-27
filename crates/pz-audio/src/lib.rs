@@ -6,6 +6,7 @@
 //! (RIFF `FEV ` containers holding the Studio event data and an FSB5 sample
 //! bank) and decodes their Vorbis samples without any FMOD code.
 
+pub mod automation;
 pub mod bank;
 pub mod channels;
 pub mod dsp;
@@ -18,6 +19,7 @@ pub mod riff;
 pub mod samples;
 pub mod strings;
 pub mod studio;
+mod voice;
 pub mod vorbis;
 pub mod vorbis_setup;
 pub mod world_sound;

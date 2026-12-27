@@ -93,6 +93,72 @@ fn run_all(sections: &mut [Section], buf: &mut [f32]) {
     rest.as_chunks_mut::<1>().0.iter_mut().for_each(|s| run(s, buf));
 }
 
+fn run_mono(sections: &mut [Section], buf: &mut [f32]) {
+    for s in sections {
+        let ([b0, b1, b2], [a1, a2]) = (s.b, s.a);
+        let [mut m0, mut m1] = [s.memory[0][0], s.memory[1][0]];
+        for v in buf.iter_mut() {
+            let x = *v;
+            let y = b0 * x + m0;
+            m0 = b1 * x - a1 * y + m1;
+            m1 = b2 * x - a2 * y;
+            *v = y;
+        }
+        let left = |m: f32| [if m.abs() < 1.0e-15 || !m.is_finite() { 0.0 } else { m }; 2];
+        s.memory = [left(m0), left(m1)];
+    }
+}
+
+/// `FMOD_DSP_TYPE_THREE_EQ`: the lows, the middle and the highs apart.
+#[derive(Debug, Clone)]
+pub struct ThreeEq {
+    params: [f32; 6],
+    low: Vec<Section>,
+    high: Vec<Section>,
+    spare: Vec<f32>,
+}
+
+impl ThreeEq {
+    /// Gains of the three, and the two frequencies between them.
+    pub fn new(params: [f32; 6]) -> Self {
+        let mut eq = ThreeEq { params, low: Vec::new(), high: Vec::new(), spare: Vec::new() };
+        eq.make();
+        eq
+    }
+
+    fn make(&mut self) {
+        let of = |kind: i32, hz: f32| sections(Band { kind, hz, q: std::f32::consts::FRAC_1_SQRT_2, gain_db: 0.0 }).into_iter()
+            .map(|(b, a)| Section { b, a, memory: Default::default() }).collect();
+        (self.low, self.high) = (of(1, self.params[3]), of(4, self.params[4]));
+    }
+}
+
+impl Dsp for ThreeEq {
+    fn set_param(&mut self, index: usize, value: f32) {
+        let Some(p) = self.params.get_mut(index) else { return };
+        if *p == value { return; }
+        *p = value;
+        if index >= 3 { self.make(); }
+    }
+
+    fn process(&mut self, buf: &mut Vec<f32>, channels: usize) -> usize {
+        let run = |sections: &mut Vec<Section>, buf: &mut [f32]| if channels == 2 { run_all(sections, buf) } else { run_mono(sections, buf) };
+        let [low, middle, high] = [0, 1, 2].map(|i| 10f32.powf(self.params[i] / 20.0));
+        let whole = std::mem::take(&mut self.spare);
+        let (mut lows, mut highs) = (buf.clone(), whole);
+        highs.clone_from(buf);
+        run(&mut self.low, &mut lows);
+        run(&mut self.high, &mut highs);
+        for ((v, l), h) in buf.iter_mut().zip(&lows).zip(&highs) { *v = l * low + (*v - l - h) * middle + h * high; }
+        self.spare = highs;
+        channels
+    }
+
+    fn settled(&self) -> bool {
+        self.low.iter().chain(&self.high).all(|s| s.memory == [[0.0; 2]; 2])
+    }
+}
+
 /// The sections of a band: `(b, a)`, already divided by `a0`.
 fn sections(band: Band) -> Vec<([f32; 3], [f32; 2])> {
     let hz = band.hz.clamp(10.0, RATE * 0.49);
@@ -110,15 +176,17 @@ fn sections(band: Band) -> Vec<([f32; 3], [f32; 2])> {
     };
     let alpha = sin / (2.0 * q);
     let a = 10f32.powf(band.gain_db / 40.0);
-    let root = 2.0 * a.sqrt() * alpha;
-    // 12, 24 and 48 dB per octave: one, two and four sections.
+    // The shelves do not look at the Q.
+    let root = 2.0 * a.sqrt() * sin * std::f32::consts::FRAC_1_SQRT_2;
+    if matches!(band.kind, 7..=9) && band.gain_db == 0.0 { return Vec::new(); }
+    // 12, 24 and 48 dB per octave: one, two and four sections that share the Q.
     match band.kind {
         1 => vec![low(q)],
-        2 => vec![low(q); 2],
-        3 => vec![low(q); 4],
+        2 => vec![low(q.sqrt()); 2],
+        3 => vec![low(q.sqrt().sqrt()); 4],
         4 => vec![high(q)],
-        5 => vec![high(q); 2],
-        6 => vec![high(q); 4],
+        5 => vec![high(q.sqrt()); 2],
+        6 => vec![high(q.sqrt().sqrt()); 4],
         7 => vec![section(
             [a * ((a + 1.0) - (a - 1.0) * cos + root), 2.0 * a * ((a - 1.0) - (a + 1.0) * cos), a * ((a + 1.0) - (a - 1.0) * cos - root)],
             [(a + 1.0) + (a - 1.0) * cos + root, -2.0 * ((a - 1.0) + (a + 1.0) * cos), (a + 1.0) + (a - 1.0) * cos - root],
@@ -131,12 +199,15 @@ fn sections(band: Band) -> Vec<([f32; 3], [f32; 2])> {
         10 => vec![section([alpha, 0.0, -alpha], [1.0 + alpha, -2.0 * cos, 1.0 - alpha])],
         11 => vec![section([1.0, -2.0 * cos, 1.0], [1.0 + alpha, -2.0 * cos, 1.0 - alpha])],
         12 => vec![section([1.0 - alpha, -2.0 * cos, 1.0 + alpha], [1.0 + alpha, -2.0 * cos, 1.0 - alpha])],
-        13 | 14 => {
-            // 6 dB per octave: a single pole.
+        // 6 dB per octave: a single pole.
+        13 => {
+            let left = (-w).exp();
+            vec![([1.0 - left, 0.0, 0.0], [-left, 0.0])]
+        }
+        14 => {
             let k = (w / 2.0).tan();
             let n = 1.0 / (1.0 + k);
-            let a1 = (k - 1.0) * n;
-            vec![if band.kind == 13 { ([k * n, k * n, 0.0], [a1, 0.0]) } else { ([n, -n, 0.0], [a1, 0.0]) }]
+            vec![([n, -n, 0.0], [(k - 1.0) * n, 0.0])]
         }
         _ => Vec::new(),
     }
@@ -174,10 +245,7 @@ impl Dsp for MultibandEq {
         }
     }
 
-    fn process(&mut self, buf: &mut [f32], channels: usize) {
-        if channels > 2 {
-            return;
-        }
+    fn process(&mut self, buf: &mut Vec<f32>, channels: usize) -> usize {
         let mut from = 0;
         for ((band, made), count) in self.bands.iter().zip(&mut self.made).zip(&mut self.counts) {
             if *made != Some(*band) {
@@ -196,10 +264,9 @@ impl Dsp for MultibandEq {
         if channels == 2 {
             run_all(&mut self.sections, buf);
         } else {
-            let mut both: Vec<f32> = buf.iter().flat_map(|s| [*s, *s]).collect();
-            run_all(&mut self.sections, &mut both);
-            buf.iter_mut().zip(both.chunks_exact(2)).for_each(|(s, b)| *s = b[0]);
+            run_mono(&mut self.sections, buf);
         }
+        channels
     }
 
     fn settled(&self) -> bool {
@@ -218,9 +285,7 @@ mod tests {
     fn response(kind: i32, hz: f32, q: f32, gain: f32, tone: f32) -> f32 {
         let mut eq = MultibandEq::new(|i| [kind as f32, hz, q, gain].get(i).copied().unwrap_or(0.0));
         let mut buf: Vec<f32> = (0..48000).flat_map(|i| [(i as f32 / RATE * tone * std::f32::consts::TAU).sin() * 0.5; 2]).collect();
-        for block in buf.chunks_mut(2048) {
-            eq.process(block, 2);
-        }
+        eq.process(&mut buf, 2);
         let level = buf[48000..].iter().map(|s| s * s).sum::<f32>() / 48000.0;
         10.0 * (level / 0.125).log10()
     }

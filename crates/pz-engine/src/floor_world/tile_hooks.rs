@@ -29,6 +29,10 @@ impl SquareMutationHooks for TileHooks {
         }
     }
 
+    fn rotten_food_removal_days(&self) -> i32 {
+        rotten_food_removal_days()
+    }
+
     fn try_world_call(
         &mut self,
         _: ObjectRef,

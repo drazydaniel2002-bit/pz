@@ -780,6 +780,9 @@ fn register_script_templates(
 pub fn register_item_script(
     script: &Rc<RefCell<ItemScript>>,
 ) -> Result<MetadataStatus, RegistrationFault> {
+    if walked("itemScript", script) {
+        return Ok(MetadataStatus::Complete);
+    }
     let mut status = registered(
         gc::register_existing::<_, ItemScriptDescriptor>(script),
         Pending::ItemScript(Rc::downgrade(script)),
@@ -799,6 +802,9 @@ pub fn register_item_script(
     status = merged(status, register_script_templates(&body.entity)?);
     if status == MetadataStatus::Deferred {
         pending(Pending::ItemScript(Rc::downgrade(script)));
+    }
+    if status == MetadataStatus::Complete {
+        remember("itemScript", script);
     }
     Ok(status)
 }
@@ -856,18 +862,78 @@ enum OwnerNode {
     WorldObjects(pz_world::WorldObjectsRef),
 }
 
+/// Nodes whose neighbours were looked at a moment ago: a bag full of things
+/// is not walked whole again for each of them. Weak handles, so that an address
+/// is not taken for the one that was there before, and forgotten every few
+/// frames.
+#[derive(Default)]
+struct Walked {
+    nodes: rustc_hash::FxHashMap<(&'static str, usize), std::rc::Weak<dyn std::any::Any>>,
+    frames: u32,
+}
+
+thread_local! {
+    static WALKED: RefCell<Walked> = RefCell::new(Walked::default());
+}
+
+const FRAMES_REMEMBERED: u32 = 16;
+const NODES_REMEMBERED: usize = 50_000;
+
+fn node_of<T: 'static>(kind: &'static str, owner: &Rc<T>) -> (&'static str, usize) {
+    (kind, Rc::as_ptr(owner) as usize)
+}
+
+fn walked<T: 'static>(kind: &'static str, owner: &Rc<T>) -> bool {
+    let node = node_of(kind, owner);
+    WALKED.try_with(|w| w.try_borrow().is_ok_and(|w| w.nodes.contains_key(&node))).unwrap_or(false)
+}
+
+/// True when it was not there.
+fn remember<T: 'static>(kind: &'static str, owner: &Rc<T>) -> bool {
+    let node = node_of(kind, owner);
+    WALKED
+        .try_with(|w| {
+            let Ok(mut w) = w.try_borrow_mut() else { return true };
+            if w.nodes.len() >= NODES_REMEMBERED {
+                w.nodes.clear();
+            }
+            match w.nodes.entry(node) {
+                std::collections::hash_map::Entry::Occupied(_) => false,
+                std::collections::hash_map::Entry::Vacant(v) => {
+                    let weak: std::rc::Weak<T> = Rc::downgrade(owner);
+                    v.insert(weak);
+                    true
+                }
+            }
+        })
+        .unwrap_or(true)
+}
+
+/// What a walk has to look at: always its root, and of the rest what was not
+/// walked lately.
+struct Visited {
+    first: bool,
+}
+
+impl Visited {
+    fn insert<T: 'static>(&mut self, kind: &'static str, owner: &Rc<T>) -> bool {
+        let new = remember(kind, owner);
+        std::mem::take(&mut self.first) || new
+    }
+}
+
 /// Metadata traversal follows actual slots using temporary pins. The visited
-/// set is local and owns no game allocations; cycles never recurse or grow a
+/// set owns no game allocations; cycles never recurse or grow a
 /// persistent strong mirror. Trace descriptors themselves borrow physical
 /// slots and never report these traversal pins.
 fn register_owner_graph(root: OwnerNode) -> Result<MetadataStatus, RegistrationFault> {
     let mut status = MetadataStatus::Complete;
     let mut work = VecDeque::from([root]);
-    let mut visited = HashSet::new();
+    let mut visited = Visited { first: true };
     while let Some(node) = work.pop_front() {
         match node {
             OwnerNode::Item(item) => {
-                if !visited.insert(("item", Rc::as_ptr(&item) as usize)) {
+                if !visited.insert("item", &item) {
                     continue;
                 }
                 status = merged(
@@ -911,7 +977,7 @@ fn register_owner_graph(root: OwnerNode) -> Result<MetadataStatus, RegistrationF
                 }
             }
             OwnerNode::Container(container) => {
-                if !visited.insert(("container", Rc::as_ptr(&container) as usize)) {
+                if !visited.insert("container", &container) {
                     continue;
                 }
                 status = merged(
@@ -940,7 +1006,7 @@ fn register_owner_graph(root: OwnerNode) -> Result<MetadataStatus, RegistrationF
                 }
             }
             OwnerNode::SavedInventory(items) => {
-                if !visited.insert(("savedInventoryItems", Rc::as_ptr(&items) as usize)) {
+                if !visited.insert("savedInventoryItems", &items) {
                     continue;
                 }
                 status = merged(
@@ -960,7 +1026,7 @@ fn register_owner_graph(root: OwnerNode) -> Result<MetadataStatus, RegistrationF
                 }
             }
             OwnerNode::Object(object) => {
-                if !visited.insert(("object", Rc::as_ptr(&object) as usize)) {
+                if !visited.insert("object", &object) {
                     continue;
                 }
                 status = merged(
@@ -1009,7 +1075,7 @@ fn register_owner_graph(root: OwnerNode) -> Result<MetadataStatus, RegistrationF
                 }
             }
             OwnerNode::Square(square) => {
-                if !visited.insert(("square", Rc::as_ptr(&square) as usize)) {
+                if !visited.insert("square", &square) {
                     continue;
                 }
                 status = merged(
@@ -1033,7 +1099,7 @@ fn register_owner_graph(root: OwnerNode) -> Result<MetadataStatus, RegistrationF
                 }
             }
             OwnerNode::WorldObjects(list) => {
-                if !visited.insert(("worldObjects", Rc::as_ptr(&list) as usize)) {
+                if !visited.insert("worldObjects", &list) {
                     continue;
                 }
                 status = merged(
@@ -1055,7 +1121,7 @@ fn register_owner_graph(root: OwnerNode) -> Result<MetadataStatus, RegistrationF
                 }
             }
             OwnerNode::Sprite(sprite) => {
-                if !visited.insert(("sprite", Rc::as_ptr(&sprite) as usize)) {
+                if !visited.insert("sprite", &sprite) {
                     continue;
                 }
                 status = merged(
@@ -1084,7 +1150,7 @@ fn register_owner_graph(root: OwnerNode) -> Result<MetadataStatus, RegistrationF
                 }
             }
             OwnerNode::SpriteInstance(instance) => {
-                if !visited.insert(("spriteInstance", Rc::as_ptr(&instance) as usize)) {
+                if !visited.insert("spriteInstance", &instance) {
                     continue;
                 }
                 status = merged(
@@ -1104,7 +1170,7 @@ fn register_owner_graph(root: OwnerNode) -> Result<MetadataStatus, RegistrationF
                 }
             }
             OwnerNode::Floor(floor) => {
-                if !visited.insert(("floor", Rc::as_ptr(&floor) as usize)) {
+                if !visited.insert("floor", &floor) {
                     continue;
                 }
                 status = merged(
@@ -1269,6 +1335,14 @@ pub fn install_texture_observer() {
 /// Retry only metadata. Hosts call this after world/sprite/entity guards end
 /// and BEFORE their explicit pending collection drain. Never collects itself.
 pub fn retry_pending() {
+    let _ = WALKED.try_with(|w| {
+        let Ok(mut w) = w.try_borrow_mut() else { return };
+        w.frames += 1;
+        if w.frames >= FRAMES_REMEMBERED {
+            w.frames = 0;
+            w.nodes.clear();
+        }
+    });
     let records = PENDING
         .try_with(|queue| {
             queue

@@ -1539,20 +1539,37 @@ fn actual_weapon_without_parts_loads_hand_weapon_fields() {
     assert_eq!(w.hit_chance, 41);
 }
 
+/// Knows the one part.
+struct PartEnv(Rc<ItemTemplate>);
+impl ItemEnv for PartEnv {
+    fn template(&self, id: i16) -> Option<Rc<ItemTemplate>> {
+        (id == 1).then(|| self.0.clone())
+    }
+}
+
 #[test]
-fn actual_weapon_parts_are_a_fatal_gap_not_a_dropped_item() {
+fn a_weapon_keeps_its_scope_and_a_scope_nobody_knows_loses_only_that_weapon() {
+    let scope = weapon(ItemClass::WeaponPart, "LiveScope");
+    let template = scope.template.clone();
     let record = saved_weapon(|w| {
-        w.attachments
-            .push(weapon(ItemClass::WeaponPart, "LiveScope"));
+        w.attachments.push(scope);
+        w.fire_mode = Some("Auto".into());
     });
     let actual = shared::try_new_item(weapon(ItemClass::Weapon, "LiveBat")).unwrap();
     let mut reader = Reader::new(&record.buf[3..]);
+    let retired = load_item_ref(&actual, &mut reader, 249, &PartEnv(template)).unwrap();
+    assert!(retired.is_empty());
+    assert_eq!(reader.pos, record.buf.len() - 3);
+    {
+        let body = actual.borrow();
+        let crate::ItemKind::Weapon(w) = &body.kind else { panic!("a weapon") };
+        assert_eq!(w.attachments.len(), 1);
+        assert_eq!(w.attachments[0].template.type_, "LiveScope");
+        assert!(w.attachments[0].textures.live().is_ok(), "a part is an actual item");
+        assert_eq!(w.fire_mode.as_deref(), Some("Auto"));
+    }
+    let actual = shared::try_new_item(weapon(ItemClass::Weapon, "LiveBat")).unwrap();
+    let mut reader = Reader::new(&record.buf[3..]);
     let failure = load_item_ref(&actual, &mut reader, 249, &PlainEnv).unwrap_err();
-    assert!(matches!(
-        failure.error,
-        RuntimeHostError::Unsupported {
-            operation: "HandWeapon.load weapon parts of an actual item",
-            ..
-        }
-    ));
+    assert!(matches!(failure.error, RuntimeHostError::NativeException(_)));
 }

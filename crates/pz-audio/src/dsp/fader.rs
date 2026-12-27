@@ -22,21 +22,18 @@ impl Dsp for Fader {
         }
     }
 
-    fn process(&mut self, buf: &mut [f32], channels: usize) {
+    fn process(&mut self, buf: &mut Vec<f32>, channels: usize) -> usize {
         let g = self.gain();
         let from = self.last.replace(g).unwrap_or(g);
         super::ramp(buf, channels, [from; 2], [g; 2]);
+        channels
     }
 
     fn mutes(&self) -> bool {
         self.gain() == 0.0 && self.last.unwrap_or(0.0) == 0.0
     }
 
-    fn settled(&self) -> bool {
-        true
-    }
-
-    fn rest(&mut self) {
+    fn rest(&mut self, _frames: usize) {
         self.last = Some(self.gain());
     }
 }

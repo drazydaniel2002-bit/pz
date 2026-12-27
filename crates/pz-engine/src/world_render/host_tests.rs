@@ -120,6 +120,8 @@ fn view_at(x: f32, y: f32) -> RenderView {
         },
         screen: ScreenParams::default(),
         right_click_pan: (0.0, 0.0),
+        aiming: false,
+        mouse: None,
         tick: 0,
         multiplier: 1.0,
     }
@@ -190,6 +192,8 @@ fn split_screen_player_view_emits_shared_offscreen_and_quarter_viewport() {
             ..Default::default()
         },
         right_click_pan: (0.0, 0.0),
+        aiming: false,
+        mouse: None,
         tick: 0,
         multiplier: 1.0,
     };

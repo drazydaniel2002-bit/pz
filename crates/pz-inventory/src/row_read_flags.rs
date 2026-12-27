@@ -72,31 +72,22 @@ pub fn has_been_heard_ref(item: &ItemRef) -> HostResult<bool> {
     media_read(item, false)
 }
 
-/// MapItem.getMediaId's supported actual stash prefix. The caller must first
-/// select the immutable actual Map class. Archive map_id is not nullable native
-/// field authority and is never used as a fallback.
+/// `MapItem.getMediaId`: the stash it leads to, or else the map it is. The
+/// caller must first select the actual Map class.
 pub fn map_media_id_ref(item: &ItemRef) -> HostResult<Option<String>> {
     let _pins = Pins::new(item);
-    let present = {
-        let body = item
-            .try_borrow()
-            .map_err(|_| RuntimeHostError::Borrowed("MapItem media-id stash field"))?;
-        if !matches!(&body.kind, ItemKind::Map { .. }) {
-            return Err(RuntimeHostError::InvalidHostState(
-                "MapItem media-id receiver kind",
-            ));
-        }
-        body.stash_map.is_some()
+    let body = item
+        .try_borrow()
+        .map_err(|_| RuntimeHostError::Borrowed("MapItem media-id stash field"))?;
+    let ItemKind::Map { map_id, .. } = &body.kind else {
+        return Err(RuntimeHostError::InvalidHostState(
+            "MapItem media-id receiver kind",
+        ));
     };
-    if present {
-        let value = item
-            .try_borrow()
-            .map_err(|_| RuntimeHostError::Borrowed("MapItem media-id stash reread"))?
-            .stash_map
-            .clone();
-        return Ok(value);
+    if body.stash_map.is_some() {
+        return Ok(body.stash_map.clone());
     }
-    Err(unsupported("MapItem.getMapID actual nullable authority"))
+    Ok((!map_id.is_empty()).then(|| map_id.clone()))
 }
 #[cfg(test)]
 mod tests;

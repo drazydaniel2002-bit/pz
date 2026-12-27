@@ -269,7 +269,18 @@ pub fn load_item_record(
         },
     };
     if let Some(item) = result.item.as_ref() {
-        match crate::component_host::load_item_ref(item, reader, world_version, env) {
+        // The drawn symbols of a map run to the end of its record.
+        let is_map = item.try_borrow().is_ok_and(|i| matches!(i.kind, crate::ItemKind::Map { .. }));
+        let loaded = match usize::try_from(end).ok().and_then(|end| reader.buf.get(..end)) {
+            Some(buf) if is_map => {
+                let mut own = Reader { buf, pos: reader.pos };
+                let loaded = crate::component_host::load_item_ref(item, &mut own, world_version, env);
+                reader.pos = own.pos;
+                loaded
+            }
+            _ => crate::component_host::load_item_ref(item, reader, world_version, env),
+        };
+        match loaded {
             Ok(retired) => result.retired.append(retired),
             Err(failure) => {
                 result.retired.append(failure.retired);

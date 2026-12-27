@@ -91,10 +91,8 @@ fn map_stash_uses_actual_read_set_and_needed_map_id_fault_precedes_character() {
     );
     map.borrow_mut().stash_map = None;
     let character = c.borrow_mut();
-    cap(
-        call(&mut t, "return player:hasReadMap(map)"),
-        "MapItem.getMapID actual nullable authority",
-    );
+    // Borrowed already: the read list cannot be looked at.
+    assert!(call(&mut t, "return player:hasReadMap(map)").is_err());
     let held = map.borrow_mut();
     assert!(
         matches!(call(&mut t,"return player:hasReadMap(map)"),Err(LuaError::Runtime{class:"pz.host.Borrowed",message}) if message=="MapItem media-id stash field")

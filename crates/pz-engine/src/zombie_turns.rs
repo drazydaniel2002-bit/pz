@@ -447,6 +447,8 @@ impl IsoWorld {
             // Nor so: four frames for those in sight instead of three.
             waits[1..HIDDEN].iter_mut().for_each(|w| *w *= 1.0 + 0.34 * crate::effort::short_of_time());
         }
+        // The ones out of sight are on the screen too.
+        let full = pz_world_render::lighting::full_view();
         let mut told = std::mem::take(&mut self.horde.told);
         // SAFETY: of each it reads plain values and changes only its turn.
         unsafe {
@@ -468,7 +470,7 @@ impl IsoWorld {
                             turn.seen = sights.iter().map(|s| s.sees(at)).any(|(can, could)| can || could);
                         }
                         let seen = distance >= CLOSE
-                            && turn.seen
+                            && (turn.seen || full)
                             && shows.as_ref().is_none_or(|s| s.iter().any(|f| f.sees(x, y, (*z).vars.z, OUT_OF_SCREEN)));
                         k = kind(distance, touching, seen, turn.runs, turn.still);
                         turn.resting = k >= RESTING;

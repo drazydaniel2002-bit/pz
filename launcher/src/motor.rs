@@ -82,6 +82,32 @@ fn seguir(salida: impl Read + Send + 'static, a: Sender<Aviso>) -> std::thread::
     })
 }
 
+/// Un fallo que se repite en cada fotograma llenaría el disco y taparía lo demás: de cada línea se
+/// guardan las primeras [`Repetidas::ENTERAS`] veces y luego solo cuando su cuenta se dobla.
+#[derive(Default)]
+struct Repetidas(std::collections::HashMap<String, u32>);
+
+impl Repetidas {
+    const ENTERAS: u32 = 16;
+    const DISTINTAS: usize = 20_000;
+
+    fn pasa(&mut self, linea: String) -> Option<String> {
+        if self.0.len() >= Self::DISTINTAS {
+            self.0.clear();
+        }
+        let Some(veces) = self.0.get_mut(&linea) else {
+            self.0.insert(linea.clone(), 1);
+            return Some(linea);
+        };
+        *veces = veces.saturating_add(1);
+        match *veces {
+            n if n <= Self::ENTERAS => Some(linea),
+            n if n.is_power_of_two() => Some(format!("{linea} [{n} veces]")),
+            _ => None,
+        }
+    }
+}
+
 /// Arranca el motor. Todo lo que diga llega por `avisos` y queda en `registros/ultimo.log`.
 pub fn arrancar(motor: &Path, juego: &Path, ajustes: &Ajustes, inicio: &Inicio) -> Result<Partida, String> {
     let datos = crate::rutas::datos();
@@ -117,11 +143,14 @@ pub fn arrancar(motor: &Path, juego: &Path, ajustes: &Ajustes, inicio: &Inicio) 
         let mut registro = std::fs::File::create(registros.join("ultimo.log")).ok();
         // Los segundos que lleva abierto: así se ve dónde se quedó esperando.
         let abierto = std::time::Instant::now();
+        let mut repetidas = Repetidas::default();
         for aviso in lineas {
-            if let (Aviso::Linea(l), Some(r)) = (&aviso, registro.as_mut()) {
+            let Aviso::Linea(l) = aviso else { continue };
+            let Some(l) = repetidas.pasa(l) else { continue };
+            if let Some(r) = registro.as_mut() {
                 let _ = writeln!(r, "{:7.2} {l}", abierto.elapsed().as_secs_f32());
             }
-            let _ = a.send(aviso);
+            let _ = a.send(Aviso::Linea(l));
         }
         for l in lectores {
             let _ = l.join();
@@ -216,6 +245,15 @@ mod tests {
         let texto: String = (0..10).map(|i| format!("{i}\n")).collect();
         assert_eq!(recortar(&texto, 4, 6), "0\n1\n2\n3\n4\n5\n6\n7\n8\n9");
         assert_eq!(recortar(&texto, 2, 1), "0\n1\n[... 7 líneas más en registros/ultimo.log ...]\n9");
+    }
+
+    #[test]
+    fn un_fallo_repetido_no_llena_el_registro() {
+        let mut r = Repetidas::default();
+        let pasan: Vec<String> = (0..1000).filter_map(|_| r.pasa("ERROR: x".into())).collect();
+        assert_eq!(pasan.len(), 16 + 5);
+        assert_eq!(pasan.last().unwrap(), "ERROR: x [512 veces]");
+        assert_eq!(r.pasa("otra".into()).as_deref(), Some("otra"));
     }
 
     #[test]

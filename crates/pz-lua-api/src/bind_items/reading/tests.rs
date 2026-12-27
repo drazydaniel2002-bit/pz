@@ -297,6 +297,66 @@ fn learned_recipes_null_is_genuine_and_needed_table_or_script_borrows_remain_vis
 }
 
 #[test]
+fn learned_recipes_are_a_list_of_names_and_the_key_moves_to_it() {
+    let _boundary = Boundary;
+    let mut thread = thread();
+    let (item, _definition, _manager) = literature();
+    publish(&thread, "book", &item);
+    let table = pz_inventory::moddata::get_mod_data_ref(&item).unwrap();
+    pz_inventory::moddata::set_mod_data_value_ref(&item, "learnedRecipe", Some(Value::str("NewRecipe"))).unwrap();
+    let names = call(
+        &mut thread,
+        "local l = book:getLearnedRecipes(); return l:size(), l:get(0), l:contains('NewRecipe')",
+    )
+    .unwrap();
+    assert!(names[0].raw_equals(&Value::Num(1.0)));
+    assert!(names[1].raw_equals(&Value::str("NewRecipe")));
+    assert!(names[2].raw_equals(&Value::Bool(true)));
+    assert!(table.try_rawget(&Value::str("learnedRecipe")).unwrap().is_nil());
+    field(&item, |data| {
+        assert_eq!(data.learned_recipes.as_deref(), Some(&[String::from("NewRecipe")][..]));
+    });
+}
+
+#[test]
+fn learned_recipes_come_from_the_script_and_a_null_script_is_a_failure() {
+    let _boundary = Boundary;
+    let mut thread = thread();
+    let (item, definition, _manager) = literature();
+    publish(&thread, "book", &item);
+    definition.0.borrow_mut().learned_recipes = Some(vec!["ScriptRecipe".into()]);
+    let names = call(&mut thread, "return book:getLearnedRecipes():get(0)").unwrap();
+    assert!(names[0].raw_equals(&Value::str("ScriptRecipe")));
+    let table = pz_inventory::moddata::get_mod_data_ref(&item).unwrap();
+    assert!(table.is_empty());
+    thread.globals().set_str("retained", table.clone());
+    assert!(matches!(
+        call(&mut thread, "return book:getModData() == retained").unwrap()[0],
+        Value::Bool(true)
+    ));
+    {
+        let _collection = pz_kahlua::gc::defer_collection();
+        let _guard = table.try_borrow_body_mut().unwrap();
+        host_class(
+            call(&mut thread, "return book:getLearnedRecipes()"),
+            "pz.host.Borrowed",
+        );
+    }
+    {
+        let _collection = pz_kahlua::gc::defer_collection();
+        let _guard = definition.0.borrow_mut();
+        host_class(
+            call(&mut thread, "return book:getLearnedRecipes()"),
+            "pz.host.Borrowed",
+        );
+    }
+    assert!(call(&mut thread, "return book:getLearnedRecipes()").unwrap()[0].is_nil());
+    assert!(pz_inventory::moddata::get_mod_data_ref(&item)
+        .unwrap()
+        .ptr_eq(&table));
+}
+
+#[test]
 fn learned_recipe_key_stops_at_native_list_allocation_before_override_script_or_key_removal() {
     let _boundary = Boundary;
     let mut thread = thread();

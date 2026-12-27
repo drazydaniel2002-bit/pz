@@ -233,6 +233,9 @@ pub struct Character {
     /// of sight, with a target darkness of 1. Java never sets it. Use it
     /// for renders without a player (noon map frames).
     pub see_all: bool,
+    /// Colour every square as if it had been seen; what the character sees
+    /// and has seen stays as it is.
+    pub show_all: bool,
     pub reanimated: bool,
     pub ghost: bool,
     pub short_sighted: bool,

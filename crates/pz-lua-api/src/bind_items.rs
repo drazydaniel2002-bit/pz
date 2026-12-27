@@ -1561,7 +1561,7 @@ fn register_clothing(thread: &mut Thread) {
             parts
                 .unwrap_or_default()
                 .into_iter()
-                .map(|p| Value::from(p as i32))
+                .map(|p| crate::bind_blood_enums::blood_body_part(p as usize))
                 .collect(),
         ))))
     });

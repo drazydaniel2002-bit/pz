@@ -60,7 +60,7 @@ use pz_inventory::InventoryItem;
 mod lifecycle;
 mod world_item;
 pub use lifecycle::{
-    native_floor_add_to_world, try_flag_object_for_hot_save, AmbientEmitterKind, WorldCall,
+    native_floor_add_to_world, FloorUpdates, try_flag_object_for_hot_save, AmbientEmitterKind, WorldCall,
 };
 pub use world_item::{
     load_floor_sprite_visual, render_square, update_floor_sprite, FloorDropEnv, NativeFloorHost,
@@ -350,6 +350,11 @@ pub trait SquareMutationHooks {
     /// from the item's animal joins the world on the square (with its
     /// `put_down` sound and idle/stressed sound timers).
     fn animal_dropped(&mut self, _pos: SquarePos, _item: &InventoryItem) {}
+
+    /// The sandbox option `DaysForRottenFoodRemoval`: -1, never.
+    fn rotten_food_removal_days(&self) -> i32 {
+        -1
+    }
 
     /// `item.getName()` for the world object's name: the display name
     /// (the fluid's UI name, the bloody / broken / worn prefixes, a food's

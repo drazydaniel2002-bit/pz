@@ -94,6 +94,10 @@ pub struct RenderView {
     pub screen: ScreenParams,
     /// `PlayerCamera.rightClickX/Y`: aiming / right-click look-ahead pan.
     pub right_click_pan: (f32, f32),
+    /// `isAiming()`.
+    pub aiming: bool,
+    /// What the mouse of an aiming player points at, on their level.
+    pub mouse: Option<[f32; 2]>,
     pub tick: i64,
     pub multiplier: f32,
 }
@@ -273,7 +277,29 @@ fn square_on_screen(cam: &Camera, v: &RenderView, x: i32, y: i32, z: i32) -> boo
         && (-MARGIN..v.height as f32 * v.zoom + MARGIN).contains(&sy)
 }
 
+/// `IsoCell.playerWindowPeekingRoomId`: the room somebody outside looks into,
+/// at a window or a door of it that lets see.
+fn peeked_into(view: &WorldView<'_>, world: &RenderWorld, v: &RenderView) -> Option<pz_iso_render::cutaways::PeekedRoom> {
+    use pz_iso_render::cutaways::{peeked_in_room, CutawayWorld, Dir8};
+    use pz_world::los::{line_clear, TestResults};
+    let (x, y, z) = (v.x.floor() as i32, v.y.floor() as i32, v.z.floor() as i32);
+    let square = world.square(x, y, z)?;
+    if square.cut.room.is_some() {
+        return None;
+    }
+    let env = pz_world::square::VisionEnv::new(view.cell, view.sprites, &pz_world::square::NoSquareHooks);
+    let look = Dir8::ALL.into_iter().find(|d| d.delta() == v.dir.delta())?;
+    peeked_in_room(world, square, look, |dx, dy| line_clear(&env, x, y, z, x + dx, y + dy, z, false) != TestResults::Blocked)
+}
+
+/// Whether a player is shown who stands on a square: those the character
+/// sees, or all but the ones on a floor that is not drawn.
+fn shows_who_is_on(light: Option<&pz_lighting::jni::SquareLight>, drawn: &pz_iso_render::cutaways::Drawn, (x, y, z): (i32, i32, i32)) -> bool {
+    light.is_none_or(|l| l.vis & 2 != 0) || pz_world_render::lighting::full_view() && drawn.shows(x, y, z)
+}
+
 impl WorldRender {
+
     /// The textures and tables the world renderer reads: the tile packs
     /// (see [`load_tile_packs`]), `TileDepthTextureManager.init`, the tile
     /// depth assignments and the tile geometry, the seam and cutaway masks.
@@ -1131,8 +1157,7 @@ impl WorldRender {
                 .into_iter()
                 .flatten()
                 .filter(|(_, square)| {
-                    self.lighting.square_light(p as i32, square.0, square.1, square.2).is_none_or(|l| l.vis & 2 != 0)
-                        && view.cell.get_grid_square(square.0, square.1, square.2).is_some()
+                    shows_who_is_on(self.lighting.square_light(p as i32, square.0, square.1, square.2), &self.drawn[p], *square) && view.cell.get_grid_square(square.0, square.1, square.2).is_some()
                 })
                 .map(|(i, _)| i)
                 .collect();
@@ -1170,7 +1195,7 @@ impl WorldRender {
                 let hidden = own_head
                     || covered
                     || (chr.is_player() && !display_player)
-                    || (!chr.is_player() && light.is_some_and(|l| l.vis & 2 == 0));
+                    || (!chr.is_player() && !shows_who_is_on(light, &self.drawn[p], (x, y, z)));
                 if hidden {
                     return None;
                 }
@@ -1340,15 +1365,14 @@ impl WorldRender {
         };
         let (dx, dy) = v.dir.delta();
         let len = ((dx * dx + dy * dy) as f32).sqrt().max(1.0);
-        // TODO(port): aiming, the mouse point of interest and peeking.
         let player = CutawayPlayer {
             x: v.x,
             y: v.y,
             z: v.z,
             forward: [dx as f32 / len, dy as f32 / len],
-            aiming: false,
-            mouse_poi: None,
-            peeking: None,
+            aiming: v.aiming,
+            mouse_poi: v.mouse,
+            peeking: peeked_into(view, &self.world, v),
             occlusion_bounds: Some(pz_iso_render::occlusion::grid_bounds(
                 &cam,
                 v.width as i32,

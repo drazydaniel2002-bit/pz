@@ -7,6 +7,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use pz_model::{Mat4, SkinningData};
 use rustc_hash::FxHashMap;
@@ -387,6 +388,21 @@ pub struct AnimationPlayer {
     pub rotation_scale: f32,
 }
 
+/// `AdvancedAnimator.motionScale` and `rotationScale`, for the players made
+/// from now on: 0.76 until [`set_scales`].
+static SCALES: [AtomicU32; 2] = [AtomicU32::new(0.76f32.to_bits()), AtomicU32::new(0.76f32.to_bits())];
+
+/// Takes the scales of the game's `Defaults.xml`
+/// ([`crate::animset::load_defaults`]).
+pub fn set_scales(motion: f32, rotation: f32) {
+    SCALES[0].store(motion.to_bits(), Relaxed);
+    SCALES[1].store(rotation.to_bits(), Relaxed);
+}
+
+fn scales() -> (f32, f32) {
+    (f32::from_bits(SCALES[0].load(Relaxed)), f32::from_bits(SCALES[1].load(Relaxed)))
+}
+
 impl AnimationPlayer {
     /// `AnimationPlayer.alloc(model)` for a model whose `tag` is `skinning`.
     pub fn new(skinning: Rc<SkinningData>) -> AnimationPlayer {
@@ -458,8 +474,8 @@ impl AnimationPlayer {
             debug: AnimDebugOptions::default(),
             interpolate_anims: true,
             multiplier_bias: 1.0,
-            motion_scale: 0.76,
-            rotation_scale: 0.76,
+            motion_scale: scales().0,
+            rotation_scale: scales().1,
         }
     }
 

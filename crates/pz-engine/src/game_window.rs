@@ -65,17 +65,21 @@ pub struct Display {
     /// Frames of the world per second at most (0: no limit), instead of the
     /// game's options.
     pub max_fps: Option<u32>,
+    /// Show everything around ([`pz_world_render::lighting::set_full_view`]),
+    /// not only what the character sees.
+    pub full_view: bool,
 }
 
 impl Default for Display {
     fn default() -> Self {
-        Self { images_per_frame: Some(1), world_scale: 1.0, dynamic_scale: false, dlss: None, show_fps: false, fullscreen: false, size: None, vsync: None, max_fps: None }
+        Self { images_per_frame: Some(1), world_scale: 1.0, dynamic_scale: false, dlss: None, show_fps: false, fullscreen: false, size: None, vsync: None, max_fps: None, full_view: true }
     }
 }
 
 impl Display {
     /// Put the launcher's choices over the options just loaded.
     fn apply(&self, core: &mut Core) {
+        pz_world_render::lighting::set_full_view(self.full_view);
         if let Some((width, height)) = self.size {
             core.set_screen_size(width as i32, height as i32);
         }
@@ -1001,6 +1005,10 @@ fn close_headless(app: &mut App) -> crate::failure::EngineResult<()> {
 
 fn headless_app(launch: Launch) -> crate::failure::EngineResult<App> {
     let core = launch_core(&launch)?;
+    // `PZ_HEADLESS_VIEW=all`: as somebody plays it, not only what is seen.
+    if std::env::var_os("PZ_HEADLESS_VIEW").is_some_and(|v| v == "all") {
+        pz_world_render::lighting::set_full_view(true);
+    }
     Ok(App {
         launch,
         display: Display::default(),

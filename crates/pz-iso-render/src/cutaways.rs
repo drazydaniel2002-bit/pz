@@ -1405,13 +1405,19 @@ fn poi_seen(world: &dyn CutawayWorld, st: &CutawayState, player: &CutawayPlayer)
         .collect()
 }
 
-/// `CutawayWall.shouldCutawayFence`.
+/// How far along a fence from who looks over it the fence is still cut: what
+/// is further does not hide them.
+const ALONG_A_FENCE: i32 = 5;
+
+/// `CutawayWall.shouldCutawayFence`, for the stretch of the fence nearby
+/// (the original cuts all of it, up to the edge of the screen).
 fn should_cutaway_fence(seen: &[SeenPoint], w: &CutawayWall) -> bool {
+    let near = |at: i32, from: i32, to: i32| at >= from - ALONG_A_FENCE && at < to + ALONG_A_FENCE;
     seen.iter().any(|p| {
         if w.is_horizontal() {
-            p.y < w.y1 && p.y >= w.y1 - p.range
+            p.y < w.y1 && p.y >= w.y1 - p.range && near(p.x, w.x1, w.x2)
         } else {
-            p.x < w.x1 && p.x >= w.x1 - p.range
+            p.x < w.x1 && p.x >= w.x1 - p.range && near(p.y, w.y1, w.y2)
         }
     })
 }

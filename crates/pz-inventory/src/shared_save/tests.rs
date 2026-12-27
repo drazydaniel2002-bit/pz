@@ -497,7 +497,7 @@ fn id_finally_restores_even_when_unrelated_provider_panic_is_rethrown() {
 }
 
 #[test]
-fn selected_unported_subclass_payloads_stop_after_their_native_prefix() {
+fn a_map_and_a_weapon_with_a_part_are_written_whole() {
     let _restore = Restore::new();
     let map = actual(Rc::new(template(ItemClass::Map, "Map")), 1, 18);
     if let ItemKind::Map { map_id, .. } = &mut map.borrow_mut().kind {
@@ -505,15 +505,9 @@ fn selected_unported_subclass_payloads_stop_after_their_native_prefix() {
     }
     let mut output = Writer::new();
     output.i8(99);
-    assert!(matches!(
-        crate::item_texture::save_item_ref(&map, &mut output, &Env(vec![])),
-        Err(ItemPersistenceError::Host(RuntimeHostError::Unsupported {
-            operation: "actual MapItem symbols save authority",
-            ..
-        }))
-    ));
+    crate::item_texture::save_item_ref(&map, &mut output, &Env(vec![])).unwrap();
     assert_eq!(output.buf[0], 99);
-    assert!(output.buf.ends_with(b"\0\x08KnownMap"));
+    assert!(output.buf.ends_with(b"\0\x08KnownMap\0\x02\0\0\0\0"));
     let weapon = actual(Rc::new(template(ItemClass::Weapon, "Weapon")), 1, 19);
     if let ItemKind::Weapon(data) = &mut weapon.borrow_mut().kind {
         data.clip_size = 8;
@@ -531,23 +525,13 @@ fn selected_unported_subclass_payloads_stop_after_their_native_prefix() {
     }
     let mut output = Writer::new();
     output.i8(98);
-    assert!(matches!(
-        crate::item_texture::save_item_ref(&weapon, &mut output, &Env(vec![])),
-        Err(ItemPersistenceError::Host(RuntimeHostError::Unsupported {
-            operation: "actual weapon attachment owner/serializer",
-            ..
-        }))
-    ));
+    crate::item_texture::save_item_ref(&weapon, &mut output, &Env(vec![])).unwrap();
     assert_eq!(output.buf[0], 98);
-    assert!(
-        output.buf.ends_with(&[0, 0, 0, 8, 1]),
-        "clip/count precede unsupported attachment serializer"
-    );
-    assert!(!output.buf.windows(5).any(|bytes| bytes == b"LATER"));
-    assert!(!output
-        .buf
-        .windows(4)
-        .any(|bytes| bytes == 0x1122_3344i32.to_be_bytes()));
+    let at = |what: &[u8]| output.buf.windows(what.len()).position(|b| b == what).unwrap();
+    // The clip and the number of parts, the part, and what comes after it.
+    let parts = at(&[0, 0, 0, 8, 1, 0, 2]);
+    assert!(parts < at(&0x1122_3344i32.to_be_bytes()));
+    assert!(at(&0x1122_3344i32.to_be_bytes()) < at(b"LATER"));
 }
 
 

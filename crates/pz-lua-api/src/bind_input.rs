@@ -271,6 +271,11 @@ fn mouse_is_button_released(b: i32) -> bool {
     MS.with(|m| m.borrow().down.is_some()) && !mouse_is_button_down(b) && mouse_was_button_down(b)
 }
 
+/// `Mouse.getXA()` / `getYA()`: where the mouse is in the window.
+pub fn mouse_in_window() -> (i32, i32) {
+    MS.with(|m| (m.borrow().x, m.borrow().y))
+}
+
 /// `Mouse.isRightDelay()`: the right button held for 0.15 s and not
 /// consumed by the UI.
 pub fn mouse_is_right_delay() -> bool {

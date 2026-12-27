@@ -142,6 +142,8 @@ fn frame_extras_emits_fog_and_vision_polygon_commands_in_world_frame() {
         },
         screen: ScreenParams::default(),
         right_click_pan: (0.0, 0.0),
+        aiming: false,
+        mouse: None,
         tick: 0,
         multiplier: 1.0,
     };
@@ -239,6 +241,8 @@ fn area_highlights_from_lua_emit_floor_quad_and_outline_commands() {
         },
         screen: ScreenParams::default(),
         right_click_pan: (0.0, 0.0),
+        aiming: false,
+        mouse: None,
         tick: 0,
         multiplier: 1.0,
     };

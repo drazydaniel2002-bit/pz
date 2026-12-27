@@ -1,7 +1,5 @@
 //! Runtime Literature getters over the actual item allocation. Script Item
 //! getters are a separate class and do not supply mutable instance fields.
-//! Nonnull learned-recipe lists require a genuine native list backend; this
-//! packet exposes only the completed null result, never a copied list.
 
 use std::any::Any;
 
@@ -148,6 +146,7 @@ pub(super) fn register(thread: &mut Thread) {
             .map_err(crate::bind_world_object::host_error)?
         {
             LearnedRecipesResult::Null => Ok(call.push(Value::Nil)),
+            LearnedRecipesResult::List(names) => Ok(call.push(crate::bind_scripts::string_list(names))),
         }
     });
 }

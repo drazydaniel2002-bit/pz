@@ -120,11 +120,17 @@ pub(super) fn register(b: &ClassBuilder) {
         })
     });
     // `DistToProper(IsoMovingObject)`: the distance from the square's
-    // centre to the object.
+    // centre to the object. `DistToProper(IsoGridSquare)` and `(int, int)`:
+    // between the two squares.
     get(b, "DistToProper", |c| {
         let (x, y, _) = self_square(c)?;
         let (ox, oy) = match c.arg(1) {
             Value::Nil => return Err(npe()),
+            Value::Num(ox) => (ox as i32 as f32 + 0.5, int_arg(c, 2) as f32 + 0.5),
+            v if square_coords(&v).is_some() => {
+                let (ox, oy, _) = square_coords(&v).unwrap_or_default();
+                (ox as f32 + 0.5, oy as f32 + 0.5)
+            }
             Value::Object(o) => match o.as_any().downcast_ref::<crate::bind_character_sim::CharacterObject>() {
                 Some(chr) => {
                     let chr = chr.0.borrow();

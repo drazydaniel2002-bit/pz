@@ -117,6 +117,32 @@ pub fn remove_container_items(container: &pz_inventory::shared::ContainerRef) ->
 }
 
 /// Moves `current` toward `target` by `step`, snapping to `target` within one step.
+/// The items `IsoChunk.removeFromWorld` takes off the list with a part of
+/// the map: those in its furniture, in its corpses and on its floor. They
+/// are made again when that part is read again.
+pub fn remove_chunk_items(wx: i32, wy: i32) {
+    let size = pz_world::chunk::CHUNK_WIDTH;
+    let queues = crate::bind_world::look_at_world(|w| w.cell.as_ref().map(|c| c.process_items.clone()));
+    let Some(queues) = queues else { return };
+    let listed = queues.items.borrow().clone();
+    let gone: Vec<_> = listed
+        .into_iter()
+        .flatten()
+        .filter(|item| {
+            let square = match pz_inventory::shared::outermost_container_of(item) {
+                Some(c) if crate::bind_item_container::parent_is_character(&c) => None,
+                Some(c) => crate::bind_world::square_coords(&crate::bind_item_container::source_grid(&c)),
+                None => crate::bind_world_object::world_item_square(item),
+            };
+            square.is_some_and(|(x, y, _)| x.div_euclid(size) == wx && y.div_euclid(size) == wy)
+        })
+        .collect();
+    if !gone.is_empty() {
+        queues.queue_remove_all(gone.iter().cloned());
+        crate::item_sound::remove_items(gone);
+    }
+}
+
 fn step_heat(current: f32, target: f32, step: f32) -> f32 {
     if !current.is_finite() || !target.is_finite() || step <= 0.0 {
         return current;

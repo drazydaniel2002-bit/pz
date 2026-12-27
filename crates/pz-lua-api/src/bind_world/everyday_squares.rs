@@ -198,12 +198,35 @@ fn add_item(c: &mut NativeCall<'_>) -> LuaResult<Value> {
             None if what.is_nil() => return Ok(Value::Nil),
             None => crate::bind_world_object::item_argument(&what)?,
         };
+        if let Some(thing) = in_its_own_shape(c.thread, &item, square, x, y)? {
+            last = thing;
+            continue;
+        }
         crate::bind_character_sim::FloorAccess::capture()
             .and_then(|mut floor| floor.add_world_inventory_item(square, &item, x, y, height))
             .map_err(crate::bind_world_object::host_error)?;
         last = crate::bind_items::item_value(&item);
     }
     Ok(if count.is_some() { Value::Nil } else { last })
+}
+
+/// A generator item put on the floor is the generator itself.
+fn in_its_own_shape(t: &mut Thread, item: &pz_inventory::shared::ItemRef, square: Pos, _x: f32, _y: f32) -> LuaResult<Option<Value>> {
+    let generator = {
+        let i = item.borrow();
+        i.get_full_type().contains(".Generator") || i.has_tag("base:generator") && i.template.world_object_sprite.is_some()
+    };
+    if !generator {
+        return Ok(None);
+    }
+    let class = t.globals().get_str("IsoGenerator");
+    let new = t.table_get(&class, &Value::str("new"))?;
+    let made = [crate::bind_items::item_value(item), crate::bind_world::current_cell(), square_value(square.0, square.1, square.2)];
+    t.call(&new, &made)?;
+    if let Some(queues) = crate::bind_world::look_at_world(|w| w.cell.as_ref().map(|c| c.process_items.clone())) {
+        queues.queue_remove(Some(item.clone()));
+    }
+    Ok(Some(crate::bind_items::item_value(item)))
 }
 
 /// Changes the square's objects and tells who draws it.

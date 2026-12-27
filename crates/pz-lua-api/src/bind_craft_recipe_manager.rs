@@ -391,7 +391,7 @@ pub(crate) fn cached_recipe_info(
     chars: &RefCell<Characters>,
     chr_value: &Value,
     recipe: &CraftRecipe,
-    items: &[ItemRef],
+    items: &LuaCraftItems,
 ) -> LuaResult<(bool, bool)> {
     let character = match chr_value {
         Value::Object(o) => (&**o as &dyn Any)
@@ -403,10 +403,9 @@ pub(crate) fn cached_recipe_info(
     if !is_valid_recipe_for_character(recipe, Some(&lua_chr), false)? {
         return Ok((false, false));
     }
-    let items = items.iter().map(|i| LuaCraftItem::new(sm, i.clone(), chr_value)).collect::<LuaResult<Vec<_>>>()?;
-    let values: Vec<(usize, Value)> = items.iter().map(|i| (i.key(), i.value.clone())).collect();
+    let items = &items.0;
     let mut on_test = |name: &str, key: usize| {
-        let item = values.iter().find(|(k, _)| *k == key).map_or(Value::Nil, |(_, v)| v.clone());
+        let item = items.iter().find(|i| i.key() == key).map_or(Value::Nil, |i| i.value.clone());
         call_on_test(thread, name, &item, chr_value)
     };
     let refs: Vec<&dyn CraftItem> = items.iter().map(|i| i as &dyn CraftItem).collect();
@@ -597,6 +596,15 @@ struct LuaCraftItem {
     script: Option<Rc<RefCell<Item>>>,
     /// The character argument, for `isNoRecipes(player)`.
     player: Value,
+}
+
+/// What a crafting window has at hand, looked up once for all the recipes.
+pub(crate) struct LuaCraftItems(Vec<LuaCraftItem>);
+
+impl LuaCraftItems {
+    pub(crate) fn new(sm: &ScriptManager, items: &[ItemRef], player: &Value) -> LuaResult<Self> {
+        items.iter().map(|i| LuaCraftItem::new(sm, i.clone(), player)).collect::<LuaResult<Vec<_>>>().map(LuaCraftItems)
+    }
 }
 
 impl LuaCraftItem {

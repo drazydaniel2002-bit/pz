@@ -72,6 +72,7 @@ pub fn player_character(p: &PlayerInput, cone: f32) -> Character {
         look_x: lx,
         look_y: ly,
         see_all: false,
+        show_all: p.show_all,
         reanimated: p.reanimated,
         ghost: p.ghost,
         short_sighted: p.short_sighted,

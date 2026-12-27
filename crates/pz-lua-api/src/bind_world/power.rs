@@ -159,9 +159,8 @@ pub(super) fn register(b: &ClassBuilder) {
                 .cell
                 .as_ref()
                 .ok_or_else(|| LuaError::runtime("IsoCell is not installed"))?;
-            let square = cell
-                .get_grid_square(x, y, z)
-                .ok_or_else(|| LuaError::runtime("IsoGridSquare is no longer loaded"))?;
+            // A square that left with its part of the map: no generator there.
+            let Some(square) = cell.get_grid_square(x, y, z) else { return Ok(false.into()) };
             let square = square
                 .try_borrow()
                 .map_err(|_| LuaError::runtime("IsoGridSquare is in use"))?;

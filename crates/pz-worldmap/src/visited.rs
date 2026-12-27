@@ -428,11 +428,7 @@ impl WorldMapVisited {
 
     /// The `worldMapVisited` shader for one unit: (r, g, b, a) over the
     /// unvisited colour.
-    fn unit_color(&self, x: i32, y: i32) -> [f32; 4] {
-        let w = self.width_in_cells() * 8;
-        let h = self.height_in_cells() * 8;
-        // Outside the bounds the texture holds its initial texels.
-        let flags = if x < 0 || y < 0 || x >= w || y >= h { 0 } else { self.get_flags(x, y) };
+    fn flags_color(&self, flags: i32) -> [f32; 4] {
         let tr = if flags & BIT_KNOWN != 0 { 0.0 } else { 1.0 };
         let tg = if flags & BIT_VISITED != 0 { 0.0 } else { 1.0 };
         let c = self.color;
@@ -440,6 +436,15 @@ impl WorldMapVisited {
         let known = [0.5, 0.5, 0.5, 0.5 * tg];
         let t = 1.0 - tr;
         std::array::from_fn(|i| hidden[i] + (known[i] - hidden[i]) * t)
+    }
+
+    /// What the shader looks at of one unit.
+    fn seen(&self, x: i32, y: i32) -> i32 {
+        let w = self.width_in_cells() * 8;
+        let h = self.height_in_cells() * 8;
+        // Outside the bounds the texture holds its initial texels.
+        let flags = if x < 0 || y < 0 || x >= w || y >= h { 0 } else { self.get_flags(x, y) };
+        flags & (BIT_KNOWN | BIT_VISITED)
     }
 
     /// `render(...)`: the overlay over cells `min..=max` as per-unit quads
@@ -460,11 +465,12 @@ impl WorldMapVisited {
         for y in uy0..uy1 {
             let mut x = ux0;
             while x < ux1 {
-                let c = self.unit_color(x, y);
+                let seen = self.seen(x, y);
                 let mut x2 = x + 1;
-                while x2 < ux1 && self.unit_color(x2, y) == c {
+                while x2 < ux1 && self.seen(x2, y) == seen {
                     x2 += 1;
                 }
+                let c = self.flags_color(seen);
                 if c[3] > 0.0 {
                     vbo.quad(render_x + x as f32 * s, render_y + y as f32 * s, render_x + x2 as f32 * s, render_y + (y + 1) as f32 * s, c);
                 }
@@ -491,14 +497,15 @@ impl WorldMapVisited {
             1
         };
         let g = self.grid_color;
-        let hidden = |x: i32, y: i32| {
-            let c = self.unit_color(x, y);
+        let alphas: [f32; 4] = std::array::from_fn(|flags| {
+            let c = self.flags_color(flags as i32);
             if c[3] > 0.0 && c[0] == self.color[0] {
                 c[3]
             } else {
                 0.0
             }
-        };
+        });
+        let hidden = |x: i32, y: i32| alphas[self.seen(x, y) as usize];
         let (bx0, by0) = (min_x.clamp(self.min_x, self.max_x), min_y.clamp(self.min_y, self.max_y));
         let (bx1, by1) = (max_x.clamp(self.min_x, self.max_x), max_y.clamp(self.min_y, self.max_y));
         let s = 32.0 * world_scale;
@@ -507,21 +514,36 @@ impl WorldMapVisited {
         let (ux0, uy0, ux1, uy1) = ((bx0 - self.min_x) * 8, (by0 - self.min_y) * 8, (bx1 + 1 - self.min_x) * 8, (by1 + 1 - self.min_y) * 8);
         let mut x = ux0;
         while x <= ux1 {
-            for y in uy0..uy1 {
-                let a = hidden(x - 1, y).max(hidden(x, y));
-                if a > 0.0 {
-                    vbo.line(render_x + x as f32 * s, render_y + y as f32 * s, render_x + x as f32 * s, render_y + (y + 1) as f32 * s, [g[0], g[1], g[2], g[3] * a]);
+            // The units in a row that look the same are one line.
+            let alpha = |y: i32| hidden(x - 1, y).max(hidden(x, y));
+            let mut y = uy0;
+            while y < uy1 {
+                let a = alpha(y);
+                let mut y2 = y + 1;
+                while y2 < uy1 && alpha(y2) == a {
+                    y2 += 1;
                 }
+                if a > 0.0 {
+                    vbo.line(render_x + x as f32 * s, render_y + y as f32 * s, render_x + x as f32 * s, render_y + y2 as f32 * s, [g[0], g[1], g[2], g[3] * a]);
+                }
+                y = y2;
             }
             x += mult;
         }
         let mut y = uy0;
         while y <= uy1 {
-            for x in ux0..ux1 {
-                let a = hidden(x, y - 1).max(hidden(x, y));
-                if a > 0.0 {
-                    vbo.line(render_x + x as f32 * s, render_y + y as f32 * s, render_x + (x + 1) as f32 * s, render_y + y as f32 * s, [g[0], g[1], g[2], g[3] * a]);
+            let alpha = |x: i32| hidden(x, y - 1).max(hidden(x, y));
+            let mut x = ux0;
+            while x < ux1 {
+                let a = alpha(x);
+                let mut x2 = x + 1;
+                while x2 < ux1 && alpha(x2) == a {
+                    x2 += 1;
                 }
+                if a > 0.0 {
+                    vbo.line(render_x + x as f32 * s, render_y + y as f32 * s, render_x + x2 as f32 * s, render_y + y as f32 * s, [g[0], g[1], g[2], g[3] * a]);
+                }
+                x = x2;
             }
             y += mult;
         }

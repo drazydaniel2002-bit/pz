@@ -100,7 +100,7 @@ fn needed_item_body_and_null_actual_script_remain_faults_not_false() {
     ));
 }
 #[test]
-fn map_stash_is_nullable_actual_prefix_and_archive_map_id_never_substitutes() {
+fn a_map_is_the_stash_it_leads_to_or_else_the_map_it_is() {
     let _boundary = Boundary;
     // Explicit owned-map fixture tests only shared physical stash fields and
     // the selected nullable native MapID boundary, not full Map construction.
@@ -116,13 +116,7 @@ fn map_stash_is_nullable_actual_prefix_and_archive_map_id_never_substitutes() {
         };
         *map_id = "ArchiveShadow".into();
     }
-    assert!(matches!(
-        map_media_id_ref(&item),
-        Err(RuntimeHostError::Unsupported {
-            operation: "MapItem.getMapID actual nullable authority",
-            ..
-        })
-    ));
+    assert_eq!(map_media_id_ref(&item).unwrap().as_deref(), Some("ArchiveShadow"));
     for stash in ["", "RealCase"] {
         item.borrow_mut().stash_map = Some(stash.into());
         assert_eq!(map_media_id_ref(&item).unwrap().as_deref(), Some(stash));

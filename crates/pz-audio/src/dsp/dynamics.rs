@@ -1,10 +1,9 @@
 //! What keeps the mix inside its range: a compressor and a limiter.
 //!
-//! The game's master bus raises everything by 3 dB, evens it out with a
-//! compressor and ends in a limiter that adds up to 10 dB more. Without
-//! them, a busy place is cut off at full scale. These are our own, made from
-//! the parameters the public headers name (`FMOD_DSP_COMPRESSOR_*`,
-//! `FMOD_DSP_LIMITER_*`): not FMOD's curves to the sample.
+//! The game's master bus raises everything by 5 dB, evens it out with a
+//! compressor and ends in a limiter that adds 10 dB more. These are our own,
+//! written from how the originals answer to test signals: they come out the
+//! same to about a tenth of a decibel.
 
 use super::Dsp;
 
@@ -14,16 +13,38 @@ fn gain_of(db: f32) -> f32 {
     10f32.powf(db / 20.0)
 }
 
-/// How much of the way a one-pole filter covers in a frame.
+/// Base-two logarithm of a positive number, to seven digits.
+#[inline(always)]
+fn log2(x: f32) -> f32 {
+    let bits = x.to_bits();
+    let mut e = (bits >> 23) as i32 - 127;
+    let mut m = f32::from_bits(bits & 0x7f_ffff | 0x3f80_0000);
+    if m > std::f32::consts::SQRT_2 {
+        m *= 0.5;
+        e += 1;
+    }
+    let y = (m - 1.0) / (m + 1.0);
+    let y2 = y * y;
+    e as f32 + 2.885_390_1 * y * (1.0 + y2 * (0.333_333_34 + y2 * (0.2 + y2 * 0.142_857_15)))
+}
+
+/// Two to the power of `x`.
+#[inline(always)]
+fn exp2(x: f32) -> f32 {
+    let x = x.clamp(-120.0, 120.0);
+    let whole = (x + 0.5).floor();
+    let f = (x - whole) * std::f32::consts::LN_2;
+    let part = 1.0 + f * (1.0 + f * (0.5 + f * (0.166_666_67 + f * (0.041_666_668 + f * 0.008_333_334))));
+    part * f32::from_bits(((whole as i32 + 127) as u32) << 23)
+}
+
+/// How much of the way each of the compressor's smoothers covers in a frame.
 fn coefficient(ms: f32) -> f32 {
-    1.0 - (-1.0 / (ms.max(0.01) * 0.001 * RATE)).exp()
+    1.0 - (-3.1 / (ms.max(0.001) * 0.001 * RATE)).exp()
 }
 
-fn peak(frame: &[f32]) -> f32 {
-    frame.iter().fold(0.0, |m, s| s.abs().max(m))
-}
-
-/// `FMOD_DSP_TYPE_COMPRESSOR`, its channels linked.
+/// `FMOD_DSP_TYPE_COMPRESSOR`, its channels linked: it follows the power of
+/// all of them together, smoothed twice.
 #[derive(Debug, Clone)]
 pub struct Compressor {
     pub threshold_db: f32,
@@ -31,13 +52,18 @@ pub struct Compressor {
     pub attack_ms: f32,
     pub release_ms: f32,
     pub makeup_db: f32,
-    /// What it takes off now, in dB.
-    reduction: f32,
+    /// It goes by other sounds, not by its own.
+    keyed: bool,
+    key: Vec<f32>,
+    /// What its input's power has to be multiplied by.
+    scale: f32,
+    /// The power, smoothed once and twice.
+    power: [f32; 2],
 }
 
 impl Compressor {
-    pub fn new(threshold_db: f32, ratio: f32, attack_ms: f32, release_ms: f32, makeup_db: f32) -> Self {
-        Compressor { threshold_db, ratio, attack_ms, release_ms, makeup_db, reduction: 0.0 }
+    pub fn new(threshold_db: f32, ratio: f32, attack_ms: f32, release_ms: f32, makeup_db: f32, keyed: bool) -> Self {
+        Compressor { threshold_db, ratio, attack_ms, release_ms, makeup_db, keyed, key: Vec::new(), scale: 1.0, power: [0.0; 2] }
     }
 }
 
@@ -53,60 +79,79 @@ impl Dsp for Compressor {
         }
     }
 
-    fn process(&mut self, buf: &mut [f32], channels: usize) {
-        let slope = 1.0 - 1.0 / self.ratio.max(1.0);
+    fn set_input(&mut self, input: super::Spread) {
+        self.scale = input.power;
+    }
+
+    fn keyed(&self) -> bool {
+        self.keyed
+    }
+
+    fn set_key(&mut self, key: &[f32]) {
+        self.key.clear();
+        self.key.extend_from_slice(key);
+    }
+
+    fn process(&mut self, buf: &mut Vec<f32>, channels: usize) -> usize {
         let (attack, release) = (coefficient(self.attack_ms), coefficient(self.release_ms));
-        let (threshold, makeup) = (gain_of(self.threshold_db), gain_of(self.makeup_db));
+        let threshold = gain_of(self.threshold_db).powi(2);
+        let above = 1.0 / threshold;
+        let makeup = gain_of(self.makeup_db);
+        let bend = -0.5 * (1.0 - 1.0 / self.ratio.max(1.0));
+        let [mut once, mut twice] = self.power;
+        let mut key = self.key.as_chunks::<2>().0.iter();
         for frame in buf.chunks_exact_mut(channels) {
-            let top = peak(frame);
-            if top <= threshold && self.reduction < 1.0e-5 {
-                self.reduction = 0.0;
-                frame.iter_mut().for_each(|s| *s *= makeup);
-                continue;
-            }
-            let level = 20.0 * top.max(1.0e-6).log10();
-            let wanted = (level - self.threshold_db).max(0.0) * slope;
-            self.reduction += (wanted - self.reduction) * if wanted > self.reduction { attack } else { release };
-            let gain = gain_of(self.makeup_db - self.reduction);
+            let power: f32 = if self.keyed {
+                key.next().map_or(0.0, |k| k[0] * k[0] + k[1] * k[1])
+            } else {
+                frame.iter().map(|s| s * s).sum::<f32>() * self.scale
+            };
+            once += (power - once) * if power > once { attack } else { release };
+            twice += (once - twice) * if once > twice { attack } else { release };
+            let gain = if twice > threshold { makeup * exp2(log2(twice * above) * bend) } else { makeup };
             frame.iter_mut().for_each(|s| *s *= gain);
         }
+        self.power = [once, twice].map(|p| if p > 1.0e-20 && p.is_finite() { p } else { 0.0 });
+        self.key.clear();
+        channels
     }
 
-    fn settled(&self) -> bool {
-        self.reduction == 0.0
-    }
-
-    fn rest(&mut self) {
-        self.reduction = 0.0;
+    fn rest(&mut self, frames: usize) {
+        let left = (1.0 - coefficient(self.release_ms)).powi(frames as i32);
+        self.power = self.power.map(|p| if p > 1.0e-20 { p * left } else { 0.0 });
+        self.key.clear();
     }
 }
 
-/// Frames the limiter sees ahead: 2 ms, in which its gain comes down.
-const AHEAD: usize = 96;
-
-/// `FMOD_DSP_TYPE_LIMITER`: nothing leaves it above the ceiling, and nothing
-/// is cut off to get there.
+/// `FMOD_DSP_TYPE_LIMITER`: what would go over the ceiling is brought to it
+/// at once, and what follows comes back to its level with time.
 #[derive(Debug, Clone)]
 pub struct Limiter {
     pub release_ms: f32,
     pub ceiling_db: f32,
     pub gain_db: f32,
-    /// The last [`AHEAD`] frames.
-    held: Vec<f32>,
-    /// The gain each of them allows, and the least of those before it.
-    allowed: [f32; AHEAD],
-    least: [f32; AHEAD],
-    at: usize,
-    gain: f32,
+    /// One gain for both channels.
+    linked: bool,
+    /// What its input's peaks have to be multiplied by.
+    scale: f32,
+    gain: [f32; 2],
 }
 
 impl Limiter {
-    pub fn new(release_ms: f32, ceiling_db: f32, gain_db: f32) -> Self {
-        Limiter { release_ms, ceiling_db, gain_db, held: Vec::new(), allowed: [1.0; AHEAD], least: [1.0; AHEAD], at: 0, gain: 1.0 }
+    pub fn new(release_ms: f32, ceiling_db: f32, gain_db: f32, linked: bool) -> Self {
+        Limiter { release_ms, ceiling_db, gain_db, linked, scale: 1.0, gain: [1.0; 2] }
+    }
+
+    fn recovery(&self) -> f32 {
+        1.0 / (self.release_ms.max(0.01) * 0.001 * RATE)
     }
 }
 
 impl Dsp for Limiter {
+    fn set_input(&mut self, input: super::Spread) {
+        self.scale = input.peak;
+    }
+
     fn set_param(&mut self, index: usize, value: f32) {
         match index {
             0 => self.release_ms = value,
@@ -116,38 +161,26 @@ impl Dsp for Limiter {
         }
     }
 
-    fn process(&mut self, buf: &mut [f32], channels: usize) {
-        if self.held.len() != AHEAD * channels {
-            *self = Limiter { held: vec![0.0; AHEAD * channels], ..Limiter::new(self.release_ms, self.ceiling_db, self.gain_db) };
-        }
+    fn process(&mut self, buf: &mut Vec<f32>, channels: usize) -> usize {
         let (ceiling, drive) = (gain_of(self.ceiling_db.min(0.0)), gain_of(self.gain_db));
-        let release = coefficient(self.release_ms);
-        let mut lowest = self.allowed.iter().copied().fold(1.0, f32::min);
-        let mut sum: f32 = self.least.iter().sum();
+        let back = self.recovery().exp();
+        let mut held = self.gain;
         for frame in buf.chunks_exact_mut(channels) {
-            let top = peak(frame) * drive;
-            let allowed = if top > ceiling { ceiling / top } else { 1.0 };
-            let gone = std::mem::replace(&mut self.allowed[self.at], allowed);
-            lowest = if gone <= lowest { self.allowed.iter().copied().fold(1.0, f32::min) } else { lowest.min(allowed) };
-            self.gain = lowest.min(self.gain + (1.0 - self.gain) * release);
-            sum += self.gain - std::mem::replace(&mut self.least[self.at], self.gain);
-            // The mean of the least gains since a frame came in is never
-            // above what that frame allows, and has no steps.
-            let gain = (sum / AHEAD as f32).min(1.0);
-            let next = (self.at + 1) % AHEAD;
-            for (h, s) in self.held[self.at * channels..].iter_mut().zip(frame.iter()) {
-                *h = *s * drive;
+            let top = frame.iter().fold(0.0f32, |m, s| s.abs().max(m));
+            for (s, held) in frame.iter_mut().zip(&mut held) {
+                let level = if self.linked { top } else { s.abs() } * drive * self.scale;
+                *held = (*held * back).min(1.0);
+                if level * *held > ceiling { *held = ceiling / level; }
+                *s *= drive * *held;
             }
-            for (s, h) in frame.iter_mut().zip(&self.held[next * channels..]) {
-                *s = h * gain;
-            }
-            self.at = next;
         }
+        self.gain = held.map(|g| if g.is_finite() && g > 0.0 { g } else { 1.0 });
+        channels
     }
 
-    fn rest(&mut self) {
-        // It starts again as new.
-        self.held.clear();
+    fn rest(&mut self, frames: usize) {
+        let back = (self.recovery() * frames as f32).min(60.0).exp();
+        self.gain = self.gain.map(|g| (g * back).min(1.0));
     }
 }
 
@@ -179,16 +212,17 @@ mod tests {
         (rest / all).sqrt() as f32
     }
 
+    fn peak(frame: &[f32]) -> f32 {
+        frame.iter().fold(0.0, |m, s| s.abs().max(m))
+    }
+
     #[test]
-    fn a_loud_mix_is_turned_down_instead_of_cut_off() {
+    fn a_loud_mix_never_goes_over_the_ceiling() {
         // Eight times over full scale: cut off, two fifths of it is noise.
         let mut limited = tone(8.0, 440.0, 48000);
         let mut cut = limited.clone();
         cut.iter_mut().for_each(|s| *s = s.clamp(-1.0, 1.0));
-        let mut limiter = Limiter::new(100.0, -1.0, 0.0);
-        for block in limited.chunks_mut(2048) {
-            limiter.process(block, 2);
-        }
+        Limiter::new(500.0, -1.0, 0.0, true).process(&mut limited, 2);
         assert!(limited.iter().all(|s| s.abs() <= gain_of(-1.0) + 1.0e-5));
         let settled = &limited[48000..];
         assert!(peak(settled) > 0.8);
@@ -200,22 +234,45 @@ mod tests {
     fn a_quiet_mix_only_gains_what_it_was_told() {
         let quiet = tone(0.05, 440.0, 9600);
         let mut out = quiet.clone();
-        Limiter::new(10.0, -1.0, 10.0).process(&mut out, 2);
+        Limiter::new(10.0, -1.0, 10.0, true).process(&mut out, 2);
         let gain = gain_of(10.0);
-        for (o, q) in out[(AHEAD - 1) * 2..].iter().zip(&quiet) {
+        for (o, q) in out.iter().zip(&quiet) {
             assert!((o - q * gain).abs() < 1.0e-4);
         }
     }
 
     #[test]
     fn the_compressor_takes_off_what_its_ratio_says() {
+        // A tone at full scale on both sides has a power of 0 dB in all, and
+        // its crests count for more, like in the original.
         let mut out = tone(1.0, 1000.0, 48000 * 3);
-        Compressor::new(-20.0, 4.0, 5.0, 200.0, 0.0).process(&mut out, 2);
+        Compressor::new(-20.0, 4.0, 50.0, 200.0, 0.0, false).process(&mut out, 2);
         let level = 20.0 * peak(&out[48000 * 4..]).log10();
-        assert!((-16.5..-13.0).contains(&level), "{level}");
+        assert!((-16.6..-15.6).contains(&level), "{level}");
         let mut quiet = tone(0.05, 1000.0, 4800);
         let before = quiet.clone();
-        Compressor::new(-20.0, 4.0, 5.0, 200.0, 0.0).process(&mut quiet, 2);
+        Compressor::new(-20.0, 4.0, 5.0, 200.0, 0.0, false).process(&mut quiet, 2);
         assert_eq!(quiet, before);
+    }
+
+    #[test]
+    fn one_that_listens_to_another_sound_leaves_its_own_alone() {
+        let own = tone(0.5, 1000.0, 9600);
+        let mut c = Compressor::new(-40.0, 10.0, 0.1, 200.0, 0.0, true);
+        let mut out = own.clone();
+        c.process(&mut out, 2);
+        assert_eq!(out, own);
+        c.set_key(&tone(0.5, 300.0, 9600));
+        c.process(&mut out, 2);
+        assert!(peak(&out[9600..]) < 0.05, "{}", peak(&out[9600..]));
+    }
+
+    #[test]
+    fn the_quick_powers_are_right() {
+        for i in 1..2000 {
+            let x = i as f32 * 0.037;
+            assert!((log2(x) - x.log2()).abs() < 2.0e-5, "{x}");
+            assert!((exp2(-x * 0.2) / (-x * 0.2).exp2() - 1.0).abs() < 1.0e-5, "{x}");
+        }
     }
 }

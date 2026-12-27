@@ -1003,7 +1003,14 @@ impl InventoryItem {
             }
             ItemKind::Map { map_id, symbols } => {
                 w.string(map_id);
-                w.bytes(symbols);
+                // `WorldMapSymbols.save`: a map nobody drew on has its
+                // version and no symbols.
+                if symbols.is_empty() {
+                    w.i16(2);
+                    w.i32(0);
+                } else {
+                    w.bytes(symbols);
+                }
             }
             ItemKind::Animal(a) => w.bytes(&a.bytes()),
             ItemKind::Container(c) => {
@@ -1301,24 +1308,47 @@ impl InventoryItem {
         Ok(())
     }
 
-    /// The subclass `load` of an actual item. `Err(None)`: a `HandWeapon`
-    /// with weapon parts, whose nested actual loads are not ported.
+    /// The subclass `load` of an actual item. The parts of a weapon are
+    /// actual items too: made and loaded as such, then kept by value.
     pub(crate) fn load_kind_native(
         &mut self,
         r: &mut Reader<'_>,
         wv: i32,
         env: &dyn ItemEnv,
-    ) -> Result<(), Option<SaveError>> {
+    ) -> pz_entity::runtime_load::HostResult<()> {
+        use pz_entity::runtime_load::RuntimeHostError;
+        let native = |e: SaveError| RuntimeHostError::NativeException(pz_entity::EntityError(e.0));
         let template = self.template.clone();
-        if let ItemKind::Weapon(w) = &mut self.kind {
-            let mut parts = false;
-            let result = w.load(r, env, &template, &mut |_, _| {
-                parts = true;
-                Err(SaveError("HandWeapon.load: weapon parts".into()))
-            });
-            return result.map_err(|e| (!parts).then_some(e));
+        let ItemKind::Weapon(w) = &mut self.kind else {
+            return self.load_kind(r, wv, env).map_err(native);
+        };
+        // A host failure inside a part, which is not a fault of the save.
+        let mut host = None;
+        let result = w.load(r, env, &template, &mut |r, reg| {
+            let part = match crate::env::create_item_ref(env, reg) {
+                Ok(Some(part)) => part,
+                Ok(None) => return Err(SaveError(format!("weapon part {reg} cannot be created"))),
+                Err(failure) => {
+                    host = Some(failure.into_error_and_retire());
+                    return Err(SaveError(format!("weapon part {reg}")));
+                }
+            };
+            r.i8()?;
+            match crate::component_host::load_item_ref(&part, r, wv, env) {
+                Ok(retired) => crate::component_host::retire_components(retired),
+                Err(failure) => {
+                    host = Some(failure.into_error_and_retire());
+                    return Err(SaveError(format!("weapon part {reg}")));
+                }
+            }
+            let body = part.borrow().clone();
+            Ok(body)
+        });
+        match (result, host) {
+            (Ok(()), _) => Ok(()),
+            (Err(_), Some(host)) => Err(host),
+            (Err(e), None) => Err(native(e)),
         }
-        self.load_kind(r, wv, env).map_err(Some)
     }
 
     pub(crate) fn load_kind_and_sync(
@@ -1429,11 +1459,12 @@ impl InventoryItem {
             }
             ItemKind::Map { map_id, symbols } => {
                 *map_id = r.string()?;
-                // WorldMapSymbols.load: a version short, then the symbols.
-                // Only version 2 is saved back unchanged.
+                // WorldMapSymbols.load: a version short, then the symbols,
+                // which are saved back as they were.
                 let rest = r.bytes(r.remaining())?;
-                if rest.len() < 2 || i16::from_be_bytes([rest[0], rest[1]]) != 2 {
-                    return Err(SaveError("map symbols version is not 2".into()));
+                let version = rest.first_chunk::<2>().map(|v| i16::from_be_bytes(*v));
+                if !rest.is_empty() && !matches!(version, Some(1 | 2)) {
+                    return Err(SaveError("map symbols version is not 1 or 2".into()));
                 }
                 *symbols = rest.to_vec();
             }
@@ -2057,14 +2088,14 @@ impl WeaponData {
     }
 
     fn save(&self, w: &mut Writer, env: &dyn ItemEnv, t: &ItemTemplate) -> SaveResult<()> {
-        self.save_with_mode(w, env, t, false).map_err(SaveError::from)
+        self.save_with_mode(w, env, t).map_err(SaveError::from)
     }
 
     pub(crate) fn save_native(&self, w: &mut Writer, env: &dyn ItemEnv, t: &ItemTemplate) -> Result<(), crate::item_texture::ItemPersistenceError> {
-        self.save_with_mode(w, env, t, true)
+        self.save_with_mode(w, env, t)
     }
 
-    fn save_with_mode(&self, w: &mut Writer, env: &dyn ItemEnv, t: &ItemTemplate, actual: bool) -> Result<(), crate::item_texture::ItemPersistenceError> {
+    fn save_with_mode(&self, w: &mut Writer, env: &dyn ItemEnv, t: &ItemTemplate) -> Result<(), crate::item_texture::ItemPersistenceError> {
         let mut bits = BitHeaderWrite::alloc(w, 4);
         if self.max_range != 1.0 {
             bits.add(1);
@@ -2104,12 +2135,6 @@ impl WeaponData {
         if !self.attachments.is_empty() {
             bits.add(1024);
             w.i8(self.attachments.len() as i8);
-            if actual {
-                return Err(pz_entity::runtime_load::RuntimeHostError::Unsupported {
-                    operation: "actual weapon attachment owner/serializer",
-                    kind: None,
-                }.into());
-            }
             for p in &self.attachments {
                 p.save(w, env)?;
             }

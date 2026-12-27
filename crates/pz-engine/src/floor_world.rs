@@ -93,7 +93,7 @@ impl LiveFloorWorld {
         pz_inventory::component_host::retire_components(retired);
         let mut rand = StandardRand;
         let mut render = LazyRender(self);
-        let mut host = LiveNativeFloorHost(self);
+        let mut host = LiveNativeFloorHost(self, world_process_items(cell));
         pz_world::square_mutation::NativeFloorPlacement {
             cell,
             rand: &mut rand,
@@ -131,7 +131,7 @@ fn placement_error(error: pz_world::square_mutation::WorldItemPlacementError) ->
     }
 }
 
-struct LiveNativeFloorHost<'a>(&'a LiveFloorWorld);
+struct LiveNativeFloorHost<'a>(&'a LiveFloorWorld, pz_world::process_items::ProcessItemQueues);
 impl pz_world::square_mutation::NativeFloorHost for LiveNativeFloorHost<'_> {
     fn sprite_manager(&self) -> HostResult<Rc<RefCell<IsoSpriteManager>>> {
         self.0.validate()?;
@@ -164,7 +164,7 @@ impl pz_world::square_mutation::NativeFloorHost for LiveNativeFloorHost<'_> {
         Ok(core.tile_scale)
     }
     fn item_display_name(&self, item: &ItemRef) -> HostResult<String> {
-        plain_item_display_name(item)
+        floor_item_name(item)
     }
     fn add_to_world(
         &mut self,
@@ -177,6 +177,10 @@ impl pz_world::square_mutation::NativeFloorHost for LiveNativeFloorHost<'_> {
             object,
             square,
             &self.0.sprite_tables,
+            &pz_world::square_mutation::FloorUpdates {
+                items: &self.1,
+                rotten_food_removal_days: rotten_food_removal_days(),
+            },
             retired,
         )
     }
@@ -192,124 +196,20 @@ impl pz_world::square_mutation::NativeFloorHost for LiveNativeFloorHost<'_> {
 
 }
 
-/// Authenticated no-prefix path of ComboItem.getName(null). The full virtual
-/// name/translation family remains a capability at its first selected branch.
-fn plain_item_display_name(item: &ItemRef) -> HostResult<String> {
-    use pz_entity::ComponentType;
-    // HandWeapon does not override getName: it runs InventoryItem.getName
-    // with its own getBloodLevel() (the bloodLevel field).
-    let blood_level;
-    {
-        let body = item
-            .try_borrow()
-            .map_err(|_| RuntimeHostError::Borrowed("floor getName class/item fluid"))?;
-        blood_level = match (&body.template.class, &body.kind) {
-            (pz_inventory::ItemClass::Normal, pz_inventory::ItemKind::Plain) => 0.0,
-            (pz_inventory::ItemClass::Weapon, pz_inventory::ItemKind::Weapon(w)) => w.blood_level,
-            _ => return Err(unsupported("actual floor subclass getName dispatch")),
-        };
-        if body
-            .components
-            .get_ref(ComponentType::FluidContainer)
-            .map_err(RuntimeHostError::Storage)?
-            .is_some()
-        {
-            return Err(unsupported(
-                "actual InventoryItem.getName item Fluid.getUiName",
-            ));
-        }
-    }
-    let world = pz_inventory::world_item::get_world_item_ref(item)?;
-    if let Some(world) = world {
-        let mut retired = pz_entity::RetiredComponents::new();
-        retired.push_owner(world.clone());
-        pz_inventory::component_host::retire_components(retired);
-        let object =
-            world
-                .try_handle::<pz_world::IsoObject>()
-                .ok_or(RuntimeHostError::InvalidHostState(
-                    "getName worldItem allocation",
-                ))?;
-        let body = object
-            .try_borrow()
-            .map_err(|_| RuntimeHostError::Borrowed("getName world Fluid"))?;
-        if !matches!(body.kind, pz_world::ObjectKind::WorldInventory(_)) {
-            return Err(RuntimeHostError::InvalidHostState(
-                "getName worldItem class",
-            ));
-        }
-        if body
-            .components
-            .get_ref(ComponentType::FluidContainer)
-            .map_err(RuntimeHostError::Storage)?
-            .is_some()
-        {
-            return Err(unsupported(
-                "actual InventoryItem.getName world Fluid UI name",
-            ));
-        }
-    }
-    let name = {
-        let body = item
-            .try_borrow()
-            .map_err(|_| RuntimeHostError::Borrowed("getName remote controller/name"))?;
-        if body.remote_control_id != -1 {
-            return Err(unsupported("actual getName controller-linked translation"));
-        }
-        body.name.clone()
-    };
-    let script = pz_inventory::item_texture::get_script_item_ref(item)?
-        .ok_or_else(|| unsupported("native getMechanicType null scriptItem diagnostic"))?;
-    if script
-        .0
-        .try_borrow()
-        .map_err(|_| RuntimeHostError::Borrowed("getName retained script vehicleType"))?
-        .vehicle_type
-        > 0
-    {
-        return Err(unsupported("actual getName mechanic-type translation"));
-    }
-    // isBloody(): getBloodLevel() > 0.25 (ComboItem inherits base 0).
-    // The broken flag, condition and later component reads remain in
-    // native phase order.
-    if blood_level > 0.25 {
-        return Err(unsupported("actual getName bloody translation"));
-    }
-    {
-        let body = item
-            .try_borrow()
-            .map_err(|_| RuntimeHostError::Borrowed("getName broken flag"))?;
-        if body.broken {
-            return Err(unsupported("actual getName broken translation"));
-        }
-        if (body.condition as f32) < (body.condition_max as f32 / 3.0) {
-            return Err(unsupported("actual getName worn translation"));
-        }
-    }
-    {
-        let body = item
-            .try_borrow()
-            .map_err(|_| RuntimeHostError::Borrowed("getName sharpness component"))?;
-        if body.broken {
-            return Err(unsupported("actual getName changed broken translation"));
-        }
-    }
-    // !isBroken() && hasSharpness() && getSharpness() < 1/3 adds "blunt" or
-    // "dull"; a sharp enough item adds nothing.
-    if pz_lua_api::item_tooltip::components::has_sharpness_ref(item)?
-        && pz_lua_api::item_tooltip::components::sharpness_mut(item)? < 0.333_333_34
-    {
-        return Err(unsupported("actual getName blunt/dull translation"));
-    }
-    {
-        let body = item
-            .try_borrow()
-            .map_err(|_| RuntimeHostError::Borrowed("getName activated fields"))?;
-        if body.can_be_activated && body.activated {
-            return Err(unsupported("actual getName activated translation"));
-        }
-    }
-    Ok(name)
+/// `item.getName()`: with its state in front ("Bloody", "Worn", ...).
+fn floor_item_name(item: &ItemRef) -> HostResult<String> {
+    let item = item.try_borrow().map_err(|_| RuntimeHostError::Borrowed("floor getName"))?;
+    Ok(pz_lua_api::bind_item_name::item_name(&item, pz_lua_api::bind_items::item_env().as_ref()))
+}
+
+/// The items that go on changing by themselves in the current world.
+fn world_process_items(cell: &IsoCell) -> pz_world::process_items::ProcessItemQueues {
+    cell.process_items.clone()
+}
+
+/// The sandbox option `DaysForRottenFoodRemoval` (-1: never).
+fn rotten_food_removal_days() -> i32 {
+    pz_lua_api::bind_world::power::sandbox_integer("DaysForRottenFoodRemoval").unwrap_or(-1)
 }
 
 fn actual_square(target: &FloorSquare) -> HostResult<pz_world::SquareRef> {

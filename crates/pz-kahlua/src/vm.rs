@@ -282,6 +282,8 @@ pub struct Thread {
     /// raised ([`crate::error_log::throwable_string`] is its `toString()`).
     pub log_exception: Box<dyn FnMut(&LuaError)>,
     pub(crate) exec_level: usize,
+    /// Running [`Thread::guarded`]s, which put back what a failed call left.
+    pub(crate) guards: usize,
     /// Development aid: called with the name of every global read that
     /// resolves to nil.
     pub on_missing_global: Option<StrHook>,

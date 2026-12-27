@@ -187,8 +187,9 @@ impl LightingState {
     fn calc_light_info(&mut self, id: LevelId, chr: &Character) {
         let back = self.back;
         let l = &self.levels[id as usize];
-        let seen = l.lit[back].seen;
-        let side = |s: usize| self.level(l.links[s]).lit[back].seen;
+        let shown = if chr.show_all { u64::MAX } else { 0 };
+        let seen = l.lit[back].seen | shown;
+        let side = |s: usize| self.level(l.links[s]).lit[back].seen | shown;
         let (w, n) = (l.w & west(seen, side(nb::W)), l.n & north(seen, side(nb::N)));
         let (e, s) = (l.e & east(seen, side(nb::E)), l.s & south(seen, side(nb::S)));
         // The four bits of each square added up.

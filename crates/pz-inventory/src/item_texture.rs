@@ -601,10 +601,6 @@ pub(crate) fn save_item_ref_in_context(
                 weapon.save_native(w, env, &body.template)?;
                 false
             }
-            ItemKind::Map { map_id, .. } => {
-                w.string(map_id);
-                return Err(unsupported("actual MapItem symbols save authority").into());
-            }
             _ => {
                 body.save_kind(w, env)?;
                 false

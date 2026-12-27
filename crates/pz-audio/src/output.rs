@@ -81,7 +81,7 @@ impl Ring {
 fn mix_ahead(studio: &Mutex<Studio>, ring: &Ring) {
     let mut block = vec![0f32; BLOCK * 2];
     // Sounds of every kind add up: too many at once are turned down, not cut.
-    let mut limiter = Limiter::new(80.0, -0.3, 0.0);
+    let mut limiter = Limiter::new(80.0, -0.3, 0.0, true);
     let mut faults = 0;
     while !ring.stop.load(Ordering::Acquire) {
         if ring.ready() + BLOCK > ring.ahead.load(Ordering::Relaxed).max(BLOCK) {
@@ -107,7 +107,7 @@ fn mix_ahead(studio: &Mutex<Studio>, ring: &Ring) {
         // One bad sample would stay in the limiter for good.
         if block.iter().any(|s| !s.is_finite()) {
             block.fill(0.0);
-            limiter = Limiter::new(80.0, -0.3, 0.0);
+            limiter = Limiter::new(80.0, -0.3, 0.0, true);
         }
         let peak = block.iter().fold(0f32, |p, s| p.max(s.abs()));
         if peak > f32::from_bits(ring.peak.load(Ordering::Relaxed)) { ring.peak.store(peak.to_bits(), Ordering::Relaxed); }

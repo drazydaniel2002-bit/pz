@@ -4136,6 +4136,7 @@ impl IsoWorld {
         // dropping the chunk's objects.
         self.unregister_radio_chunk(wx, wy);
         drop(retired);
+        pz_lua_api::bind_process_items::remove_chunk_items(wx, wy);
         if let Some(h) = self.pathfind.as_mut() {
             h.service_mut().remove_chunk_from_world(wx, wy);
         }

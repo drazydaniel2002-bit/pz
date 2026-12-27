@@ -149,11 +149,18 @@ fn main() {
                 display.max_fps = Some(value.parse().ok().filter(|n| *n == 0 || (24..=244).contains(n))
                     .unwrap_or_else(|| usage_error("--max-fps takes a number from 24 to 244, or 0 for no limit")));
             }
+            "--view" => {
+                display.full_view = match option_value(&mut args, &a).as_str() {
+                    "all" => true,
+                    "cone" => false,
+                    _ => usage_error("--view takes all or cone"),
+                };
+            }
             "--fullscreen" => display.fullscreen = true,
             "--help" | "-h" => {
                 println!(
                     "pz-client [--game-dir DIR] [--cache-dir DIR] [--headless-frames N] [--png OUT] \
-                     [--frame-gen auto|N] [--world-scale PERCENT] [--dynamic-scale on|off] [--dlss off|native|quality|balanced|performance|ultra] [--show-fps] [--fullscreen] [--size WxH] [--vsync on|off] [--max-fps N] \
+                     [--frame-gen auto|N] [--world-scale PERCENT] [--dynamic-scale on|off] [--dlss off|native|quality|balanced|performance|ultra] [--show-fps] [--fullscreen] [--size WxH] [--vsync on|off] [--max-fps N] [--view all|cone] \
                      [--new-game NAME [--game-mode MODE] [--map MAP] [--spawn X,Y,Z] [--seed S] | --load-game MODE/NAME]"
                 );
                 return;

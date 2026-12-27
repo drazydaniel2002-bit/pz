@@ -322,10 +322,11 @@ fn genuine_null_recipe_list_allocates_real_moddata_and_returns_null() {
 }
 
 #[test]
-fn recipe_moddata_read_precedes_override_and_held_script_or_nonnull_list() {
+fn the_recipes_are_those_of_the_item_or_else_those_of_its_script() {
     let (item, s) = with_script();
     let table = crate::moddata::get_mod_data_ref(&item).unwrap();
-    edit(&item, |v| v.learned_recipes = Some(Vec::new()));
+    let list = |names: &[&str]| LearnedRecipesResult::List(names.iter().map(|n| n.to_string()).collect());
+    edit(&item, |v| v.learned_recipes = Some(vec!["Own".into()]));
     {
         let _table = table.try_borrow_body_mut().unwrap();
         assert!(matches!(
@@ -333,13 +334,8 @@ fn recipe_moddata_read_precedes_override_and_held_script_or_nonnull_list() {
             Err(RuntimeHostError::Borrowed(_))
         ));
     }
-    assert!(matches!(
-        get_learned_recipes_ref(&item),
-        Err(RuntimeHostError::Unsupported {
-            operation: "Literature.getLearnedRecipes actual override List return",
-            ..
-        })
-    ));
+    s.0.borrow_mut().learned_recipes = Some(vec!["Script".into(), "Other".into()]);
+    assert_eq!(get_learned_recipes_ref(&item).unwrap(), list(&["Own"]));
     edit(&item, |v| v.learned_recipes = None);
     {
         let _script = s.0.borrow_mut();
@@ -350,44 +346,31 @@ fn recipe_moddata_read_precedes_override_and_held_script_or_nonnull_list() {
             ))
         ));
     }
-    s.0.borrow_mut().learned_recipes = Some(Vec::new());
-    assert!(matches!(
-        get_learned_recipes_ref(&item),
-        Err(RuntimeHostError::Unsupported {
-            operation: "Literature.getLearnedRecipes actual script List return",
-            ..
-        })
-    ));
+    assert_eq!(get_learned_recipes_ref(&item).unwrap(), list(&["Script", "Other"]));
     crate::component_host::drain_retired_components();
 }
 
 #[test]
-fn nonnull_recipe_key_stops_before_list_allocation_reread_cast_publish_and_remove() {
-    let (item, s) = with_script();
+fn the_recipe_a_magazine_was_made_with_moves_to_its_own_list() {
+    let (item, _s) = with_script();
     let table = crate::moddata::get_mod_data_ref(&item).unwrap();
     let mut values = RetiredTableValues::new();
     table
         .try_rawset(
             &Value::str("learnedRecipe"),
-            &Value::Bool(false),
+            &Value::str("Make Something"),
             &mut values,
         )
         .unwrap();
-    {
-        let _script = s.0.borrow_mut();
-        assert!(matches!(
-            get_learned_recipes_ref(&item),
-            Err(RuntimeHostError::Unsupported {
-                operation: "Literature.getLearnedRecipes ArrayList allocation",
-                ..
-            })
-        ));
-    }
-    assert!(matches!(
-        table.try_rawget(&Value::str("learnedRecipe")).unwrap(),
-        Value::Bool(false)
-    ));
-    edit(&item, |v| assert!(v.learned_recipes.is_none()));
+    let want = LearnedRecipesResult::List(vec!["Make Something".into()]);
+    assert_eq!(get_learned_recipes_ref(&item).unwrap(), want);
+    assert!(table
+        .try_rawget(&Value::str("learnedRecipe"))
+        .unwrap()
+        .is_nil());
+    edit(&item, |v| assert_eq!(v.learned_recipes.as_deref(), Some(&["Make Something".to_string()][..])));
+    // And from then on.
+    assert_eq!(get_learned_recipes_ref(&item).unwrap(), want);
     crate::component_host::drain_retired_components();
 }
 

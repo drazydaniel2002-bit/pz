@@ -833,6 +833,11 @@ impl Launcher {
             ))
             .child(fila("NVIDIA DLSS", que_hace, con_dlss))
             .child(fila(
+                "Ver todo alrededor",
+                "Se ve todo lo que rodea a tu personaje, también lo que tiene detrás. Apágalo para jugar con el cono de visión del juego original.",
+                interruptor_de("vista", a.vista, |a| a.vista = !a.vista),
+            ))
+            .child(fila(
                 "Fotogramas dibujados por segundo",
                 "El máximo que dibuja el motor. Si tu equipo no llega, bájalo: un ritmo parejo se ve mejor que uno alto con tirones.",
                 limite,
