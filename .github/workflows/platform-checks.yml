@@ -11,6 +11,10 @@ on:
         description: Also check macOS (its minutes cost ten times more in a private repository)
         type: boolean
         default: false
+      package:
+        description: Only the tests of this package, and only on Windows (much faster)
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -40,6 +44,7 @@ jobs:
         include: >-
           ${{ fromJSON(inputs.macos
           && '[{"platform":"Linux x64","runner":"ubuntu-24.04"},{"platform":"Windows x64","runner":"windows-2025"},{"platform":"macOS Apple Silicon","runner":"macos-15"},{"platform":"macOS Intel","runner":"macos-15-intel"}]'
+          || inputs.package && '[{"platform":"Windows x64","runner":"windows-2025"}]'
           || '[{"platform":"Linux x64","runner":"ubuntu-24.04"},{"platform":"Windows x64","runner":"windows-2025"}]') }}
     defaults:
       run:
@@ -81,10 +86,15 @@ jobs:
           cache-on-failure: true
 
       - name: Build the native client
+        if: ${{ !inputs.package }}
         run: cargo build --locked -p pz-client
 
       - name: Test the workspace
-        run: cargo test --locked --workspace --no-fail-fast
+        env:
+          PACKAGE: ${{ inputs.package }}
+        run: |
+          if [ -n "$PACKAGE" ]; then set -- -p "$PACKAGE"; else set -- --workspace; fi
+          cargo test --locked "$@" --no-fail-fast
 
       - name: Record verification scope
         if: always()

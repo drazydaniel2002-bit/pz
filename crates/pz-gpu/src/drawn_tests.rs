@@ -138,6 +138,13 @@ fn a_chunk_without_its_empty_parts_looks_the_same() {
         let worst = some.iter().zip(&all).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
         let other = some.iter().zip(&all).filter(|(a, b)| a != b).count();
         off.push((zoom, worst, other));
+        // Where, for a card that nobody has at hand.
+        let much = |i: &usize| some[i * 4..i * 4 + 4].iter().zip(&all[i * 4..i * 4 + 4]).any(|(a, b)| a.abs_diff(*b) > 2);
+        let there: Vec<usize> = (0..some.len() / 4).filter(much).collect();
+        for i in there.iter().step_by(there.len() / 40 + 1) {
+            let at = |p: &[u8]| [p[i * 4], p[i * 4 + 1], p[i * 4 + 2]];
+            eprintln!("{zoom}: {},{} {:?} without its empty parts, {:?} with them", i % SCREEN.0 as usize, i / SCREEN.0 as usize, at(&some), at(&all));
+        }
         assert!(some.chunks(4).any(|p| p != &some[..4]), "{zoom}");
     }
     // Windows' own renderer mixes the smaller levels with other roundings
