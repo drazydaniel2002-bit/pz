@@ -137,21 +137,26 @@ fn a_chunk_without_its_empty_parts_looks_the_same() {
         let all = look(&mut gpu);
         let worst = some.iter().zip(&all).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
         let other = some.iter().zip(&all).filter(|(a, b)| a != b).count();
-        off.push((zoom, worst, other));
         // Where, for a card that nobody has at hand.
         let much = |i: &usize| some[i * 4..i * 4 + 4].iter().zip(&all[i * 4..i * 4 + 4]).any(|(a, b)| a.abs_diff(*b) > 2);
         let there: Vec<usize> = (0..some.len() / 4).filter(much).collect();
+        off.push((zoom, worst, there.len(), other));
         for i in there.iter().step_by(there.len() / 40 + 1) {
             let at = |p: &[u8]| [p[i * 4], p[i * 4 + 1], p[i * 4 + 2]];
             eprintln!("{zoom}: {},{} {:?} without its empty parts, {:?} with them", i % SCREEN.0 as usize, i / SCREEN.0 as usize, at(&some), at(&all));
         }
         assert!(some.chunks(4).any(|p| p != &some[..4]), "{zoom}");
     }
-    // Windows' own renderer mixes the smaller levels with other roundings
-    // where a quad is cut. A part left out would be off by much more.
-    let (by, most) = if cfg!(windows) { (2, 20) } else { (1, 10_000) };
     let values = (SCREEN.0 * SCREEN.1 * 4) as usize;
-    assert!(off.iter().all(|&(_, worst, other)| worst <= by && other <= values / most), "of {values} (zoom, worst, how many): {off:?}");
+    // Windows' own renderer rounds the smaller levels in its own way where a
+    // quad is cut. At twice the size, with nothing of the first level left,
+    // that decides whether a dot too faint to be seen hides what is behind:
+    // three dots here. A part left out is hundreds of pixels.
+    let fine = |&(_, worst, much, other): &(f32, u8, usize, usize)| match cfg!(windows) {
+        true => much <= 16 && other <= values / 20,
+        false => worst <= 1 && other <= values / 10_000,
+    };
+    assert!(off.iter().all(fine), "of {values} (zoom, worst, pixels by more than 2, values): {off:?}");
 }
 
 /// Clearing as a pass begins, or not at all what is clear, is the same as
