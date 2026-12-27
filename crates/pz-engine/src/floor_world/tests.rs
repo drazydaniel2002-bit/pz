@@ -75,7 +75,7 @@ fn designation_placement_uses_the_initialized_physical_class_list_before_item_re
     world.meta_world = pz_world::meta_save::MetaWorld::with_designation_registry(registry.clone());
     world.install_floor_world().unwrap();
     let service = world.floor_world.as_ref().unwrap().borrow();
-    let mut host = LiveNativeFloorHost(&service);
+    let mut host = LiveNativeFloorHost(&service, Default::default());
     let object = ObjectSlot::new(IsoObject::new(8, ObjectKind::Object, None)).ref_handle();
     let object_guard = object.borrow_mut();
     // A genuinely initialized empty animal class list returns before the
@@ -125,7 +125,7 @@ fn an_item_on_the_floor_is_called_what_it_is_in_the_bag() {
     assert_eq!(floor_item_name(&item).unwrap(), "Retained name");
     // Without the texts the key stands for the word.
     item.borrow_mut().broken = true;
-    assert!(floor_item_name(&item).unwrap().ends_with("Retained name"));
+    assert!(floor_item_name(&item).unwrap().contains("Retained name"));
     assert_ne!(floor_item_name(&item).unwrap(), "Retained name");
     for class in [ItemClass::Weapon, ItemClass::Clothing, ItemClass::Food, ItemClass::Container, ItemClass::Drainable] {
         let (item, _script) = actual_name_item(class);

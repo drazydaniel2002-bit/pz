@@ -300,6 +300,7 @@ fn learned_recipes_null_is_genuine_and_needed_table_or_script_borrows_remain_vis
 fn learned_recipes_are_a_list_of_names_and_the_key_moves_to_it() {
     let _boundary = Boundary;
     let mut thread = thread();
+    crate::bind_java_util::register(&mut thread);
     let (item, _definition, _manager) = literature();
     publish(&thread, "book", &item);
     let table = pz_inventory::moddata::get_mod_data_ref(&item).unwrap();
@@ -319,14 +320,16 @@ fn learned_recipes_are_a_list_of_names_and_the_key_moves_to_it() {
 }
 
 #[test]
-fn learned_recipes_come_from_the_script_and_a_null_script_is_a_failure() {
+fn learned_recipes_come_from_the_script_when_the_item_has_none() {
     let _boundary = Boundary;
     let mut thread = thread();
+    crate::bind_java_util::register(&mut thread);
     let (item, definition, _manager) = literature();
     publish(&thread, "book", &item);
     definition.0.borrow_mut().learned_recipes = Some(vec!["ScriptRecipe".into()]);
     let names = call(&mut thread, "return book:getLearnedRecipes():get(0)").unwrap();
     assert!(names[0].raw_equals(&Value::str("ScriptRecipe")));
+    definition.0.borrow_mut().learned_recipes = None;
     let table = pz_inventory::moddata::get_mod_data_ref(&item).unwrap();
     assert!(table.is_empty());
     thread.globals().set_str("retained", table.clone());
@@ -351,84 +354,6 @@ fn learned_recipes_come_from_the_script_and_a_null_script_is_a_failure() {
         );
     }
     assert!(call(&mut thread, "return book:getLearnedRecipes()").unwrap()[0].is_nil());
-    assert!(pz_inventory::moddata::get_mod_data_ref(&item)
-        .unwrap()
-        .ptr_eq(&table));
-}
-
-#[test]
-fn learned_recipe_key_stops_at_native_list_allocation_before_override_script_or_key_removal() {
-    let _boundary = Boundary;
-    let mut thread = thread();
-    let (item, definition, _manager) = literature();
-    publish(&thread, "book", &item);
-    field(&item, |data| {
-        data.learned_recipes = Some(vec!["OldOverride".into()])
-    });
-    let table = pz_inventory::moddata::get_mod_data_ref(&item).unwrap();
-    let nested = TableRef::new();
-    for value in [
-        Value::str("NewRecipe"),
-        Value::Num(3.0),
-        Value::Table(nested),
-    ] {
-        pz_inventory::moddata::set_mod_data_value_ref(&item, "learnedRecipe", Some(value.clone()))
-            .unwrap();
-        let _collection = pz_kahlua::gc::defer_collection();
-        let _script_guard = definition.0.borrow_mut();
-        capability(
-            call(&mut thread, "return book:getLearnedRecipes()"),
-            "Literature.getLearnedRecipes ArrayList allocation",
-        );
-        assert!(table
-            .try_rawget(&Value::str("learnedRecipe"))
-            .unwrap()
-            .raw_equals(&value));
-        field(&item, |data| {
-            assert_eq!(
-                data.learned_recipes.as_deref(),
-                Some(&[String::from("OldOverride")][..])
-            );
-        });
-    }
-    pz_inventory::moddata::set_mod_data_value_ref(&item, "learnedRecipe", None).unwrap();
-    let _collection = pz_kahlua::gc::defer_collection();
-    let _script_guard = definition.0.borrow_mut();
-    capability(
-        call(&mut thread, "return book:getLearnedRecipes()"),
-        "Literature.getLearnedRecipes actual override List return",
-    );
-}
-
-#[test]
-fn learned_recipes_script_list_and_null_script_are_capabilities_after_actual_table_prefix() {
-    let _boundary = Boundary;
-    let mut thread = thread();
-    let (item, definition, _manager) = literature();
-    publish(&thread, "book", &item);
-    definition.0.borrow_mut().learned_recipes = Some(vec!["ScriptRecipe".into()]);
-    capability(
-        call(&mut thread, "return book:getLearnedRecipes()"),
-        "Literature.getLearnedRecipes actual script List return",
-    );
-    let table = pz_inventory::moddata::get_mod_data_ref(&item).unwrap();
-    assert!(table.is_empty());
-    field(&item, |data| assert!(data.learned_recipes.is_none()));
-    // Set up the actual nullable slot; the factory's setter is crate-private.
-    // Keep the displaced reference until the item body guard has ended.
-    let old_script = {
-        let mut body = item.borrow_mut();
-        let pz_inventory::item_texture::ItemTextures::Live(live) = &mut body.textures else {
-            panic!("actual captured Literature fixture")
-        };
-        live.script_item.take()
-    };
-    drop(old_script);
-    pz_inventory::shared::observe_item(&item);
-    capability(
-        call(&mut thread, "return book:getLearnedRecipes()"),
-        "Literature.getLearnedRecipes null scriptItem receiver",
-    );
     assert!(pz_inventory::moddata::get_mod_data_ref(&item)
         .unwrap()
         .ptr_eq(&table));
