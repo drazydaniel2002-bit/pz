@@ -652,6 +652,14 @@ fn register_part(thread: &mut Thread) {
         .st()
         .suspension_compression));
     pmethod!(b, "getEngineLoudness", |p, c| f(p.st().engine_loudness));
+    // `doInventoryItemStats(item, skill)`: what the part takes from the item
+    // that is in it.
+    b.method("doInventoryItemStats", |c| {
+        let p = this_part(c)?;
+        let item = vlua::item_from_value(&c.arg(1)).map(PartItem::Item);
+        p.do_inventory_item_stats(item.as_ref(), int_arg(c, 2));
+        Ok(0)
+    });
     pmethod!(b, "getMechanicSkillInstaller", |p, c| Value::Num(
         p.st().mechanic_skill_installer as f64
     ));
@@ -718,6 +726,13 @@ fn register_door_window_light(thread: &mut Thread) {
     b.method("setOpen", |c| {
         let p = with_this::<LuaWindow, _>(c, |d| d.0.clone())?;
         p.set_window_open(bool_arg(c, 1));
+        Ok(0)
+    });
+    b.method("setOpenDelta", |c| {
+        let p = with_this::<LuaWindow, _>(c, |d| d.0.clone())?;
+        if let Some(w) = p.st_mut().window.as_mut() {
+            w.open_delta = (num_arg(c, 1) as f32).clamp(0.0, 1.0);
+        }
         Ok(0)
     });
     b.method("getHealth", |c| {
@@ -959,6 +974,7 @@ pub fn register(thread: &mut Thread) {
     seats::register_classes(thread);
     register_part(thread);
     register_door_window_light(thread);
+    workshop::register_seat_place(thread);
     register_script(thread);
     register_collections(thread);
     register_vehicle_type(thread);

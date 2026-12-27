@@ -39,6 +39,7 @@ pub mod bind_designation;
 pub mod bind_credits;
 pub mod bind_debug;
 mod bind_leftovers;
+mod bind_loose_ends;
 pub mod bind_line_drawer;
 pub mod bind_climate;
 pub mod bind_puddles;
@@ -449,6 +450,7 @@ pub fn register_all(mgr: &mut LuaManager) {
     }
     bind_everyday_globals::register(mgr);
     bind_leftovers::register(&mut mgr.thread);
+    bind_loose_ends::register(&mut mgr.thread);
     bind_ui::install_event_sink(mgr.events.clone());
     bind_character_sim::install_event_sink(sink.clone());
     chat::install_event_sink(sink.clone());

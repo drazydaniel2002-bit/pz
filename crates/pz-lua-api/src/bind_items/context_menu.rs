@@ -75,6 +75,7 @@ pub(super) fn register(thread: &mut Thread) {
                 None => Value::Nil,
             },
             ComponentType::ContextMenuConfig => crate::world_menu_logic::scripted::config_value(&this)?,
+            ComponentType::UiConfig => crate::bind_loose_ends::ui_config_value(&this)?,
             other => return Err(unsupported(format!("GameEntity.getComponent({other:?})"))),
         };
         Ok(c.push(value))

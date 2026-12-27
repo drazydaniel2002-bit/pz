@@ -86,9 +86,9 @@ pub fn register(thread: &mut Thread) {
     global(thread, "sendAddItemToContainer", |_| Ok(0));
     // `convertToPZNetTable(table)`: a shallow copy.
     global(thread, "convertToPZNetTable", |c| {
-        let Value::Table(from) = c.arg(0) else {
-            return Err(pz_kahlua::LuaError::runtime("java.lang.ClassCastException"));
-        };
+        // What is no table is none: a recipe with nothing chosen by hand
+        // gives `false`.
+        let Value::Table(from) = c.arg(0) else { return Ok(c.push(Value::Nil)) };
         let to = TableRef::new();
         for (k, v) in from.entries() {
             to.rawset(k, v);

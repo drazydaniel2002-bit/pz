@@ -25,7 +25,7 @@ use crate::bind_registry::{key_arg, KeyObject};
 use crate::expose::{expose_class, global, int_arg, num_arg, str_arg, ClassBuilder};
 use pz_fs::GameFs;
 use pz_iso_render::water_flow::IsoWaterFlow;
-use pz_kahlua::{LuaError, LuaResult, NativeCall, TableRef, Thread, Value};
+use pz_kahlua::{LuaError, LuaObject, LuaResult, NativeCall, TableRef, Thread, Value};
 use pz_world::nav_streets::{read_streets_xml, Street};
 use pz_world::zones::{PropValue, ZoneError, ZoneId, ZoneProps};
 use pz_world::IsoMetaGrid;
@@ -587,6 +587,21 @@ fn register_meta_grid_zones(b: &ClassBuilder, fs: Rc<RefCell<GameFs>>) {
         let (x, y, z) = (int_arg(c, 1), int_arg(c, 2), int_arg(c, 3));
         grid(|g| Ok(zone_value(g, g.get_zone_at(x, y, z))))
     });
+    // `isZoneAbove(zone, other, x, y, z)`: the one made later lies on top.
+    get(b, "isZoneAbove", |c| {
+        self_meta_grid(c)?;
+        let zone = |i: usize| match key_of(&c.arg(i)) {
+            Ok(Key::Zone(id, _)) => Some(ZoneId(id)),
+            _ => None,
+        };
+        let (Some(a), Some(b)) = (zone(1), zone(2)) else { return Ok(false.into()) };
+        let (x, y, z) = (int_arg(c, 3), int_arg(c, 4), int_arg(c, 5));
+        grid(|g| {
+            let there = g.get_zones_at(x, y, z);
+            let place = |id: ZoneId| there.iter().position(|z| *z == id);
+            Ok((place(a) > place(b)).into())
+        })
+    });
     // `getZonesAt(x, y, z[, result])`, oldest first.
     get(b, "getZonesAt", |c| {
         self_meta_grid(c)?;
@@ -689,6 +704,42 @@ fn register_meta_grid_zones(b: &ClassBuilder, fs: Rc<RefCell<GameFs>>) {
     });
 }
 
+/// `Location`: a square's coordinates.
+struct Location(std::cell::Cell<(i32, i32, i32)>);
+
+const LOCATION: &str = "zombie.util.Location";
+
+impl LuaObject for Location {
+    fn class_name(&self) -> &str {
+        LOCATION
+    }
+    fn to_lua_string(&self) -> String {
+        let (x, y, z) = self.0.get();
+        format!("Location({x},{y},{z})")
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+fn register_location(thread: &mut Thread) {
+    let b = expose_class(thread, LOCATION, Some("java.lang.Object"));
+    b.ctor(|c| {
+        let at = (int_arg(c, 0), int_arg(c, 1), int_arg(c, 2));
+        Ok(c.push(Value::Object(Rc::new(Location(std::cell::Cell::new(at))))))
+    });
+    fn at(c: &NativeCall<'_>) -> LuaResult<(i32, i32, i32)> {
+        match c.arg(0) {
+            Value::Object(o) => o.as_any().downcast_ref::<Location>().map(|l| l.0.get()),
+            _ => None,
+        }
+        .ok_or_else(|| wrong(c, 0, LOCATION))
+    }
+    get(&b, "getX", |c| Ok(at(c)?.0.into()));
+    get(&b, "getY", |c| Ok(at(c)?.1.into()));
+    get(&b, "getZ", |c| Ok(at(c)?.2.into()));
+}
+
 fn zone_of(c: &NativeCall<'_>) -> LuaResult<ZoneId> {
     match key_of(&c.arg(0))? {
         Key::Zone(id, _) => Ok(ZoneId(id)),
@@ -699,6 +750,7 @@ fn zone_of(c: &NativeCall<'_>) -> LuaResult<ZoneId> {
 /// `zombie.iso.zones.Zone` and the subclasses map loading creates, with
 /// the getters backed by the zone data.
 pub fn register_zone(thread: &mut Thread) {
+    register_location(thread);
     let b = expose_class(thread, "zombie.iso.zones.Zone", Some("java.lang.Object"));
     let field = |b: &ClassBuilder, name: &str, f: fn(&pz_world::zones::Zone) -> Value| {
         get(b, name, move |c| {
@@ -719,6 +771,32 @@ pub fn register_zone(thread: &mut Thread) {
     field(&b, "getZ", |z| z.z.into());
     field(&b, "getWidth", |z| z.w.into());
     field(&b, "getHeight", |z| z.h.into());
+    field(&b, "getTotalArea", |z| f64::from(z.total_area()).into());
+    // `pickRandomLocation(location)`: that location, moved to some square of
+    // the zone; nil if the zone has none.
+    get(&b, "pickRandomLocation", |c| {
+        let id = zone_of(c)?;
+        let at = grid(|g| Ok(g.zone(id).random_square(crate::bind_misc::random_below)))?;
+        let out = c.arg(1);
+        Ok(match (at, &out) {
+            (Some(at), Value::Object(o)) => {
+                if let Some(l) = o.as_any().downcast_ref::<Location>() {
+                    l.0.set(at);
+                }
+                out
+            }
+            _ => Value::Nil,
+        })
+    });
+    b.method("setOriginalName", |c| {
+        let id = zone_of(c)?;
+        let name = str_arg(c, 1).map(|s| s.to_string());
+        grid(|g| {
+            g.zone_mut(id).set_original_name(name);
+            Ok(())
+        })?;
+        Ok(0)
+    });
     field(&b, "isPoint", |z| z.is_point().into());
     field(&b, "isPolygon", |z| z.is_polygon().into());
     field(&b, "isPolyline", |z| z.is_polyline().into());

@@ -779,6 +779,11 @@ impl BaseVehicle {
             st.brake_between_updates_speed = speed;
         }
     }
+    /// `setForceBrake()`: the brake is held for the next second.
+    pub fn brake_hard(&self) {
+        let held = self.client_controls().unwrap_or_default();
+        self.set_client_controls(crate::controller::ClientControls { force_brake: env::now_ms(), ..held });
+    }
     pub fn brake_speed_between_update(&self) -> f32 {
         self.st().brake_between_updates_speed
     }

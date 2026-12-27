@@ -270,7 +270,7 @@ fn perform(sm: &ScriptManager, name: &str, clicked: &It, containers: &[It], chr:
             items.len() - 1
         }
     };
-    handcraft::can_perform_from_context_click(&r, &items, containers.len(), at, chr, &mut |_, _| true)
+    handcraft::can_perform_from_context_click(&r, &items, containers.len(), at, chr, true, &mut |_, _| true)
 }
 
 #[test]
@@ -680,7 +680,7 @@ fn the_window_logic_counts_crafts_and_consumes_the_populated_inputs() {
 
     assert!(d.consume_inputs_internal(false, Some(&all), false, false, t).unwrap());
     assert!(d.create_outputs_internal(false).unwrap());
-    assert!(matches!(&d.st.to_output[..], [handcraft::OutputItem::Create(s)] if Rc::ptr_eq(s, &script_item(&sm, "BaseballBat"))));
+    assert!(matches!(&d.st.to_output[..], [handcraft::OutputItem::Create(s, _)] if Rc::ptr_eq(s, &script_item(&sm, "BaseballBat"))));
     assert_eq!(d.st.consumed_used_items, [1, 2, 3]);
     assert_eq!(d.consumed_items(), [1, 2, 3]);
     assert_eq!(d.all_input_items(), [1, 2, 3]);

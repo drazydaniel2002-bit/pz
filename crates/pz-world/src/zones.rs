@@ -847,6 +847,38 @@ impl Zone {
         None
     }
 
+    /// `getTotalArea()`: the area inside of its shape.
+    pub fn total_area(&self) -> f32 {
+        if let Some(area) = self.get_total_area_simple() {
+            return area;
+        }
+        if self.is_polyline() {
+            return self.get_polyline_length() * self.polyline_width as f32;
+        }
+        let at = |i: usize| (f64::from(self.points[i * 2]), f64::from(self.points[i * 2 + 1]));
+        let n = self.points.len() / 2;
+        let twice: f64 = (0..n)
+            .map(|i| {
+                let ((x0, y0), (x1, y1)) = (at(i), at((i + 1) % n));
+                x0 * y1 - x1 * y0
+            })
+            .sum();
+        (twice.abs() / 2.0) as f32
+    }
+
+    /// `pickRandomLocation(location)`: a square of the zone. `below(n)` is a
+    /// number from 0 to `n - 1`. `None` when none is found: a shape so thin
+    /// that its bounds are almost all outside.
+    pub fn random_square(&self, mut below: impl FnMut(i32) -> i32) -> Option<(i32, i32, i32)> {
+        if self.w <= 0 || self.h <= 0 {
+            return None;
+        }
+        (0..200).find_map(|_| {
+            let (x, y) = (self.x + below(self.w), self.y + below(self.h));
+            self.contains(x, y, self.z).then_some((x, y, self.z))
+        })
+    }
+
     /// `getPointsToLua()`.
     pub fn points(&self) -> &[i32] {
         &self.points

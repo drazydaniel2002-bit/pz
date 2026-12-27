@@ -509,9 +509,77 @@ fn item_visuals(t: &mut Thread) {
             Ok(0)
         });
     }
+    // `copyHoles(other)`, `copyPatches(other)`: the parts that have one.
+    for (name, pairs) in [
+        ("copyHoles", &[("getHole", "setHole")][..]),
+        ("copyPatches", &[("getBasicPatch", "setBasicPatch"), ("getDenimPatch", "setDenimPatch"), ("getLeatherPatch", "setLeatherPatch")]),
+    ] {
+        b.method(name, move |c| {
+            let (this, other) = (c.arg(0), c.arg(1));
+            let Value::Table(kinds) = c.thread.globals().get_str("BloodBodyPartType") else { return Ok(0) };
+            let from = kinds.get_str("FromIndex");
+            if from.is_nil() {
+                return Ok(0);
+            }
+            for i in 0..18 {
+                let part = c.thread.call1(&from, &[Value::from(i)])?;
+                for (get, set) in pairs {
+                    let v = call_or(c.thread, &other, get, &[part.clone()], Value::Num(0.0))?;
+                    if v.as_num().unwrap_or(0.0) > 0.0 {
+                        call_or(c.thread, &this, set, &[part.clone()], Value::Nil)?;
+                    }
+                }
+            }
+            Ok(0)
+        });
+    }
+}
+
+/// Small things several menus and actions ask for.
+fn asked_by_actions(t: &mut Thread) {
+    let b = &expose_class(t, crate::bind_fluid_container::FLUID_CONTAINER_CLASS, None);
+    // Only a piece of furniture of several tiles that holds a liquid is one,
+    // and those are carried in parts that hold nothing.
+    b.method("isMultiTileMoveable", |c| Ok(c.push(false)));
+    // The item a generator is carried as: its sprite says, for the kinds
+    // that are not the common one.
+    let b = &expose_class(t, "zombie.iso.objects.IsoGenerator", None);
+    b.method("getGeneratorItemType", |c| {
+        let this = c.arg(0);
+        let props = call_or(c.thread, &this, "getProperties", &[], Value::Nil)?;
+        let own = call_or(c.thread, &props, "get", &[Value::str("CustomItem")], Value::Nil)?;
+        Ok(c.push(if own.is_nil() { Value::str("Base.Generator") } else { own }))
+    });
+    // `getDrainableUsesFloat()`: how many uses it has left.
+    let b = &expose_class(t, crate::bind_items::INVENTORY_ITEM_CLASS, None);
+    // `getStaticModel()`: the model the hands hold; of a kind with several,
+    // the one this item is.
+    b.method("getStaticModel", |c| {
+        let item = crate::bind_items::item_arg(c, 0)?;
+        let item = item.borrow();
+        let model = item.template.script.as_ref().and_then(|s| {
+            let s = s.0.borrow();
+            let own = usize::try_from(item.model_index).ok();
+            own.and_then(|i| s.static_models_by_index.as_ref()?.get(i).cloned()).or_else(|| s.static_model.clone())
+        });
+        Ok(c.push(model.as_deref().map_or(Value::Nil, Value::str)))
+    });
+    b.method("getDrainableUsesFloat", |c| {
+        let this = c.arg(0);
+        let v = call_or(c.thread, &this, "getCurrentUsesFloat", &[], Value::Num(0.0))?;
+        let max = call_or(c.thread, &this, "getMaxUses", &[], Value::Num(1.0))?;
+        Ok(c.push(v.as_num().unwrap_or(0.0) * max.as_num().unwrap_or(1.0)))
+    });
+    let b = &expose_class(t, "zombie.inventory.types.HandWeapon", None);
+    b.method("getChamberRoundType", |c| {
+        let script = crate::bind_items::item_arg(c, 0)?.borrow().template.script.clone();
+        let kind = script.and_then(|s| s.0.borrow().chamber_round_type.clone());
+        Ok(c.push(kind.as_deref().map_or(Value::Nil, Value::str)))
+    });
 }
 
 pub(crate) fn register(t: &mut Thread) {
+    asked_by_actions(t);
     dead_bodies(t);
     sprites(t);
     edges(t);

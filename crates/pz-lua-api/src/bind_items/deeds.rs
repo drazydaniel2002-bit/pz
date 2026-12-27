@@ -28,13 +28,13 @@ fn script<T>(i: &InventoryItem, read: impl FnOnce(&Item) -> T) -> Option<T> {
 fn script_text(i: &InventoryItem, read: impl FnOnce(&Item) -> Option<String>) -> Value {
     script(i, read).flatten().map(Value::from).unwrap_or_default()
 }
-fn read(b: &ClassBuilder, name: &'static str, get: fn(&InventoryItem) -> Value) {
+pub(super) fn read(b: &ClassBuilder, name: &'static str, get: fn(&InventoryItem) -> Value) {
     b.method(name, move |c| {
         let v = get(&this(c)?.borrow());
         Ok(c.push(v))
     });
 }
-fn write(b: &ClassBuilder, name: &'static str, set: fn(&mut InventoryItem, &NativeCall<'_>)) {
+pub(super) fn write(b: &ClassBuilder, name: &'static str, set: fn(&mut InventoryItem, &NativeCall<'_>)) {
     b.method(name, move |c| {
         let item = this(c)?;
         set(&mut item.borrow_mut(), c);

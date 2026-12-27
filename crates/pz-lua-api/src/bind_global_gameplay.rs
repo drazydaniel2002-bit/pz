@@ -90,6 +90,9 @@ pub fn register(thread: &mut Thread) {
         global(thread, noop, |_c| Ok(0));
     }
 
+    // `createBuildAction(...)`: the server's number for a building action;
+    // nobody to agree with here.
+    global(thread, "createBuildAction", |c| Ok(c.push(Value::Num(0.0))));
     global(thread, "createItemTransaction", |c| {
         let id = NEXT_TX_ID.with(|cell| {
             let cur = cell.get();

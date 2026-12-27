@@ -412,6 +412,20 @@ fn register_directions(thread: &mut Thread, constants: &[EnumConstant]) {
             Ok(c.push(f(d)))
         });
     }
+    // `ToVector()`: one tile long, the diagonals too.
+    {
+        let deltas = deltas.clone();
+        b.method("ToVector", move |c| {
+            let (dx, dy) = deltas.get(ordinal(c)? as usize).copied().unwrap_or((0, 0));
+            let length = f64::from(dx * dx + dy * dy).sqrt().max(1.0);
+            let new = match c.thread.globals().get_str("Vector2") {
+                Value::Table(class) => class.get_str("new"),
+                _ => Value::Nil,
+            };
+            let v = c.thread.call1(&new, &[(f64::from(dx) / length).into(), (f64::from(dy) / length).into()])?;
+            Ok(c.push(v))
+        });
+    }
     b.method("toAngle", |c| {
         let o = ordinal(c)?;
         Ok(c.push(direction_angle(o) as f64))

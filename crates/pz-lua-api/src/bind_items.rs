@@ -24,6 +24,7 @@
 
 mod context_menu;
 pub(crate) mod deeds;
+mod from_script;
 mod native_item_code_on_create;
 mod on_create_callbacks;
 #[cfg(test)]
@@ -2102,6 +2103,7 @@ pub fn register(thread: &mut Thread) {
     native_item_code_on_create::register(thread);
     recipe_code_on_test::register(thread);
     deeds::register(thread);
+    from_script::register(thread);
     deeds::register_patch(thread);
 }
 

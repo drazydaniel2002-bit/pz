@@ -262,30 +262,55 @@ pub fn parse_with(s: &str, current_object: Option<&str>) -> Block {
 
 /// `ScriptParser.stripComments`: removes `/* ... */` comments, scanning from
 /// the end and treating nested comments as one span.
+///
+/// The original deletes each comment from the whole text; `tileGeometry.txt`
+/// has 22000 of them in 6 MB, so here what stays is collected instead.
 pub fn strip_comments(total_file: &str) -> String {
-    let mut sb = total_file.to_string();
-    let mut end = java::last_index_of_all(&sb, "*/");
+    // What is left before the last comment found, and what stays after it:
+    // the pieces, the nearest one last.
+    let mut head = total_file;
+    let mut kept: Vec<&str> = Vec::new();
+    let mut end = java::last_index_of_all(head, "*/");
     while end != -1 {
-        let mut start = java::last_index_of(&sb, "/*", end - 1);
+        let mut start = java::last_index_of(head, "/*", end - 1);
         if start == -1 {
             break;
         }
-        let mut inner_end = java::last_index_of(&sb, "*/", end - 1);
+        let mut inner_end = java::last_index_of(head, "*/", end - 1);
         while inner_end > start {
             let inner_start = start;
-            start = java::last_index_of(&sb, "/*", start - 2);
+            start = java::last_index_of(head, "/*", start - 2);
             if start == -1 {
                 break;
             }
-            inner_end = java::last_index_of(&sb, "*/", inner_start - 2);
+            inner_end = java::last_index_of(head, "*/", inner_start - 2);
         }
         if start == -1 {
             break;
         }
-        sb.replace_range(start as usize..(end + 2) as usize, "");
-        end = java::last_index_of(&sb, "*/", start);
+        let after = (end + 2) as usize;
+        if after <= head.len() {
+            if after < head.len() {
+                kept.push(&head[after..]);
+            }
+        } else if let Some(next) = kept.last_mut() {
+            // This one closed with the `/` that followed the last comment.
+            *next = &next[1..];
+            if next.is_empty() {
+                kept.pop();
+            }
+        }
+        head = &head[..start as usize];
+        end = if head.ends_with('*') && kept.last().is_some_and(|next| next.starts_with('/')) {
+            start - 1
+        } else {
+            java::last_index_of(head, "*/", start)
+        };
     }
-    sb
+    let mut left = String::with_capacity(head.len() + kept.iter().map(|piece| piece.len()).sum::<usize>());
+    left.push_str(head);
+    left.extend(kept.iter().rev().copied());
+    left
 }
 
 /// `ScriptParser.parseTokens`: splits text into top-level `header { ... }`
@@ -363,6 +388,46 @@ mod tests {
         assert_eq!(strip_comments("a /* x /* y */ z */ b"), "a  b");
         assert_eq!(strip_comments("a */ b"), "a */ b");
         assert_eq!(strip_comments("/*a*/x/*b*/"), "x");
+    }
+
+    /// The original's way, deleting from the text itself.
+    fn strip_one_by_one(total_file: &str) -> String {
+        let mut sb = total_file.to_string();
+        let mut end = java::last_index_of_all(&sb, "*/");
+        while end != -1 {
+            let mut start = java::last_index_of(&sb, "/*", end - 1);
+            if start == -1 {
+                break;
+            }
+            let mut inner_end = java::last_index_of(&sb, "*/", end - 1);
+            while inner_end > start {
+                let inner_start = start;
+                start = java::last_index_of(&sb, "/*", start - 2);
+                if start == -1 {
+                    break;
+                }
+                inner_end = java::last_index_of(&sb, "*/", inner_start - 2);
+            }
+            if start == -1 {
+                break;
+            }
+            sb.replace_range(start as usize..(end + 2) as usize, "");
+            end = java::last_index_of(&sb, "*/", start);
+        }
+        sb
+    }
+
+    #[test]
+    fn comments_go_as_when_deleted_one_by_one() {
+        let mut seed = 1u64;
+        for _ in 0..20_000 {
+            let mut text = String::new();
+            for _ in 0..24 {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                text.push(['/', '*', '/', '*', 'a', 'é'][(seed >> 33) as usize % 6]);
+            }
+            assert_eq!(strip_comments(&text), strip_one_by_one(&text), "{text}");
+        }
     }
 
     #[test]

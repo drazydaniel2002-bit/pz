@@ -5,8 +5,9 @@
 use super::{f, opt, part_arg, run, this_vehicle};
 use crate::bind_character_sim::chr_from_value;
 use crate::bind_misc_classes::{vector3f_value, Vector2, Vector3f};
-use crate::expose::{bool_arg, int_arg, num_arg, str_arg, ClassBuilder};
-use pz_kahlua::{NativeCall, Value};
+use crate::expose::{bool_arg, expose_class, int_arg, num_arg, str_arg, ClassBuilder};
+use pz_kahlua::{LuaObject, LuaResult, NativeCall, Thread, Value};
+use std::rc::Rc;
 use pz_sound::world_emitters::EmitterRef;
 use pz_vehicles::engine::{EngineReason, EngineState};
 use pz_vehicles::jmath::Vector3f as V3;
@@ -48,6 +49,42 @@ fn vec3_out(c: &NativeCall<'_>, i: usize, v: Option<V3>) -> Value {
         }
     }
     vector3f_value(xyz)
+}
+
+/// `VehicleScript.Position`: a place beside or inside of a vehicle.
+struct SeatPlace(pz_vehicles::geometry::PassengerPosition);
+
+const SEAT_PLACE: &str = "zombie.scripting.objects.VehicleScript$Position";
+
+impl LuaObject for SeatPlace {
+    fn class_name(&self) -> &str {
+        SEAT_PLACE
+    }
+    fn to_lua_string(&self) -> String {
+        format!("{SEAT_PLACE}({}, {}, {})", self.0.offset.x, self.0.offset.y, self.0.offset.z)
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+pub(super) fn register_seat_place(thread: &mut Thread) {
+    let b = expose_class(thread, SEAT_PLACE, None);
+    fn place<R>(c: &NativeCall<'_>, f: impl FnOnce(&SeatPlace) -> R) -> LuaResult<R> {
+        match c.arg(0) {
+            Value::Object(o) => o.as_any().downcast_ref::<SeatPlace>().map(f),
+            _ => None,
+        }
+        .ok_or_else(|| pz_kahlua::LuaError::runtime("expected VehicleScript.Position receiver"))
+    }
+    b.method("getOffset", |c| {
+        let v = place(c, |p| vector3f_value([p.0.offset.x, p.0.offset.y, p.0.offset.z]))?;
+        Ok(c.push(v))
+    });
+    b.method("getArea", |c| {
+        let v = place(c, |p| p.0.area.as_deref().map_or(Value::Nil, Value::str))?;
+        Ok(c.push(v))
+    });
 }
 
 /// The position given as a vector or as three numbers from argument 1 on,
@@ -326,6 +363,10 @@ pub(super) fn register(b: &ClassBuilder) {
         v.st().ctrl.as_ref().is_some_and(|k| k.is_gas || k.is_gas_r)
     ));
     vset!(b, "setBraking", |v, c| v.set_braking(bool_arg(c, 1)));
+    b.method("setForceBrake", |c| {
+        this_vehicle(c)?.brake_hard();
+        Ok(0)
+    });
     vmethod!(b, "isPreviouslyEntered", |v, c| Value::Bool(v.st().previously_entered));
     vset!(b, "setPreviouslyEntered", |v, c| v.st_mut().previously_entered = bool_arg(c, 1));
     vmethod!(b, "isPreviouslyMoved", |v, c| Value::Bool(v.st().previously_moved));
@@ -382,6 +423,25 @@ pub(super) fn register(b: &ClassBuilder) {
         vec3_out(c, out, Some(v.local_pos(p[0], p[1], p[2])))
     });
     vmethod!(b, "getPassengerWorldPos", |v, c| vec3_out(c, 2, v.passenger_world_pos(int_arg(c, 1))));
+    // `getPassengerPosition(seat, id)`: where one stands to get in or out.
+    vmethod!(b, "getPassengerPosition", |v, c| {
+        let place = str_arg(c, 2).and_then(|id| v.passenger_position(int_arg(c, 1), &id));
+        place.map_or(Value::Nil, |p| Value::Object(Rc::new(SeatPlace(p))))
+    });
+    // `getPassengerPositionWorldPos(position, out)` or `(x, y, z, out)`.
+    vmethod!(b, "getPassengerPositionWorldPos", |v, c| {
+        let place = match c.arg(1) {
+            Value::Object(o) => o.as_any().downcast_ref::<SeatPlace>().map(|p| v.passenger_position_world_pos(&p.0)),
+            _ => None,
+        };
+        match place {
+            Some(p) => vec3_out(c, 2, Some(p)),
+            None => {
+                let (p, out) = position(c);
+                vec3_out(c, out, Some(v.passenger_position_world_pos_xyz(p[0], p[1], p[2])))
+            }
+        }
+    });
     vmethod!(b, "getPassengerLocalPos", |v, c| {
         let p = v.passenger_position(int_arg(c, 1), "inside").map(|p| V3::new(p.offset.x, p.offset.y, p.offset.z));
         vec3_out(c, 2, p)
@@ -430,6 +490,18 @@ pub(super) fn register(b: &ClassBuilder) {
             Ok(c.push(vec3_out(c, 2, p)))
         });
     }
+    // `getPlayerTrailerWorldPos(attachment, left, out)`: beside the hitch,
+    // where one stands to join or to free a trailer.
+    vmethod!(b, "getPlayerTrailerWorldPos", |v, c| {
+        const ASIDE: f32 = 1.0;
+        let aside = if bool_arg(c, 2) { ASIDE } else { -ASIDE };
+        let p = str_arg(c, 1).and_then(|a| v.attachment_local_pos(&a)).map(|p| {
+            let mut w = v.world_pos(p.x + aside, p.y, p.z);
+            w.z = v.z();
+            w
+        });
+        vec3_out(c, 3, p)
+    });
     for name in ["getAttachmentLocalPos", "getTowingLocalPos", "getTowedByLocalPos"] {
         b.method(name, |c| {
             let v = this_vehicle(c)?;

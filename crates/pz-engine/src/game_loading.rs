@@ -318,6 +318,13 @@ impl GameLoadingState {
         ] {
             let _ = pz_render::get_shared_texture(t);
         }
+        if let Some(world) = cx.world.as_ref() {
+            let textures = pz_lua_api::bind_render::textures();
+            if let Err(e) = world.prepare_renderer(&mut cx.lua.fs.borrow_mut(), &textures) {
+                // The first frame of the game tries again and tells.
+                eprintln!("world renderer: {e:?}");
+            }
+        }
         println!("bWaitForAssetLoadingToFinish2 start");
         self.wait_for_asset_loading_to_finish2 = true;
         Ok(())

@@ -166,6 +166,13 @@ pub fn register(mgr: &mut LuaManager) {
     ));
     getter!("getSource", |m| Value::str(&m.source));
     getter!("getWorkshopID", |m| Value::str(&m.workshop_id));
+    // The versions of the game it says it is for, if it does.
+    fn version(v: Option<&pz_fs::mods::GameVersion>) -> Value {
+        let game = |v: &pz_fs::mods::GameVersion| pz_core::core::GameVersion::new(v.major, v.minor, &v.suffix);
+        v.map_or(Value::Nil, |v| Value::Object(Rc::new(crate::bind_core::LuaGameVersion(game(v)))))
+    }
+    getter!("getVersionMin", |m| version(m.version_min.as_ref()));
+    getter!("getVersionMax", |m| version(m.version_max.as_ref()));
     getter!("getPosterCount", |m| Value::Num(m.posters.len() as f64));
     getter!("getRequire", |m| opt_list(&m.require));
     getter!("getIncompatible", |m| opt_list(&m.incompatible));

@@ -617,6 +617,11 @@ fn get_skin(name: Option<&str>) -> Option<Rc<Skin>> {
 
 // ---- Lua objects -----------------------------------------------------------------------------
 
+/// The skin `name` as Lua sees it, or the default one.
+pub(crate) fn skin_named(name: Option<&str>) -> Value {
+    skin_value(get_skin(name))
+}
+
 fn skin_value(s: Option<Rc<Skin>>) -> Value {
     s.map_or(Value::Nil, |s| Value::Object(s))
 }

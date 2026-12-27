@@ -1856,7 +1856,49 @@ mod player_lighting_tests {
     }
 }
 
+/// The world renderer of a map just loaded.
+fn new_renderer(
+    game_dir: &std::path::Path,
+    fs: &mut GameFs,
+    tm: &std::cell::RefCell<TextureManager>,
+) -> HostResult<WorldRender> {
+    let mut textures = tm
+        .try_borrow_mut()
+        .map_err(|_| RuntimeHostError::Borrowed("actual render texture manager"))?;
+    let mut fresh = WorldRender::new(game_dir, fs, &mut textures);
+    drop(textures);
+    pz_lua_api::bind_world::try_with_world(|world| {
+        let meta = world
+            .meta_grid
+            .as_ref()
+            .ok_or(RuntimeHostError::Unsupported {
+                operation: "actual render meta grid",
+                kind: None,
+            })?;
+        fresh.world.set_buildings(meta);
+        Ok(())
+    })?;
+    // Tests follow the light frame by frame.
+    if !cfg!(test) {
+        fresh.lighting.run_in_thread();
+    }
+    Ok(fresh)
+}
+
 impl IsoWorld {
+    /// Has the world renderer ready before the first frame, so that its
+    /// tables are read behind the loading screen.
+    pub fn prepare_renderer(&self, fs: &mut GameFs, tm: &std::cell::RefCell<TextureManager>) -> HostResult<()> {
+        let mut render = self
+            .render
+            .try_borrow_mut()
+            .map_err(|_| RuntimeHostError::Borrowed("actual world renderer"))?;
+        if render.is_none() {
+            *render = Some(new_renderer(&self.game_dir, fs, tm)?);
+        }
+        Ok(())
+    }
+
     /// `IsoWorld.render()` for `view.player` (the camera character is
     /// `IsoPlayer.players[view.player]`), appended to `out`.
     pub fn render(
@@ -1908,27 +1950,7 @@ impl IsoWorld {
             .try_borrow_mut()
             .map_err(|_| RuntimeHostError::Borrowed("actual world renderer"))?;
         if render.is_none() {
-            let mut textures = tm
-                .try_borrow_mut()
-                .map_err(|_| RuntimeHostError::Borrowed("actual render texture manager"))?;
-            let mut fresh = WorldRender::new(game_dir, fs, &mut textures);
-            drop(textures);
-            pz_lua_api::bind_world::try_with_world(|world| {
-                let meta = world
-                    .meta_grid
-                    .as_ref()
-                    .ok_or(RuntimeHostError::Unsupported {
-                        operation: "actual render meta grid",
-                        kind: None,
-                    })?;
-                fresh.world.set_buildings(meta);
-                Ok(())
-            })?;
-            // Tests follow the light frame by frame.
-            if !cfg!(test) {
-                fresh.lighting.run_in_thread();
-            }
-            *render = Some(fresh);
+            *render = Some(new_renderer(game_dir, fs, tm)?);
         }
         let r = render.as_mut().ok_or(RuntimeHostError::InvalidHostState(
             "initialized world renderer",

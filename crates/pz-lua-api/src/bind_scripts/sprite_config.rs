@@ -315,6 +315,7 @@ fn script(thread: &mut Thread) {
     type S = SpriteConfigScript;
     let b = &expose_class(thread, SCRIPT, Some("java.lang.Object"));
     let text = |v: Option<&str>| v.filter(|v| !v.is_empty()).map(str::to_string);
+    get(b, "getName", |_: &S| "SpriteConfig");
     get(b, "getHealth", |s: &S| s.health());
     get(b, "getSkillBaseHealth", |s: &S| s.skill_base_health());
     get(b, "getBonusHealth", |s: &S| s.bonus_health());

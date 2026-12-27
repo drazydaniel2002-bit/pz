@@ -412,6 +412,8 @@ pub struct Item {
     pub aim_release_sound: Option<String>,
     pub magazine_type: Option<String>,
     pub weapon_reload_type: Option<String>,
+    /// `chamberRoundType`: the movement that chambers a round by hand.
+    pub chamber_round_type: Option<String>,
     pub rack_after_shoot: bool,
     pub jam_gun_chance: f32,
     /// The original's list can hold the same part twice (an updated part is
@@ -905,6 +907,7 @@ impl Item {
             aim_release_sound: None,
             magazine_type: None,
             weapon_reload_type: None,
+            chamber_round_type: None,
             rack_after_shoot: false,
             jam_gun_chance: 1.0,
             model_weapon_part: None,
@@ -1564,6 +1567,8 @@ impl Item {
             self.corpse_sickness_defense = parse_float(val)?;
         } else if is("weaponReloadType") {
             self.weapon_reload_type = s(val);
+        } else if is("chamberRoundType") {
+            self.chamber_round_type = s(val);
         } else if is("insertAllBulletsReload") {
             self.insert_all_bullets_reload = eq_true(val);
         } else if is("clothingItemExtraOption") {
