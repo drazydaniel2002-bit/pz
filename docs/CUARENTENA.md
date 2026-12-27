@@ -166,7 +166,7 @@ Lo que cambia:
   de que le toque (`GameCharacter::WHERE`, `UPDATE`…), y el índice por número se guarda de una fase a la siguiente
   (`character_index.rs`). El resultado es el mismo: de 37 a 33 ms.
 - Memoria que no se devolvía: cada turno de cada zombi apuntaba una petición de chat que nadie leía (con 3 000 zombis, 11 MB
-  por segundo), y las animaciones acabadas se quedaban en una lista.
+  por segundo), y las animaciones acabadas se quedaban en una lista. Ahora, tras 40 s con esos 3 000, la memoria no sube.
 
 De paso, al repasar las peticiones del que camina solo (`path_mover.rs`): abre las puertas cerradas de su camino si no
 están con llave, y se gira hacia la ventana o el coche; antes se pedía y nadie lo hacía.
