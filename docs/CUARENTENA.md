@@ -405,8 +405,8 @@ usa otro motor y `CUARENTENA_PAGINA` abre en otra página.
 1. **Jugarlo en Windows con el juego instalado** y mandar `registros\ultimo.log` entero: el arte y el sonido de verdad solo
    están ahí.
 2. Arreglar lo que salga, empezando por lo que impida jugar.
-3. Arrastrar cadáveres, trampas y bombas, los secaderos (se construyen, pero no secan), los maniquíes vestidos y las
-   funciones que apunte `stand_ins.rs`.
+3. Arrastrar cadáveres, trampas y bombas, los secaderos (se construyen, pero no secan), los maniquíes vestidos, las
+   revistas a mano que ayudan con una receta de un nivel más y las funciones que apunte `stand_ins.rs`.
 4. El multijugador, las escaleras de mano de la 42.23, las historias al azar, los refugios, el editor de escenas y las
    herramientas de depuración.
 
